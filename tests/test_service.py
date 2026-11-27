@@ -15,7 +15,7 @@ class FakeClient:
         return '/api/session/' + sid
     def request(self, method, path, body=None):
         self.calls.append((method, path, body))
-        if path == '/api/info': return {'version': 'test-v2'}
+        if path == '/api/info': return {'version': 'test'}
         if path.endswith('/prompt'):
             if self.fail_prompt: raise RuntimeError('response lost')
             return {'data': {'id': 'message'}}

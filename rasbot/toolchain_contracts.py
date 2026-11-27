@@ -25,7 +25,7 @@ def check(runtime,manifest,suite):
     changed=[name for name,digest in manifest['execution_files'].items()
              if not (runtime.repo/name).is_file() or hashlib.sha256((runtime.repo/name).read_text(encoding='utf8').encode('utf8')).hexdigest()!=digest]
     plan=contract_plan(changed)
-    evidence={'contract_plan':plan,'version':'toolchain-structural-contract-v1','changed_files':changed,
+    evidence={'contract_plan':plan,'version':'toolchain-structural-contract','changed_files':changed,
               'scope':'schema acceptance/rejection and frozen package integrity; not full behavioral equivalence',
               'passed':True,'status':'not_required'}
     # All script helpers and schema knowledge can affect the public validator contract.

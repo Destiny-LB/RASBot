@@ -52,7 +52,7 @@ class ManagedEngine:
         env = {**os.environ, 'OPENCODE_SERVER_PASSWORD': client.password,
                'OPENCODE_SERVER_USERNAME': 'opencode'}
         self.process = subprocess.Popen(
-            executable('opencode') + ['serve', '--hostname', '127.0.0.1', '--port', str(port)],
+            executable() + ['serve', '--hostname', '127.0.0.1', '--port', str(port)],
             cwd=self.root.parent, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             creationflags=flags, start_new_session=os.name != 'nt')

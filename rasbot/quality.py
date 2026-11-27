@@ -2,7 +2,7 @@
 import hashlib
 import json
 
-VERSION = 'input-diversity-shadow-v1'
+VERSION = 'input-diversity-shadow'
 
 
 def signature(value):

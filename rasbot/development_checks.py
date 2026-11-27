@@ -1,5 +1,4 @@
 """Platform-owned development acceptance; model claims are not test evidence."""
-from .evaluation_policy import QUALITY_POLICY
 import json,time,subprocess
 from .evaluation_budget import remaining,BudgetExhausted
 from pathlib import Path
@@ -8,17 +7,14 @@ from .core import now
 
 def check(runtime, agent_id, dev, seconds):
     deadline=time.monotonic()+max(0,seconds)
-    result = {'version': 'development-artifact-gate-v1', 'started': now(),
+    result = {'version': 'development-artifact-gate', 'started': now(),
               'scope': 'diagnosis-task generation only; not held-out evaluation'}
     manifest = {'agent_id': agent_id, 'workspace': dev['workspace'],
                 'attempt': dev['root'], 'protected': dev['protected'],
                 'validation_timeout': min(180,max(0,seconds)), 'validation_deadline':deadline}
-    if dev.get('scoring_version')==QUALITY_POLICY:
-        manifest['quality_policy']=QUALITY_POLICY
-        result['version']='development-artifact-gate-v2'
     try:
         remaining(deadline,180)
-        if dev.get('execution_scope')=='precision-generation-toolchain-v1':
+        if dev.get('execution_scope')=='precision-generation-toolchain':
             import uuid
             from .precision_toolchain import prepare
             from .precision_development import collect
@@ -26,7 +22,7 @@ def check(runtime, agent_id, dev, seconds):
             _,result['preparation_evidence']=prepare(runtime,dev['training_slug'],Path(dev['root'])/('prepare-check-'+uuid.uuid4().hex),files,deadline=deadline)
         remaining(deadline,180)
         verdict = runtime.registry.get(agent_id).validate(runtime, manifest)
-        if verdict.get('passed') and dev.get('execution_scope')=='precision-generation-toolchain-v1':
+        if verdict.get('passed') and dev.get('execution_scope')=='precision-generation-toolchain':
             import hashlib
             from .toolchain_contracts import check as contract_check
             root=Path(dev['package'])

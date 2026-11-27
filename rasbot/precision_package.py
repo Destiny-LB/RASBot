@@ -4,7 +4,7 @@ from pathlib import Path, PurePosixPath
 from . import execution_package as package
 
 
-SCOPE = 'precision-generation-toolchain-v1'
+SCOPE = 'precision-generation-toolchain'
 CORE = frozenset(['openskill/'+n for n in ('00_prepare_task.md','01_generate_test_rules.md','02_run_atk_verification.md','03_analyze_precision_report.md')] +
     ['scripts/'+n for n in ('create_workspace.py','prepare_atk_submission.py','verify_schema.py','verify_trigger_coverage.py')] +
     ['prompts/prompt_template.md','prompts/generate_prompt__repo_version_DS_aclnnName.py',

@@ -38,7 +38,7 @@ class RelayTests(unittest.TestCase):
 class SelectionTests(unittest.TestCase):
     def test_best_compatible_donor_not_most_recent(self):
         def run(i, passes, base='base', comparable=True):
-            return dict(id=i, candidate=i, state='rejected', baseline=base,
+            return dict(id=i, candidate=i, state='rejected', baseline=base, baseline_source=base,
                         trials=[{'comparable': comparable}], scores={
                         'candidate_passes': passes, 'baseline_passes': 0})
         result = select_next([run('best', 2), run('new', 1), run('wrong', 3, 'old'),

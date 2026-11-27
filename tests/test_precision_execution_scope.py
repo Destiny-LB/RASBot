@@ -1,4 +1,4 @@
-import json,tempfile,unittest
+import tempfile,unittest
 from pathlib import Path
 from rasbot.core import Store
 from rasbot.runtime import Runtime
@@ -23,6 +23,13 @@ class ScopeTests(unittest.TestCase):
    p=task/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(value)
   (self.repo/'prompts/sample.md').write_text('FIXED TASK FACTS')
   self.runtime=Runtime(Store(self.root/'state'),self.repo)
+ def prepare_workspace(self,identity):
+  store=self.runtime.store
+  target=store.root/'runs'/identity
+  target.mkdir(parents=True)
+  state,result=self.runtime.registry.get('precision').prepare(self.runtime,store.get(identity),target)
+  store.transition(identity,'queued',state,result)
+  return store.get(identity)
  def version(self,changes=None):
   files=apply_changes(snapshot(self.repo),changes or {})
   return self.runtime.store.version({'agent_id':'precision','execution_scope':SCOPE,'execution_files':files})
@@ -46,44 +53,21 @@ class ScopeTests(unittest.TestCase):
  def test_candidate_preparation_prompt_and_all_skills_loaded(self):
   code=PREP+"(w/'candidate-proof.txt').write_text('candidate prepared')\n"
   version=self.version({'scripts/create_workspace.py':code,'prompts/prompt_template.md':'NEW TEMPLATE','openskill/02_run_atk_verification.md':'NEW STEP TWO'})
-  identity=self.runtime.create('precision','sample',version);task=self.runtime.advance(identity)
+  identity=self.runtime.store.create('precision','sample',version);task=self.prepare_workspace(identity)
   self.assertEqual(task['state'],'prepared',task['result']);self.assertTrue(task['result']['preparation_evidence']['passed'])
   self.assertTrue((Path(task['result']['workspace'])/'candidate-proof.txt').exists())
-  manifest=bundle(self.runtime,identity,'opencode',transport='http')
+  manifest=bundle(self.runtime,identity)
   text=Path(manifest['instruction']).read_text(encoding='utf8')
   self.assertIn('NEW TEMPLATE',text);self.assertIn('NEW STEP TWO',text);self.assertIn('FIXED TASK FACTS',text)
-  self.assertEqual(manifest['validated_workflow_stages'],['01_generate'])
+  self.assertEqual(manifest['scope'],'generate-only')
   self.assertEqual(len([p for p in manifest['execution_files'] if p.startswith('openskill/')]),4)
  def test_preparation_cannot_reduce_fixed_case_requirement(self):
   code=PREP+"(w/'02_atk_run/atk_run_config.json').write_text('{\"max_cases\":1}')\n"
-  task=self.runtime.advance(self.runtime.create('precision','sample',self.version({'scripts/create_workspace.py':code})))
-  self.assertEqual(task['state'],'failed');self.assertIn('fixed task assets',task['result']['error'])
+  identity=self.runtime.store.create('precision','sample',self.version({'scripts/create_workspace.py':code}))
+  with self.assertRaisesRegex(ValueError,'fixed task assets'):
+   self.prepare_workspace(identity)
  def test_prompt_cannot_mutate_frozen_package(self):
   code="from pathlib import Path\n(Path(__file__).parent/'prompt_template.md').write_text('mutated')\nprint('guidance')\n"
-  identity=self.runtime.create('precision','sample',self.version({'prompts/generate_prompt__repo_version_DS_aclnnName.py':code}))
-  self.assertEqual(self.runtime.advance(identity)['state'],'prepared')
-  with self.assertRaisesRegex(ValueError,'mutated frozen'):bundle(self.runtime,identity,'opencode',transport='http')
-
- def test_old_baseline_migrates_without_changing_adoption(self):
-  from rasbot.evolution import Evolution
-  from rasbot.opencode_service import Service
-  from test_service import FakeClient
-  (self.repo/'tasks/holdout').mkdir()
-  (self.repo/'prompts/holdout.md').write_text('holdout')
-  adapter=self.runtime.registry.get('precision')
-  policy=dict(adapter.policy(),scoring_version='meta-generation-v3')
-  adapter.policy=lambda:dict(policy)
-  original=self.runtime.adopted('precision')
-  identity=self.runtime.create('precision','sample')
-  self.runtime.store.transition(identity,'queued','generated',{'validation':{'passed':True}})
-  from unittest.mock import patch
-  support=patch('rasbot.risk_profile.supported',return_value=True);support.start();self.addCleanup(support.stop)
-  run=Evolution(self.runtime,Service(self.runtime,FakeClient())).create([identity],['sample','holdout'],{'id':'fixed','providerID':'test'})
-  self.assertEqual(run['baseline_source'],original)
-  self.assertEqual(self.runtime.adopted('precision'),original)
-  self.assertNotEqual(run['baseline'],original)
-  with self.runtime.store.connect() as c:
-   row=c.execute('SELECT parent,body FROM versions WHERE id=?',(run['baseline'],)).fetchone()
-  body=json.loads(row[1]);self.assertEqual(row[0],original)
-  self.assertEqual(body['execution_scope'],SCOPE)
-  self.assertEqual(set(body['execution_files']),CORE)
+  identity=self.runtime.store.create('precision','sample',self.version({'prompts/generate_prompt__repo_version_DS_aclnnName.py':code}))
+  self.assertEqual(self.prepare_workspace(identity)['state'],'prepared')
+  with self.assertRaisesRegex(ValueError,'mutated frozen'):bundle(self.runtime,identity)

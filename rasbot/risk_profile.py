@@ -1,6 +1,6 @@
 """Independent, fixed input-design probes. No claims about sampled hardware values."""
 import math
-VERSION = 'precision-risk-design-v2'
+VERSION = 'precision-risk-design'
 SUPPORTED = ('aclnnExpm1', 'aclnnLog1p', 'aclnnHardtanh')
 
 def number(x):

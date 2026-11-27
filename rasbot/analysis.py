@@ -7,7 +7,7 @@ from pathlib import Path
 from .quality import diversity
 from .evidence import task_evidence
 
-VERSION = 'traceability-shadow-v1'
+VERSION = 'traceability-shadow'
 
 
 def traceability(suite, ledger):
@@ -63,6 +63,14 @@ def traceability(suite, ledger):
             'issues': issues[:100], 'scope': 'Declared traceability only; not numerical coverage or defect detection'}
 
 
+def context_artifact(task):
+    result = task['result']
+    if result.get('native_workspace'):
+        return next((e['payload']['artifact'] for e in reversed(task.get('events', []))
+                     if e['kind'] == 'panel.snapshot'), None)
+    return result.get('context_artifact')
+
+
 def diagnose(task):
     result = task['result']
     validation = result.get('validation', {})
@@ -74,7 +82,7 @@ def diagnose(task):
         state = left['kind'].removeprefix('state.')
         durations[state] = round(durations.get(state, 0) + seconds, 3)
     failures = {}
-    artifact = result.get('context_artifact')
+    artifact = context_artifact(task)
     context_status = 'unavailable'
     if artifact:
         try:
@@ -89,7 +97,7 @@ def diagnose(task):
     category = ('validation_failure' if validation.get('passed') is False else
                 'execution_failure' if task['state'] in ('engine_failed', 'blocked') else
                 'interrupted' if task['state'] == 'cancelled' else
-                'completed' if task['state'] in ('generated', 'completed') else 'in_progress')
+                'completed' if task['state'] == 'completed' else 'in_progress')
     return {'category': category, 'validation_reason': validation.get('reason'),
             'tool_failures': failures, 'context_status': context_status, 'phase_seconds': durations,
             'bottleneck_observation': max(durations, key=durations.get) if durations else None,

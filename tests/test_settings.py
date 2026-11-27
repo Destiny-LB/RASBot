@@ -1,11 +1,10 @@
-import json
 import os
 import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 from rasbot.core import Store
-from rasbot.settings import Settings, protect
+from rasbot.settings import Settings
 
 
 class SettingsTests(unittest.TestCase):

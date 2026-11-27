@@ -8,13 +8,13 @@ class VersionAuditTests(unittest.TestCase):
     def test_lineage_diff_and_adoption_are_independent_of_historical_promotion(self):
         with tempfile.TemporaryDirectory() as root:
             store = Store(root)
-            baseline = store.version({'agent_instructions': 'Read docs\nGenerate'})
-            candidate = store.version({'agent_instructions': 'Read docs\nValidate'}, baseline)
+            baseline = store.version({'agent_id': 'precision', 'agent_instructions': 'Read docs\nGenerate'})
+            candidate = store.version({'agent_id': 'precision', 'agent_instructions': 'Read docs\nValidate'}, baseline)
             runs = [{'id': 'run', 'baseline': baseline, 'candidate': candidate,
                      'state': 'promoted', 'evaluator_id': 'fixed', 'created': 'today',
                      'scores': {'baseline_passes': 1, 'candidate_passes': 2, 'tasks_per_arm': 2},
                      'trials': [{'role': 'candidate', 'task_id': 'test'}]}]
-            rows = {v['id']: v for v in audit_versions(store, baseline, runs)}
+            rows = {v['id']: v for v in audit_versions(store, {'precision': baseline}, runs)}
             self.assertTrue(rows[baseline]['adopted'])
             self.assertFalse(rows[candidate]['adopted'])
             self.assertEqual(rows[candidate]['parent'], baseline)
@@ -27,14 +27,14 @@ class VersionAuditTests(unittest.TestCase):
     def test_frozen_snapshot_is_not_a_source_edit(self):
         with tempfile.TemporaryDirectory() as root:
             store = Store(root)
-            original = store.version({'name': 'baseline'})
+            original = store.version({'agent_id': 'precision', 'name': 'baseline'})
             files = {'openskill/01_generate_test_rules.md': 'Original Skill'}
-            frozen = store.version({'name': 'frozen-execution-baseline', 'execution_files': files}, original)
-            overlay = store.version({'name': 'evolved-execution-package', 'execution_files': files,
+            frozen = store.version({'agent_id': 'precision', 'name': 'frozen-execution-baseline', 'execution_files': files}, original)
+            overlay = store.version({'agent_id': 'precision', 'name': 'evolved-execution-package', 'execution_files': files,
                                      'agent_instructions': 'New instructions'}, frozen)
-            changed = store.version({'name': 'evolved-execution-package', 'execution_files': {
+            changed = store.version({'agent_id': 'precision', 'name': 'evolved-execution-package', 'execution_files': {
                 'openskill/01_generate_test_rules.md': 'Improved Skill', 'scripts/generation/helper.py': 'print(1)'}}, frozen)
-            rows = {v['id']: v for v in audit_versions(store, original, [])}
+            rows = {v['id']: v for v in audit_versions(store, {'precision': original}, [])}
             self.assertTrue(rows[frozen]['source_snapshot'])
             item = rows[frozen]['file_diffs'][0]
             self.assertEqual(item['status'], 'snapshot')

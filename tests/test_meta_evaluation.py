@@ -2,7 +2,7 @@ import tempfile
 import unittest
 import json
 from pathlib import Path
-from rasbot.meta_evaluation import evaluate, weighted, WEIGHTS, compare
+from rasbot.meta_evaluation import evaluate, weighted, WEIGHTS
 
 
 class MetaTests(unittest.TestCase):
@@ -16,7 +16,7 @@ class MetaTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);p=root/'01_generate/submission';p.mkdir(parents=True)
             (p/'test_suite.json').write_text(json.dumps([{'id':i,'inputs':[{'shape':[1]}]} for i in range(4)]))
-            task={'state':'validation_failed','result':{'workspace':tmp,'validation':{'passed':False,'reason':'Duplicate input specifications'}},'events':[]}
+            task={'state':'validation_failed','result':{'workspace':tmp,'validation':{'passed':False,'reason':'Required Step 1 deliverables missing'}},'events':[]}
             report=evaluate(task)
             self.assertEqual(report['quality']['metrics']['diversity'],.25)
             self.assertNotEqual(report['validity']['eligible'],False)
@@ -27,10 +27,3 @@ class MetaTests(unittest.TestCase):
         r=evaluate({'state':'validation_failed','result':{},'events':[]})
         self.assertEqual(r['quality']['metrics']['valid_rules'],0)
         self.assertIsNone(r['validity']['eligible'])
-
-    def test_compare_only_common_measured_metrics(self):
-        a={'quality':weighted(dict.fromkeys(WEIGHTS))}
-        b={'quality':weighted({k:1 for k in WEIGHTS})}
-        r=compare([('task',a,b)])
-        self.assertEqual(r['pairs'][0]['common_weight'],0)
-        self.assertEqual(r['decision'],'not_for_promotion')

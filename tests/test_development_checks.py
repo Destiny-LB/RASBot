@@ -13,7 +13,8 @@ class GateTests(unittest.TestCase):
 
     def test_shell_success_without_artifacts_is_rejected(self):
         run = self.evo.tick(self.ready()['id']); self.idle()
-        run = self.evo.tick(run['id'])
+        with patch('rasbot.precision_toolchain.prepare', return_value=(None, {'passed':True})):
+            run = self.evo.tick(run['id'])
         self.assertEqual(run['state'], 'development_ready')
         self.assertNotIn('candidate', run)
         self.assertEqual(len(run['development']['checkpoints']), 1)
@@ -25,7 +26,7 @@ class GateTests(unittest.TestCase):
 
     def test_checker_failure_is_not_success(self):
         run = self.ready()
-        with patch.object(self.runtime.registry.get('precision'), 'validate', side_effect=TimeoutError('test timeout')):
+        with patch('rasbot.precision_toolchain.prepare', return_value=(None, {'passed':True})), patch.object(self.runtime.registry.get('precision'), 'validate', side_effect=TimeoutError('test timeout')):
             result = check(self.runtime, 'precision', run['development'], 10)
         self.assertFalse(result['passed'])
         self.assertIn('TimeoutError', result['error'])

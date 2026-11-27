@@ -3,24 +3,15 @@ import difflib
 import json
 
 
-def audit_versions(store, adopted, runs, adopted_by_agent=None):
+def audit_versions(store, adopted_by_agent, runs):
     snapshot = store.snapshot()
     versions = snapshot['versions']
-    referenced = {t['version'] for t in snapshot['tasks']}
-    referenced.update(v['parent'] for v in versions if v['parent'])
-    for run in runs:
-        referenced.update(run.get(k) for k in ('baseline','baseline_source','candidate','proposal_parent'))
-    for evaluation in snapshot['evaluations']:
-        referenced.update(evaluation.get(k) for k in ('baseline','candidate'))
     bodies = {v['id']: json.loads(v['body']) for v in versions}
     result = []
     for version in versions:
         identity = version['id']
         body = bodies[identity]
-        # Runtime recreates this shared fallback on every startup. It is not
-        # Precision evolution history when unused and a dedicated version is adopted.
-        if (body.get('name')=='baseline' and not body.get('agent_id') and
-                not body.get('execution_files') and identity!=adopted and identity not in referenced):
+        if not body.get('agent_id'):
             continue
         parent = bodies.get(version['parent'], {})
         before = parent.get('agent_instructions', '')
@@ -44,8 +35,8 @@ def audit_versions(store, adopted, runs, adopted_by_agent=None):
                                     'created': run['created'],
                                     'trials': [t for t in run['trials'] if t['role'] in roles]})
         result.append({'id': identity, 'parent': version['parent'], 'created': version['created'],
-                       'agent_id': body.get('agent_id', 'precision'),
-                       'adopted': identity == (adopted_by_agent or {}).get(body.get('agent_id', 'precision'), adopted), 'body': body, 'evaluations': evaluations,
+                       'agent_id': body['agent_id'],
+                       'adopted': identity == adopted_by_agent.get(body['agent_id']), 'body': body, 'evaluations': evaluations,
                        'file_diffs': file_diffs, 'source_snapshot': is_snapshot,
                        'instruction_diff': '\n'.join(difflib.unified_diff(
                            before.splitlines(), after.splitlines(), fromfile='parent overlay',
