@@ -1,0 +1,98 @@
+"""SSH transport and ATK comparison parsing for native precision runs."""
+from pathlib import Path
+import json
+import re
+import shlex
+import time
+
+
+# Prefer checkout tools when installed, otherwise use the host PATH.
+QUEUE_PATH = 'PATH="$PWD/.venv/bin:$PATH"'
+
+
+def require_config(store):
+    env = vars(store).get("hardware_environment")
+    if env is not None:
+        with env.lock:
+            if env.run.get("state") in ("configuring", "cancelling"):
+                raise ValueError("环境配置正在进行，请稍后再试")
+            if not (store.root / "hardware.json").exists():
+                return env.discover_route()
+            config = read_and_check_config(store)
+            env.remember_route(config)
+            return config
+    return read_and_check_config(store)
+
+
+def read_and_check_config(store):
+    path = store.root / "hardware.json"
+    try:
+        config = json.loads(path.read_bytes())
+    except (OSError, ValueError) as exc:
+        raise ValueError("请在平台设置中连接硬件并检查环境配置") from exc
+    if not isinstance(config, dict) or config.get("queue_role") not in ("jump", "npu", "gpu"):
+        raise ValueError("请先完成平台硬件环境配置")
+    if any(not isinstance(config.get(key), str) or not config[key].strip()
+           for key in ("root", "server")):
+        raise ValueError("队列配置缺少根目录或执行目标")
+    bridge = store.root / "ssh-session.json"
+    if config.get("bridge") != str(bridge) or not bridge.is_file():
+        raise ValueError("请在平台设置中连接硬件环境")
+    from .environment import ROLES
+    nodes = config.get("nodes")
+    if not isinstance(nodes, dict) or set(nodes) != set(ROLES):
+        raise ValueError("请重新配置三台设备的队列路径")
+    check_route(config)
+    return config
+
+
+def check_route(config):
+    from .environment import remote_call
+    script = Path(__file__).with_name("queue_probe.py").read_bytes()
+    command = QUEUE_PATH + " python3 - check " + shlex.quote(config.get("server", ""))
+    try:
+        result = json.loads(Queue(config).execute(command, script, timeout=18))
+        for role in ("npu", "gpu"):
+            current = remote_call(config["bridge"], role, "cat /proc/sys/kernel/random/boot_id", timeout=5)
+            if current.decode().strip() != result[role]:
+                raise ValueError(role.upper() + " 执行目标与平台连接的设备不同")
+        return result
+    except (RuntimeError, OSError, EOFError, ValueError, KeyError) as exc:
+        raise ValueError("硬件路径检查失败：" + str(exc)) from exc
+
+
+def verify(log, ids):
+    observed = {}
+    for block in re.split(r"(?=\|\s*id_\d+\s*\|)", log)[1:]:
+        identity = int(re.match(r"\|\s*id_(\d+)", block)[1])
+        table = block.split("\n[", 1)[0]
+        verdicts = re.findall(
+            rf"^\|\s*(?:gpu|cpu)_[^|]+\|[^\n]+\|\s*(True|False)\s*\|\s*$", table, re.M
+        )
+        if len(verdicts) != 1 or identity in observed:
+            raise ValueError("Ambiguous ATK comparison")
+        observed[identity] = verdicts[0] == "True"
+    if set(observed) != set(ids):
+        raise ValueError("Missing or unexpected ATK case IDs")
+    return observed
+
+
+class Queue:
+    def __init__(self, config):
+        self.cfg = config
+        self.remote = shlex.quote(config["root"])
+
+    def execute(self, cmd, data=None, timeout=60):
+        from .environment import remote_call
+        return remote_call(self.cfg["bridge"], self.cfg["queue_role"],
+                           "cd " + self.remote + " && " + cmd, data, timeout)
+
+    def read_remote(self, cmd, timeout=60):
+        # Reconnect only for read-only operations. Never replay submit after an uncertain response.
+        delay = 2
+        while True:
+            try:
+                return self.execute(cmd, timeout=timeout)
+            except (TimeoutError, ConnectionError, EOFError):
+                time.sleep(delay)
+                delay = min(60, delay * 2)

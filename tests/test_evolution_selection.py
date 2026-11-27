@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from rasbot.core import Store
+from rasbot.agents import PrecisionAgent
 from rasbot.runtime import Runtime
 from rasbot.evolution_selection import Selection
 
@@ -17,22 +18,20 @@ class SelectionTests(unittest.TestCase):
         (self.runtime.repo / 'prompts').mkdir()
         for slug in ('a', 'b'):
             (self.runtime.repo / 'prompts' / (slug + '.md')).write_text('task')
-        adapter=self.runtime.registry.get('precision')
-        legacy=dict(adapter.policy(),scoring_version='meta-generation-v3')
-        adapter.policy=lambda:dict(legacy)
-        from unittest.mock import patch
-        self.risk_support=patch('rasbot.risk_profile.supported',return_value=True);self.risk_support.start();self.addCleanup(self.risk_support.stop)
-        self.selection = Selection(self.runtime)
+        class CatalogFixture(PrecisionAgent):
+            id = 'catalog-fixture'
+        self.runtime.registry.register(CatalogFixture(self.runtime.repo))
+        self.selection = Selection(self.runtime, 'catalog-fixture')
 
     def task(self, slug, state):
-        identity = self.runtime.create('precision', slug)
+        identity = self.runtime.store.create('catalog-fixture', slug, self.runtime.baseline_for('catalog-fixture'))
         self.runtime.store.transition(identity, 'queued', state, {'session_id': 'real-session'})
         return identity
 
     def test_failure_and_success_control_leave_holdout(self):
-        success = self.task('a', 'generated')
+        success = self.task('a', 'completed')
         failure = self.task('a', 'validation_failed')
-        self.task('b', 'generated')
+        self.task('b', 'completed')
         r = self.selection.recommend()
         self.assertEqual(r['source_ids'], [failure, success])
         self.assertEqual(r['slugs'], ['a', 'b'])
@@ -50,8 +49,8 @@ class SelectionTests(unittest.TestCase):
         self.assertNotIn('new', self.selection.recommend()['pool'])
 
     def test_success_only_selects_latest_and_excludes_unstarted_cancel(self):
-        self.task('a', 'generated')
-        newest = self.task('b', 'generated')
+        self.task('a', 'completed')
+        newest = self.task('b', 'completed')
         self.task('a', 'cancelled')
         r = self.selection.recommend()
         self.assertEqual(r['source_ids'], [newest])
@@ -70,27 +69,29 @@ class SelectionTests(unittest.TestCase):
 
     def test_rotation_can_change_diagnosis(self):
         self.task('a', 'validation_failed')
-        self.task('b', 'generated')
+        self.task('b', 'completed')
         first = self.selection.recommend()
         second = self.selection.recommend(first['source_ids'], first['slugs'])
         self.assertNotEqual(first['source_ids'], second['source_ids'])
         self.assertTrue(second['ready'])
 
     def test_only_one_combination_and_stale_selection(self):
-        self.task('a', 'generated')
+        self.task('a', 'completed')
         first = self.selection.recommend()
         second = self.selection.recommend(first['source_ids'], first['slugs'])
         self.assertEqual(first, second)
         self.assertEqual(second['alternative_count'], 0)
         self.assertEqual(first, self.selection.recommend(['missing'], ['missing']))
 
-
-    def test_new_policy_includes_tasks_without_specialized_profile(self):
-        self.risk_support.stop()
-        adapter=self.runtime.registry.get('precision')
-        policy=dict(adapter.policy(),scoring_version='meta-generation-v3')
-        adapter.policy=lambda:dict(policy)
-        self.task('a','generated')
-        result=self.selection.recommend()
-        self.assertTrue(result['ready'])
-        self.assertIn('a',result['pool'])
+    def test_precision_recommendation_uses_only_native_operators(self):
+        precision = Selection(self.runtime)
+        missing = precision.recommend()
+        self.assertEqual(missing['policy'], 'full-cycle')
+        self.assertEqual(missing['pool'], [])
+        self.assertIn('硬件', missing['reason'])
+        (self.runtime.store.root / 'ssh-session.json').touch()
+        (self.runtime.repo / 'tasks/aclnnExpm1').mkdir()
+        configured = precision.recommend()
+        self.assertIn('a', configured['pool'])
+        self.assertIn('aclnnExpm1', configured['pool'])
+        self.assertFalse(precision.path.exists())

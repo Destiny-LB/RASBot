@@ -1,5 +1,4 @@
 """Fixed warning policy: informational metadata never excuses lost evidence."""
-from .evaluation_policy import QUALITY_POLICY
 def classify(log):
     result = []
     for line in log.splitlines():
@@ -16,11 +15,9 @@ def classify(log):
             code, blocking = 'reference_integrity', True
         else:
             code, blocking = 'unclassified', True
-        result.append({'code': code, 'blocking': blocking, 'message': message[:1000]})
+        warning = {'code': code, 'blocking': blocking, 'message': message[:1000]}
+        if code in ('duplicate_input', 'coverage_consistency') and not any(
+                term in message.lower() for term in ('canonical', 'sha256', 'runnable')):
+            warning.update(blocking=False, disposition='quality_metric')
+        result.append(warning)
     return result
-
-
-def apply_quality_policy(warnings, policy):
-    if policy != QUALITY_POLICY:return warnings
-    return [dict(w, blocking=False, disposition='quality_metric')
-            if w['code'] in ('duplicate_input','coverage_consistency') and not any(term in w['message'].lower() for term in ('canonical','sha256','runnable')) else dict(w) for w in warnings]

@@ -1,4 +1,4 @@
-"""Versioned shadow evaluation. Never changes task verdicts or adopted versions."""
+"""Measure evidence eligibility and generation quality for diagnostics and pre-promotion checks."""
 import hashlib
 import json
 import os
@@ -101,7 +101,7 @@ def evaluate(task, repo=None, dependencies=None):
                 not references_intact(manifest['execution_root'],manifest.get('reference_files',{}))): issues.append('execution_package_change')
             eligible=False if issues else True
         except (OSError,KeyError): eligible=None
-    if task['state'] not in ('generated','validation_failed'): eligible=None
+    if task['state'] not in ('completed','validation_failed'): eligible=None
     events=task.get('events',[])
     starts=[e['created'] for e in events if e['kind']=='state.engine_running']
     ends=[e['created'] for e in events if e['kind']=='state.'+task['state']]
@@ -120,14 +120,3 @@ def evaluate(task, repo=None, dependencies=None):
             'limits':['Risk coverage uses fixed input-design probes, not sampled hardware coverage.',
                       'Rule validity means canonical materializability, not exhaustive numerical constraints.',
                       'Deliverable presence is not document quality. No hardware effect evaluated.']}
-
-
-def compare(pairs):
-    details=[]
-    for slug,base,candidate in pairs:
-        common=[k for k in WEIGHTS if base['quality']['metrics'][k] is not None and candidate['quality']['metrics'][k] is not None]
-        details.append({'slug':slug,'metric_deltas':{k:round(candidate['quality']['metrics'][k]-base['quality']['metrics'][k],4) for k in common},
-                        'common_weight':sum(WEIGHTS[k] for k in common),
-                        'baseline_score':base['quality']['score'],'candidate_score':candidate['quality']['score']})
-    return {'mode':'shadow','decision':'not_for_promotion','pairs':details,
-            'reason':'Incomplete domain-effect measurement; preserve original decision. No missing-weight renormalization.'}

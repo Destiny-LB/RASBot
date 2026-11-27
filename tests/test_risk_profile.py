@@ -1,17 +1,5 @@
 import unittest
 from rasbot.risk_profile import evaluate,consistency,diversity
-from rasbot.meta_promotion import decide
-from rasbot.meta_evaluation import WEIGHTS
-from rasbot.evaluation_policy import EVALUATOR_ID
-from rasbot.evaluation_budget import confirmation_plan
-from rasbot.campaigns import select_next
-from unittest.mock import patch
-import test_evolution
-from rasbot.campaigns import Campaigns
-from datetime import datetime,timezone,timedelta
-import test_agent_runtime
-import json,subprocess
-from pathlib import Path
 
 class RiskTests(unittest.TestCase):
  def case(self,values,**extra):
@@ -40,3 +28,13 @@ class RiskTests(unittest.TestCase):
   ledger={'triggers':[],'code_triggers':{'x':{}}}
   self.assertEqual(consistency([a,b],ledger),.5)
   self.assertEqual(consistency([a,a],ledger),0)
+ def test_unknown_distribution_has_explicit_uncertainty(self):
+  case={'inputs':[{'type':'tensor','shape':[33],'dtype':'float32','range_values':{'name':'nd','mean':0,'std':1}}]}
+  risk=evaluate('ops-aclnnExpm1',[case])
+  self.assertEqual(risk['status'],'partially_measured')
+  self.assertTrue(next(c for c in risk['checks'] if c['id']=='fp32')['hit'])
+  self.assertEqual(next(c for c in risk['checks'] if c['id']=='near_zero')['status'],'not_measured')
+  self.assertGreater(risk['possible_range'][1],risk['score'])
+ def test_constant_list_is_equivalent(self):
+  a={'inputs':[{'type':'tensor','shape':[33],'dtype':'float16','range_values':[{'name':'constant','value':1e-7}]}]}
+  r=evaluate('ops-aclnnExpm1',[a]);self.assertTrue(next(c for c in r['checks'] if c['id']=='near_zero')['hit'])

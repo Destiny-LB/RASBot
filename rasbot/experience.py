@@ -28,10 +28,10 @@ def diagnostic(run):
     decision=run.get('decision') or {}
     result = {'stage': features(run)['failure_stage'],
               'decision_reason':decision.get('reason'),'failure_cause':decision.get('cause'),
-              'promotion_basis':decision.get('basis'),'cost_role':'budget_and_diagnostics_only'}
+              'promotion_basis':decision.get('basis')}
     # Platform-defined messages only; never forward arbitrary evaluator text.
     reasons = {'Protected task assets changed', 'Required Step 1 deliverables missing',
-               'Duplicate input specifications', 'Malformed case inputs',
+               'Malformed case inputs',
                'Rule count does not match max_cases', 'test_suite.json missing; agent text is not evidence'}
     if verdict.get('reason') in reasons:
         result['reason'] = verdict['reason']
@@ -57,11 +57,12 @@ class Experience:
             c.execute('CREATE TABLE IF NOT EXISTS experiences (run_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, body TEXT NOT NULL, created TEXT NOT NULL)')
 
     def record(self, run):
-        item = {'run_id': run['id'], 'agent_id': run.get('agent_id', 'precision'),
+        item = {'run_id': run['id'], 'agent_id': run['agent_id'],
                 'campaign_id': run.get('campaign_context', {}).get('campaign_id'),
                 'hypothesis': run.get('campaign_context', {}).get('hypothesis'),
+                'plan': run.get('proposal', {}).get('plan'),
                 'baseline': run['baseline'], 'candidate': run.get('candidate'),
-                'proposal_parent': run.get('proposal_parent', run['baseline']),
+                'proposal_parent': run['proposal_parent'],
                 'outcome': run['state'], 'evaluator_id': run['evaluator_id'],
                 'scores': run.get('scores'), 'decision': run.get('decision'),
                 'diagnosis': run.get('proposal', {}).get('diagnosis', '')[:3000],
@@ -96,7 +97,7 @@ class Experience:
         keys = ('failure_stage', 'failure_code', 'changed_component')
         items.sort(key=lambda x: sum(bool(query.get(k)) and x.get(k) == query[k]
                                     for k in keys), reverse=True)
-        safe = ('run_id', 'hypothesis', 'outcome', 'scores', 'baseline', 'candidate',
+        safe = ('run_id', 'proposal_parent', 'hypothesis', 'plan', 'outcome', 'scores', 'baseline', 'candidate',
                 'evaluator_id', 'scope', 'interpretation', 'failure_stage',
                 'failure_code', 'changed_component', 'meta_evaluation', 'applicability', 'evidence_refs', 'diagnostic')
         return [{k: item.get(k) for k in safe} for item in items[:6]]

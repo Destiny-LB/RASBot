@@ -13,4 +13,4 @@ class ExecutableDiscoveryTests(unittest.TestCase):
             binary=Path(directory)/'opencode.exe'
             binary.touch()
             with patch.dict(os.environ, {'RASBOT_OPENCODE_BIN':''}), patch('rasbot.agent_runtime.shutil.which', return_value=str(binary)):
-                self.assertEqual(executable('opencode'),[str(binary)])
+                self.assertEqual(executable(),[str(binary)])

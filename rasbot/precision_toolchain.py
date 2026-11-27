@@ -1,5 +1,5 @@
 """Execution integration for the bounded Precision toolchain scope."""
-import hashlib,json,os,subprocess,sys
+import hashlib, os, subprocess, sys
 from pathlib import Path
 from .precision_package import materialize,materialize_references,intact,references_intact,CORE
 from .agent_runtime import protected_digest

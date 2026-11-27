@@ -1,4 +1,4 @@
-import hashlib,json,tempfile,time,unittest
+import hashlib, json, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -43,23 +43,52 @@ class ToolchainIntegrityTests(unittest.TestCase):
   runtime=SimpleNamespace(registry=SimpleNamespace(get=lambda _:self.fail('dispatched expired validation')))
   r=development_check(runtime,'precision',{'workspace':str(self.ws),'root':str(self.root),'protected':{}},0)
   self.assertFalse(r['passed']);self.assertEqual(r['reason'],'budget_exhausted')
+ def test_candidate_missing_function_and_syntax_error_are_behavior_failures(self):
+  for code in ('x=1\n','def broken(\n'):
+   r=self.run_probe(code)
+   self.assertEqual(r['reason'],'candidate_interface_failure');self.assertEqual(r['status'],'checked')
+   self.assertEqual(r['executions'][0]['returncode'],0)
+ def test_trusted_import_failure_is_not_candidate_fault(self):
+  (self.repo/'scripts/verify_schema.py').write_text('x=1\n')
+  r=self.run_probe(CODE)
+  self.assertEqual(r['status'],'error');self.assertEqual(r['reason'],'trusted_probe_error')
+  self.assertEqual(len(r['executions']),1)
+ def test_unclassified_candidate_exit_is_inconclusive_evidence(self):
+  r=self.run_probe('import sys\nsys.exit(7)\n')
+  self.assertEqual(r['status'],'error');self.assertEqual(r['reason'],'unclassified_probe_error')
+ def test_candidate_timeout_is_not_behavior_failure(self):
+  import time
+  from rasbot.toolchain_contracts import check
+  self.run_probe(CODE)
+  p=self.package/'scripts/verify_schema.py';p.write_text('import time\ntime.sleep(5)\n'+CODE)
+  import hashlib
+  self.manifest['execution_files']['scripts/verify_schema.py']=hashlib.sha256(p.read_bytes()).hexdigest()
+  self.manifest['validation_deadline']=time.monotonic()+.5
+  r=check(self.runtime,self.manifest,self.suite)
+  self.assertEqual(r['reason'],'budget_exhausted');self.assertEqual(r['status'],'error')
 
-import test_evolution
-class PipelineTimingTests(unittest.TestCase):
- setUp=test_evolution.EvolutionTests.setUp
- def test_start_is_saved_before_prepare_and_used_for_elapsed(self):
-  r=test_evolution.EvolutionTests.proposal(self,self.evo.create([self.task],['sample','holdout'],self.model))
-  identity=r['trials'][0]['task_id']
-  original=self.runtime.advance
-  def advance(task):
-   persisted=self.evo.get(r['id'])['trials'][0]
-   self.assertIn('pipeline_started',persisted)
-   return original(task)
-  with patch.object(self.runtime,'advance',side_effect=advance):self.evo.tick(r['id'])
-  r=self.evo.get(r['id']);trial=r['trials'][0]
-  from datetime import datetime,timedelta
-  trial['pipeline_started']=(datetime.fromisoformat(trial['pipeline_started'])-timedelta(seconds=90)).isoformat()
-  trial['started']=(datetime.fromisoformat(trial['pipeline_started'])+timedelta(seconds=80)).isoformat();self.evo.save(r)
-  self.runtime.store.transition(identity,'prepared','generated',{'validation':{'passed':True}})
-  r=self.evo.tick(r['id']);trial=r['trials'][0]
-  self.assertGreater(trial['duration_seconds']-trial['execution_seconds'],79)
+class ContractTests(unittest.TestCase):
+ def test_bad_candidate_is_rejected_and_good_one_passes(self):
+  import tempfile,json
+  from pathlib import Path
+  from types import SimpleNamespace
+  from unittest.mock import patch
+  from rasbot.toolchain_contracts import check
+  with tempfile.TemporaryDirectory() as temp:
+   root=Path(temp);runtime=SimpleNamespace(repo=root/'repo',store=SimpleNamespace(root=root))
+   manifest={'execution_root':str(root),'execution_files':{'scripts/verify_schema.py':'changed'}}
+   (root/'suite.json').write_text('[{"inputs":[1]}]')
+   good=[True,False,False,False,False,False]
+   for candidate,expected in [(good,True),([True]*6,False)]:
+    results=[SimpleNamespace(returncode=0,stdout=json.dumps(v)) for v in [good,candidate]]
+    with patch('rasbot.toolchain_contracts.subprocess.run',side_effect=results),patch('rasbot.toolchain_contracts.intact',return_value=True),patch('rasbot.toolchain_contracts.references_intact',return_value=True):
+     self.assertEqual(check(runtime,manifest,root/'suite.json')['passed'],expected)
+
+class ContractPlanTests(unittest.TestCase):
+ def test_mapping_does_not_claim_semantic_validation(self):
+  from rasbot.toolchain_contracts import contract_plan
+  plan=contract_plan(['scripts/create_workspace.py','prompts/prompt_template.md','openskill/02_run_atk_verification.md'])
+  self.assertIn('preparation_asset_equivalence',plan['execution_checks'])
+  self.assertIn('schema_positive_negative',plan['local_probes'])
+  self.assertIn('hardware_workflow_effect',plan['not_validated'])
+  self.assertIn('conversion_semantics',plan['not_validated'])

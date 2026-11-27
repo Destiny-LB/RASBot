@@ -35,8 +35,8 @@ def audit(data, output):
         if 'evolution_runs' in tables:
             for r in c.execute('SELECT body FROM evolution_runs'):
                 run = json.loads(r[0])
-                report['evolution'].append({k:run[k] for k in ('id','state','baseline','candidate','scores','evaluator_id') if k in run})
-        for row in c.execute("SELECT * FROM tasks WHERE state='generated'"):
+                report['evolution'].append({k:run[k] for k in ('id','state','baseline','candidate','decision','reason','scores','evaluator_id') if k in run})
+        for row in c.execute("SELECT * FROM tasks WHERE state='completed' AND domain='precision'"):
             task = dict(row);task['result'] = json.loads(task['result'])
             task['events'] = [dict(e) for e in c.execute('SELECT * FROM events WHERE task_id=? ORDER BY seq',(task['id'],))]
             result = analyze_task(task)
@@ -60,7 +60,7 @@ def audit(data, output):
     finally:
         c.close()
     (output / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
-    lines = ['# 评价升级：基线快照与影子观察', '', '本报告不修改历史分数，不触发晋升。', '',
+    lines = ['# 离线审计：版本快照与任务诊断', '', '本报告不修改历史分数，不触发晋升。', '',
              '|任务|Harness|规则数|重复规格数|引用问题数|输入摘要一致|','|---|---|---:|---:|---:|---|']
     for t in report['tasks']:
         d=t.get('input_diversity',{});q=t['quality']

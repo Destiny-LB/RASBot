@@ -4,24 +4,26 @@ import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, unquote
 from .core import Store
 from .runtime import Runtime
 
 
 def serve(runtime, port):
+    if (runtime.repo / ".git").exists():
+        runtime.baseline_for("precision")  # Freeze once before accepting HTTP requests.
     token = secrets.token_urlsafe(32)
     from .opencode_service import Service
     from .settings import Settings
     settings = Settings(runtime.store)
     engine = Service(runtime)
     from .evolution import Evolution
+    from .precision_workflow import PrecisionWorkflows
+    workflows = PrecisionWorkflows(runtime,engine)
     evolution = Evolution(runtime, engine)
     from .campaigns import Campaigns
     campaigns = Campaigns(evolution)
     from .evolution_selection import Selection
-    selection = Selection(runtime)
-    selection.pool()
     try:
         settings.start(engine)
     except Exception:
@@ -35,11 +37,18 @@ def serve(runtime, port):
                     raise RuntimeError('无法加载执行引擎，请在平台设置中重新配置。')
             engine.client = Unavailable()
 
+    from .environment import Environment
+    hardware_env = Environment(runtime, engine)
     stopping = threading.Event()
     def evolve():
         while not stopping.wait(5):
+            try:
+                hardware_env.tick()
+            except (RuntimeError, OSError, ValueError):
+                pass
             with settings.lock:
                 campaigns.tick_all()
+                workflows.tick_all()
             for item in evolution.list():
                 try:
                     with settings.lock:
@@ -93,11 +102,37 @@ def serve(runtime, port):
                 self.send_header('Cache-Control', 'no-store')
                 self.end_headers()
                 self.wfile.write(raw)
+            elif path.startswith('/reports/'):
+                parts = unquote(path).split('/', 3)
+                if len(parts) != 4:
+                    return self.reply({'error': 'Report not found'}, 404)
+                identity, name = parts[2:]
+                with runtime.store.connect() as c:
+                    row = c.execute('SELECT body FROM precision_workflows WHERE task_id=?', (identity,)).fetchone()
+                flow = json.loads(row[0]) if row else {}
+                if not flow.get('trials') or not flow['trials'][0].get('report_path'):
+                    return self.reply({'error': 'Report not available'}, 404)
+                root = Path(flow['trials'][0]['report_path']).parent
+                if root.resolve() != root or not root.is_relative_to(runtime.store.root / 'runs' / identity):
+                    return self.reply({'error': 'Report not available'}, 404)
+                file = (root / name).resolve()
+                types = {'.png':'image/png', '.svg':'image/svg+xml', '.jpg':'image/jpeg', '.jpeg':'image/jpeg',
+                         '.webp':'image/webp', '.gif':'image/gif', '.css':'text/css'}
+                mime = 'text/html; charset=utf-8' if name == 'precision_fault_report.html' else types.get(file.suffix.lower())
+                if not mime or not file.is_relative_to(root) or not file.is_file():
+                    return self.reply({'error': 'Report file not found'}, 404)
+                raw = file.read_bytes()
+                self.send_response(200)
+                self.send_header('Content-Type', mime)
+                self.send_header('Content-Length', str(len(raw)))
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.send_header('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'")
+                self.end_headers()
+                self.wfile.write(raw)
             elif path == '/api/state':
                 snapshot = runtime.store.snapshot()
                 snapshot['tasks'] = [runtime.describe(t) for t in snapshot['tasks']]
-                self.reply({**snapshot, 'agents': runtime.registry.public(), 'catalog': runtime.catalog(),
-                            'baseline': runtime.adopted(), 'model_backend': 'opencode'})
+                self.reply({**snapshot, 'agents': runtime.registry.public()})
             elif path.startswith('/api/agents/') and path.endswith('/tasks'):
                 try:
                     agent = runtime.registry.get(path.split('/')[3])
@@ -111,6 +146,15 @@ def serve(runtime, port):
             elif path == '/api/experiences':
                 agent_id = parse_qs(urlparse(self.path).query).get('agent_id', ['precision'])[0]
                 self.reply({'experiences': campaigns.experience.list(agent_id)})
+            elif path == '/api/settings/hardware/context':
+                try:
+                    ctx = hardware_env.session_context()
+                    self.reply([dict(role=m["type"], text="\n".join(p.get("text", "") for p in m.get("content", [])
+                                    if p.get("type") == "text")) for m in ctx if m.get("type") in ("user", "assistant")])
+                except (ValueError, RuntimeError, OSError) as exc:
+                    self.reply({"error": str(exc)}, 400)
+            elif path == '/api/settings/hardware':
+                self.reply(hardware_env.public())
             elif path == '/api/settings':
                 self.reply(settings.public())
             elif path == '/api/evolution':
@@ -121,7 +165,7 @@ def serve(runtime, port):
                     return self.reply({'error': str(e)}, 400)
                 runs = result['runs']
                 for run in runs:
-                    adapter = runtime.registry.get(run.get('agent_id', 'precision'))
+                    adapter = runtime.registry.get(run['agent_id'])
                     run.update(agent_id=adapter.id, agent_name=adapter.name, task_titles={k: adapter.title(k) for k in run['slugs']})
                 self.reply(result)
             elif path == '/api/evolution/recommendation':
@@ -138,15 +182,17 @@ def serve(runtime, port):
                 try:
                     identity = parse_qs(urlparse(self.path).query).get('task_id', [''])[0]
                     report=analyze_task(runtime.store.get(identity), runtime.repo, runtime.store.root / 'tool-deps')
-                    report['formal_evaluations']=[{'run_id':r['id'],'role':t['role'],'replicate':t.get('replicate',0),'evaluation':t['meta_evaluation'],'decision':r.get('decision')} for r in evolution.list() for t in r['trials'] if t['task_id']==identity and t.get('meta_evaluation')]
+                    report['formal_evaluations']=[{'run_id':r['id'],'role':t['role'],'evaluation':t['meta_evaluation'],'decision':r.get('decision')} for r in evolution.list() for t in r['trials'] if t['task_id']==identity and t.get('meta_evaluation')]
                     self.reply(report)
                 except ValueError as e:
                     self.reply({'error': str(e)}, 400)
             elif path == '/api/versions':
                 from .version_audit import audit_versions
-                versions = audit_versions(runtime.store, runtime.adopted(), evolution.list(),
-                            {a.id: runtime.adopted(a.id) for a in runtime.registry.adapters.values()})
+                adopted = {a.id: runtime.adopted(a.id) for a in runtime.registry.adapters.values()}
+                versions = audit_versions(runtime.store, adopted, evolution.list())
+                versions = [v for v in versions if v['agent_id'] in runtime.registry.adapters]
                 for version in versions:
+                    version['adopted_scopes'] = [version['agent_id']] if version['adopted'] else []
                     adapter = runtime.registry.get(version['agent_id'])
                     version['agent_name'] = adapter.name
                     for evaluation in version['evaluations']:
@@ -167,7 +213,8 @@ def serve(runtime, port):
                     self.reply({'connected': False, 'enabled': not settings.disconnected.exists(), 'error': str(e), 'web_url': engine.client.url})
             elif path.startswith('/api/tasks/'):
                 try:
-                    self.reply(runtime.describe(runtime.store.get(path.rsplit('/', 1)[-1])))
+                    task=runtime.describe(runtime.store.get(path.rsplit('/', 1)[-1]))
+                    self.reply({**task,'workflow':workflows.detail(task['id'])})
                 except ValueError as e:
                     self.reply({'error': str(e)}, 404)
             else:
@@ -186,11 +233,44 @@ def serve(runtime, port):
                     raise ValueError('Invalid request size')
                 data = json.loads(self.rfile.read(length))
                 path = urlparse(self.path).path
-                if path in ('/api/settings/connect', '/api/settings/disconnect'):
+                agent = data.get('agent_id', 'precision')
+                if path == '/api/tasks':
+                    if data.keys() - {'agent_id', 'task_key', 'request_id', 'version'}:
+                        raise ValueError('Unsupported task settings')
+                    if not isinstance(data.get('task_key'), str) or not data['task_key'].strip():
+                        raise ValueError('task_key is required')
+                if path in ('/api/evolution/start', '/api/campaigns/start'):
+                    allowed = {'agent_id', 'model', 'source_ids', 'slugs'}
+                    allowed.update({'development'} if path == '/api/evolution/start' else {'objective', 'max_rounds'})
+                    if data.keys() - allowed:
+                        raise ValueError('Unsupported evolution settings')
+                if path == '/api/tasks' and agent == 'precision' and data.get('version') is not None:
+                    raise ValueError('普通精度任务自动绑定当前采用版本。')
+                if path in ('/api/advance', '/api/plan', '/api/engine/start', '/api/engine/repair',
+                            '/api/engine/sync', '/api/panel/open', '/api/panel/send'):
+                    task = runtime.store.get(data['id'])
+                    if task['domain'] == 'precision':
+                        if path not in ('/api/panel/open', '/api/panel/send'):
+                            raise ValueError('精度任务由端到端工作流自动执行和同步')
+                        if not (task['result'].get('native_workspace') and task['result'].get('session_id')):
+                            raise ValueError('精度任务尚无可用的原生会话')
+                if path == '/api/settings/hardware/save':
+                    result = hardware_env.save(data['nodes'])
+                elif path == '/api/settings/hardware/connect':
+                    result = hardware_env.connect(data['nodes'])
+                elif path == '/api/settings/hardware/disconnect':
+                    result = hardware_env.disconnect(user_requested=True)
+                elif path == '/api/settings/hardware/cancel':
+                    result = hardware_env.cancel_configuration()
+                elif path == '/api/settings/hardware/smoke':
+                    result = hardware_env.start_smoke()
+                elif path == '/api/settings/hardware/configure':
+                    result = hardware_env.configure()
+                elif path in ('/api/settings/connect', '/api/settings/disconnect'):
                     result = settings.connection(engine, enabled=path.endswith('/connect'))
                 elif path == '/api/campaigns/start':
                     result = campaigns.create(data['objective'], data.get('agent_id', 'precision'),
-                        data.get('max_rounds', 3), data.get('round_minutes', 120),
+                        data.get('max_rounds', 3),
                         data.get('source_ids'), data.get('slugs'), data.get('model'))
                 elif path == '/api/campaigns/control':
                     result = campaigns.control(data['id'], data['action'])
@@ -201,11 +281,9 @@ def serve(runtime, port):
                     slugs = data.get('slugs', proposed['slugs'])
                     if any(s not in proposed['pool'] for s in slugs):
                         raise ValueError('Evaluation task is outside the fixed pool')
-                    if 'session_minutes' in data:
-                        raise ValueError('Use round_minutes (60, 120 or 240); session_minutes is no longer supported')
-                    result = evolution.create(sources, slugs, data.get('model'), data.get('round_minutes', 120), agent_id,
+                    result = evolution.create(sources, slugs, data.get('model'), agent_id,
                                                   development=data.get('development', getattr(runtime.registry.get(agent_id), 'file_evolution', False)))
-                    result['selection'] = {'policy': proposed['policy'], 'pool_version': proposed['pool_version'],
+                    result['selection'] = {'policy': proposed['policy'],
                                            'pool': proposed['pool'], 'reason': proposed['reason'],
                                            'adjusted': sources != proposed['source_ids'] or slugs != proposed['slugs']}
                     evolution.save(result)
@@ -213,15 +291,18 @@ def serve(runtime, port):
                     result = evolution.tick(data['id'])
                 elif path == '/api/evolution/cancel':
                     result = evolution.cancel(data['id'])
-                elif path == '/api/evolution/confirm':
-                    result = evolution.confirm(data['id'], data.get('minutes'))
                 elif path == '/api/evolution/rollback':
                     result = evolution.rollback(data['id'])
                 elif path == '/api/settings/model':
                     from .preferences import save_model
                     result = save_model(runtime.store, engine.client, data['model'])
                 elif path == '/api/tasks':
-                    result = {'id': runtime.create(data.get('agent_id', data.get('domain')), data.get('task_key', data.get('slug', 'demo')), data.get('version'))}
+                    result = {'id': runtime.create(agent, data['task_key'], data.get('version'), workflow=agent=='precision', request_id=data.get('request_id'))}
+                elif path == '/api/tasks/stop':
+                    result = workflows.stop(data['id'])
+                elif path == '/api/tasks/delete':
+                    with settings.lock:
+                        result = runtime.store.delete_task(data['id'], engine.client)
                 elif path == '/api/advance':
                     result = runtime.advance(data['id'])
                 elif path == '/api/plan':
@@ -245,6 +326,8 @@ def serve(runtime, port):
                 else:
                     return self.reply({'error': 'Not found'}, 404)
                 self.reply(result)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return  # The client disconnected while receiving its response.
             except (ValueError, KeyError, TypeError, RuntimeError) as e:
                 self.reply({'error': str(e)}, 400)
             except Exception:
@@ -258,29 +341,19 @@ def serve(runtime, port):
         pass
     finally:
         stopping.set()
+        hardware_env.disconnect()
         server.server_close()
 
 
 def main():
     parser = argparse.ArgumentParser(description='RASBot local reliability workbench')
-    parser.add_argument('command', choices=['serve', 'demo', 'agent-bundle', 'agent-run'], nargs='?', default='serve')
-    parser.add_argument('--task')
-    parser.add_argument('--engine', choices=['opencode'], default='opencode')
-    parser.add_argument('--model', default=None)
-    parser.add_argument('--timeout', type=int, default=1800)
+    parser.add_argument('command', choices=['serve', 'demo'], nargs='?', default='serve')
     parser.add_argument('--data', default='.rasbot')
     parser.add_argument('--repo', default=None)
     parser.add_argument('--port', type=int, default=8765)
     args = parser.parse_args()
     runtime = Runtime(Store(args.data), args.repo)
-    if args.command in ('agent-bundle', 'agent-run'):
-        from .agent_runtime import bundle, execute
-        if not args.task:
-            parser.error('--task is required')
-        result = (bundle(runtime, args.task, args.engine, args.model) if args.command == 'agent-bundle'
-                  else execute(runtime, args.task, args.engine, args.model, args.timeout))
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-    elif args.command == 'demo':
+    if args.command == 'demo':
         identity = runtime.create('demo', 'lifecycle')
         print(json.dumps(runtime.advance(identity), ensure_ascii=False, indent=2))
     else:

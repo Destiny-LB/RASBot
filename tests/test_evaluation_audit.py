@@ -19,11 +19,19 @@ class AuditTests(unittest.TestCase):
             ledger=ws/'01_generate/report/trigger_coverage.json';ledger.parent.mkdir()
             ledger.write_text(json.dumps({'triggers':[{'id':'1','status':'applicable','actual_case_ids':[0]}]}))
             materialized=ws/'input.json';materialized.write_text('[]')
-            store.transition(identity,'queued','generated',{'workspace':str(ws),'validation':{
+            store.transition(identity,'queued','completed',{'workspace':str(ws),'validation':{
                 'suite':str(suite),'suite_sha256':'wrong', 'atk_input':str(materialized),
                 'atk_input_sha256':hashlib.sha256(materialized.read_bytes()).hexdigest()}})
             before=store.get(identity)
+            from rasbot.evolution import Evolution
+            from rasbot.runtime import Runtime
+            Evolution(Runtime(store), None)
+            decision = {"state": "rejected", "promotion_policy": "precision-suite", "pairs": [{"gain": 0}]}
+            run = {"id": "round", "state": "rejected", "decision": decision}
+            with store.connect() as conn:
+                conn.execute("INSERT INTO evolution_runs VALUES(?,?,?)", ("round", json.dumps(run), "now"))
             report=audit(store.root,root/'audit')
+            self.assertEqual(report['evolution'][0]['decision'], decision)
             self.assertFalse(report['tasks'][0]['integrity']['suite']['matches_recorded_hash'])
             self.assertTrue(report['tasks'][0]['integrity']['atk_input']['matches_recorded_hash'])
             self.assertEqual(store.get(identity),before)

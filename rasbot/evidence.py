@@ -1,9 +1,98 @@
 """Internal result semantics and live-task integrity; no external artifact importer."""
 import hashlib
+import json
+import re
 from pathlib import Path
 
-VERSION = 'reliability-evidence-v1'
-RESULTS = ('accuracy_pass', 'accuracy_false', 'execution_error', 'accuracy_unavailable')
+VERSION = 'reliability-evidence'
+
+
+def comparison_count(report):
+    observed = report.get("atk_observed") if isinstance(report, dict) else None
+    if isinstance(observed, dict):
+        counts = [observed.get(key) for key in ("accuracy_pass", "accuracy_false")]
+        if all(type(value) is int and value >= 0 for value in counts):
+            return sum(counts)
+    return None
+
+
+def focused_receipt(receipt):
+    return bool(receipt.get("focused")) or any(
+        isinstance(value, str) and "focused" in value.lower()
+        for value in (receipt.get("test_suite_json"), receipt.get("job_id"))
+    )
+
+
+def receipt_can_advance(current, incoming):
+    # A later observation may add details at the same stage. Failure wins conflicts.
+    rank = {None: 0, "queued": 1, "running": 2, "completed": 3, "failed": 4}
+    return rank.get(incoming, 0) >= rank.get(current, 0)
+
+
+def workspace_job_hint(workspace):
+    path = workspace / "02_atk_run/receipts/job-id.txt"
+    try:
+        if path.resolve() == path and path.is_file():
+            job = path.read_text(encoding="utf-8-sig").strip()
+            if re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", job):
+                return job
+    except (OSError, UnicodeError):
+        pass
+    return None
+
+
+def workspace_queue_evidence(workspace):
+    """Read queue receipts and submission logs from this task's workspace."""
+    receipts, locations, submissions = {}, {}, {}
+
+    def read_submission(log, focused):
+        if log.is_file() and log.resolve() == log:
+            try:
+                with log.open("rb") as stream:
+                    matches = re.findall(rb"(?m)^Job submitted: ([A-Za-z0-9_-][A-Za-z0-9_.-]*)[ \t]*\r?$", stream.read(65536))
+            except OSError:
+                return
+            for match in matches:
+                job = match.decode("ascii")
+                submissions[job] = log.relative_to(workspace).as_posix()
+                receipt = receipts.setdefault(job, {"job_id": job})
+                if focused:
+                    receipt["focused"] = True
+
+    for folder in ("02_atk_run", "02_atk_run/atk_output", "03_report"):
+        for log in sorted((workspace / folder).glob("submit*.txt")):
+            read_submission(log, "focused" in log.name.lower())
+
+    for folder in ("02_atk_run/receipts", "02_atk_run/receipts/focused", "03_report",
+                   "03_report/evidence", "03_report/receipts", "03_report/receipts/focused", "report"):
+        directory = workspace / folder
+        if directory.resolve() != directory:
+            continue
+        focused = directory.name == "focused"
+        log = directory / ("submit.txt" if folder == "report" else "submit.log")
+        read_submission(log, focused)
+        paths = [directory / "job.json"] if folder in ("03_report", "report") else sorted(directory.glob("*.json"))
+        for path in paths:
+            if not path.is_file() or path.resolve() != path:
+                continue
+            try:
+                raw = json.loads(path.read_bytes())
+            except (ValueError, OSError):
+                continue
+            if not isinstance(raw, dict) or raw.get("status") not in ("running", "completed", "failed", "queued"):
+                continue
+            job = raw.get("job_id")
+            if not isinstance(job, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", job):
+                continue
+            receipt = receipts.setdefault(job, {"job_id": job})
+            if focused or focused_receipt(raw):
+                receipt["focused"] = True
+            if not receipt_can_advance(receipt.get("status"), raw["status"]):
+                continue
+            receipt.update({k: raw[k] for k in ("status", "test_suite_json", "result_reason",
+                                               "device_id", "started_at", "submitted_at", "finished_at") if k in raw})
+            locations[job] = path.relative_to(workspace).as_posix()
+    return receipts, locations, submissions
 
 
 def generation_integrity(result):
@@ -38,48 +127,11 @@ def generation_integrity(result):
     return {'status': 'verified' if not issues else 'invalid', 'verified': not issues, 'issues': issues}
 
 
-def comparison(cases, expected_count, trustworthy=None):
-    """Pure internal contract for future execution adapters; never reads report files.
-
-    Trustworthiness must come from the execution adapter, not from an LLM report.
-    Case IDs count inputs, not output tensors or repeated job attempts.
-    """
-    result = {'version': VERSION, 'status': 'invalid', 'observed_status': None,
-              'comparison_trustworthy': trustworthy, 'root_cause_confirmed': None,
-              'promotion_eligible': False}
-    if type(expected_count) is not int or expected_count < 0 or not isinstance(cases, list):
-        return {**result, 'reason': 'invalid_case_contract'}
-    if trustworthy is not None and type(trustworthy) is not bool:
-        return {**result, 'reason': 'invalid_trust_state'}
-    counts = dict.fromkeys(RESULTS, 0)
-    seen = set()
-    for case in cases:
-        if (not isinstance(case, dict) or type(case.get('id')) is not int or case['id'] < 0
-                or case.get('result') not in RESULTS):
-            return {**result, 'reason': 'invalid_case_record'}
-        if case['id'] in seen:
-            return {**result, 'reason': 'duplicate_case_id'}
-        seen.add(case['id']); counts[case['result']] += 1
-    if len(cases) != expected_count:
-        return {**result, 'reason': 'case_count_mismatch', 'observed_count': len(cases)}
-    compared = counts['accuracy_pass'] + counts['accuracy_false']
-    observed = 'FAULT' if counts['accuracy_false'] else 'PASS' if compared else 'BLOCKED'
-    status = observed if trustworthy is True else 'BLOCKED'
-    return {**result, 'status': status, 'observed_status': observed, 'counts': counts,
-            'comparison_count': compared, 'execution_success': compared + counts['accuracy_unavailable'],
-            'coverage_gaps': counts['execution_error'] + counts['accuracy_unavailable'],
-            'false_rate_among_compared': counts['accuracy_false'] / compared if compared else None,
-            'reason': ('comparison_trust_unknown' if trustworthy is None else
-                       'comparison_untrustworthy' if not trustworthy else
-                       'no_valid_comparison' if not compared else 'comparison_observed'),
-            'scope': 'Comparison outcomes only; accuracy_false is not a confirmed defect count'}
-
-
 def task_evidence(task):
     validation = task['result'].get('validation', {})
-    # No hardware adapter exists today. Even arbitrary files or task fields claiming
-    # hardware success cannot upgrade a generation-only task to a hardware verdict.
+    completed = any(event['kind'] == 'workflow.completed' for event in task.get('events', []))
     return {'version': VERSION, 'generation_passed': validation.get('passed'),
             'generation_integrity': generation_integrity(task['result']),
-            'hardware_status': 'not_evaluated', 'root_cause_confirmed': None,
-            'scope': 'Current precision harness validates generation, not hardware accuracy'}
+            'hardware_status': 'workflow_completed' if completed else 'not_evaluated',
+            'root_cause_confirmed': None,
+            'scope': 'Workflow completion; per-case accuracy is recorded in the ATK results'}

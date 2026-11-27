@@ -36,6 +36,8 @@ class Client:
                 raw = r.read()
                 return json.loads(raw) if raw else {}
         except HTTPError as e:
+            if method == "DELETE" and path.startswith("/api/session/") and e.code == 404:
+                return {}
             raise RuntimeError(f'OpenCode HTTP {e.code}; check authentication and v2 API compatibility') from None
         except (URLError, TimeoutError):
             raise RuntimeError('OpenCode connection failed; request outcome may be unknown') from None
@@ -64,7 +66,7 @@ class Service:
                 return self.panel_view(identity)
             if task['state'] != 'prepared':
                 raise ValueError('请先准备任务工作区；旧失败任务请新建后准备。')
-            manifest = bundle(self.runtime, identity, 'opencode', transport='http-v2')
+            manifest = bundle(self.runtime, identity)
             result = {**task['result'], 'agent_manifest': manifest, 'engine_url': self.client.url,
                       'submission': 'not_sent'}
             if not self.store.transition(identity, 'prepared', 'engine_starting', result):
@@ -99,31 +101,41 @@ class Service:
             visible.append(message)
         raw = json.dumps(visible, ensure_ascii=False, sort_keys=True)
         digest = hashlib.sha256(raw.encode()).hexdigest()
-        root = Path(task['result']['agent_manifest']['attempt'])
+        result = task['result']
+        native = bool(result.get('native_workspace'))
+        root = self.store.root / 'runs' / identity if native else Path(result['agent_manifest']['attempt'])
+        root.mkdir(parents=True, exist_ok=True)
         artifact = root / ('panel-' + digest[:16] + '.json')
         if not artifact.exists():
             artifact.write_text(raw, encoding='utf-8')
             with self.store.connect() as c:
                 self.store.event(c, identity, 'panel.snapshot', {'artifact': str(artifact), 'sha256': digest})
         return {'task_id': identity, 'session': session, 'messages': visible,
-                'permissions': permissions, 'workspace': task['result']['workspace'], 'state': task['state']}
+                'permissions': permissions, 'workspace': result['native_workspace'] if native else result['workspace'],
+                'native_workflow': native, 'state': task['state']}
 
-    def panel_send(self, identity, text):
+    def panel_send(self, identity, text, *, automated=False):
         if not isinstance(text, str) or not text.strip() or len(text) > 20000:
             raise ValueError('消息需要包含 1–20000 个字符')
         with PANEL_LOCK:
             task = self.store.get(identity)
             path = self.bound(task)
-            if task['state'] not in ('panel_ready', 'generated', 'validation_failed', 'engine_failed', 'cancelled'):
+            if task['state'] not in ('panel_ready', 'completed', 'validation_failed', 'engine_failed', 'cancelled'):
                 raise ValueError('请先停止或同步当前执行；结果不确定时不要重复发送。')
             result = dict(task['result'])
+            if result.get('native_workspace'):
+                # Follow-up conversation must not reopen a completed hardware workflow.
+                with self.store.connect() as c:
+                    self.store.event(c, identity, 'panel.user_message', {'text': text, 'kind': 'manual_intervention'})
+                self.client.request('POST', path + '/prompt', {'text': text})
+                return {'accepted': True}
             prompt = text
             if result.get('submission') == 'not_sent':
                 prompt = Path(result['agent_manifest']['instruction']).read_text(encoding='utf-8') + '\n\n## User request\n' + text
             if not self.store.transition(identity, task['state'], 'engine_starting', result):
                 raise ValueError('Task already claimed')
             with self.store.connect() as c:
-                self.store.event(c, identity, 'panel.user_message', {'text': text, 'kind': 'manual_intervention'})
+                self.store.event(c, identity, 'generation.auto_repair' if automated else 'panel.user_message', {'text': text, 'kind': 'auto_repair' if automated else 'manual_intervention'})
             try:
                 receipt = self.client.request('POST', path + '/prompt', {'text': prompt})
                 result.update(submission='accepted', receipt=receipt)
@@ -152,7 +164,7 @@ class Service:
         if task['state'] != 'prepared':
             raise ValueError('Only prepared tasks can start a new engine session')
         health = self.client.request('GET', '/api/info')
-        manifest = bundle(self.runtime, identity, 'opencode', transport='http-v2')
+        manifest = bundle(self.runtime, identity)
         if planning:
             with self.store.connect() as c:
                 version = json.loads(c.execute('SELECT body FROM versions WHERE id=?', (task['version'],)).fetchone()[0])
@@ -197,7 +209,7 @@ class Service:
 
     def sync(self, identity):
         task = self.store.get(identity)
-        if task['state'] not in ACTIVE:
+        if task['state'] not in ACTIVE or task['result'].get('native_workspace'):
             return task
         path = self.bound(task)
         session = self.client.request('GET', path)['data']
@@ -249,7 +261,7 @@ class Service:
             if self.store.transition(identity, task['state'], 'validating', result):
                 try:
                     result['validation'] = validate(self.runtime, result['agent_manifest'])
-                    state = 'generated' if result['validation']['passed'] else 'validation_failed'
+                    state = 'completed' if result['validation']['passed'] else 'validation_failed'
                 except Exception as e:
                     result['error'] = str(e)
                     state = 'validation_failed'
@@ -270,14 +282,15 @@ class Service:
         self.store.transition(identity, task['state'], 'engine_unknown', result)
         return self.sync(identity)
 
-    def repair_generation(self, identity):
+    def repair_generation(self, identity, *, automated=False):
         """Send one bounded, evidence-based repair request to the existing session."""
         with PANEL_LOCK:
             task = self.store.get(identity)
             if task['state'] != 'validation_failed':
                 raise ValueError('Only failed generation validation can request repair')
             result = dict(task['result'])
-            if result.get('repair_attempts', 0) >= 3:
+            from .evaluation_budget import GENERATION_REPAIRS
+            if result.get('repair_attempts', 0) >= GENERATION_REPAIRS:
                 raise ValueError('Repair limit reached; inspect evidence before further work')
             validation = result.get('validation', {})
             if validation.get('reason') == 'Protected task assets changed':
@@ -291,4 +304,4 @@ class Service:
             return self.panel_send(identity,
                 'RASBot independent validation failed. Repair only generated artifacts in the existing workspace. '
                 'Preserve source assets, max_cases and validation scripts. Archive a previous suite before replacement. '
-                'Run verification and materialization again; do not execute hardware tasks.\n\n' + feedback)
+                'Run verification and materialization again; do not execute hardware tasks.\n\n' + feedback, **({'automated':True} if automated else {}))

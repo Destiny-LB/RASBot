@@ -1,5 +1,7 @@
-"""Agent registry and domain adapters. Core storage uses domain as a legacy agent key."""
+"""Agent registry and domain adapters. Task storage identifies agents by domain."""
 from .evaluation_policy import QUALITY_POLICY
+from .precision_package import CORE, AUXILIARY
+from .precision_bench import POLICY as BENCHMARK_POLICY
 import hashlib
 import json
 import re
@@ -14,15 +16,13 @@ class PrecisionAgent:
     execution = True
     evolution = True
     file_evolution = True
-    execution_scope = 'precision-generation-toolchain-v1'
+    execution_scope = 'precision-generation-toolchain'
     task_label = '算子任务'
-    description = '生成精度测试用例并离线校验；硬件执行尚未接入。'
+    description = '自动生成并校验用例，提交 ATK 真机测试，并根据结果生成精度报告。'
     harness_id = 'precision-generation'
-    evaluator_id = 'generation-gate-efficiency-v2'
-    evolution_goal = '提高正式用例生成合规性'
+    evaluator_id = BENCHMARK_POLICY
+    evolution_goal = '提高用例检错能力、精度报告一致性与用例效率'
     def __init__(self, repo): self.repo = repo
-    def expand_execution(self,files):
-        return {**self.snapshot_execution(),**files}
     def snapshot_execution(self):
         from .precision_package import snapshot
         return snapshot(self.repo)
@@ -58,17 +58,30 @@ class PrecisionAgent:
         directory = self.repo / 'tasks'
         return sorted(p.name for p in directory.iterdir() if p.is_dir()) if directory.is_dir() else []
     def title(self, key):
-        if '-aclnn' in key:
-            prefix, name = key.split('-aclnn', 1)
-            parts = prefix.split('-')
-            version = next((i for i, p in enumerate(parts) if re.fullmatch(r'v\d+', p)), len(parts)-1)
-            return name + ' · ' + '-'.join(parts[version:])
         return key
-    def eligible(self, key): return key in self.catalog() and (self.repo / 'prompts' / (key + '.md')).is_file()
+    prompt_generator = 'prompts/generate_prompt__repo_version_DS_aclnnName.py'
+
+    def eligible(self, key):
+        return (Path(key).name == key and key not in ('.', '..') and
+                (self.repo / 'tasks' / key).is_dir() and
+                ((self.repo / 'prompts' / (key + '.md')).is_file() or
+                 (self.repo / self.prompt_generator).is_file()))
     def holdout_key(self, anchor, key):
         family = anchor.split('-aclnn')[0]
         return (not key.startswith(family + '-aclnn'), key)
-    def task_prompt(self, key): return (self.repo / 'prompts' / (key + '.md')).read_text(encoding='utf-8')
+    def task_prompt(self, key):
+        if not self.eligible(key):
+            raise ValueError(f'Missing PrecisionTesting task or prompt assets: {key}')
+        path = self.repo / 'prompts' / (key + '.md')
+        if path.is_file():
+            return path.read_text(encoding='utf-8')
+        result = subprocess.run(
+            [sys.executable, '-B', '-X', 'utf8', self.prompt_generator, '--slug', key, '--dry-run'],
+            cwd=self.repo, capture_output=True, text=True, encoding='utf-8', timeout=60,
+        )
+        if result.returncode or not result.stdout.strip():
+            raise ValueError(f'Could not render prompt for {key}: {result.stderr.strip()}')
+        return result.stdout
     def assets(self, keys):
         for folder in ['scripts', 'openskill', 'prompts', 'docs'] + ['tasks/' + s for s in keys]:
             for file in sorted((self.repo / folder).rglob('*')):
@@ -81,26 +94,25 @@ class PrecisionAgent:
         from .evidence import generation_integrity
         integrity = generation_integrity(task['result'])
         intact = integrity['status'] != 'invalid'
-        return {'passed': intact and task['state'] == 'generated' and task['result'].get('validation', {}).get('passed') is True,
-                'comparable': intact and task['state'] in ('generated', 'validation_failed'),
-                'toolchain_required':task['result'].get('agent_manifest',{}).get('execution_scope')=='precision-generation-toolchain-v1',
+        return {'passed': intact and task['state'] == 'completed' and task['result'].get('validation', {}).get('passed') is True,
+                'comparable': intact and task['state'] in ('completed', 'validation_failed'),
+                'toolchain_required':task['result'].get('agent_manifest',{}).get('execution_scope')=='precision-generation-toolchain',
                 'toolchain_contract':task['result'].get('validation',{}).get('toolchain_contract'), 'artifact_integrity': integrity}
     def policy(self):
-        return {'version': self.evaluator_id, 'minimum_tasks': 2,
-                'promotion': 'fixed generation meta-evaluation with paired confirmation',
-                'scoring_version': QUALITY_POLICY, 'promotion_version':'generation-quality-aggregate-v2',
-                'confirmation_repetitions':2, 'cost_role':'budget_and_diagnostics_only',
-                'replay_scope':'offline_generation_only', 'hardware_replay_supported':False,
-                'scope': 'generation design quality; fixed risk probes, no hardware effect claim',
-                'max_session_seconds': 1800, 'max_repairs': 0}
-    proposal_constraints = ('Preserve the public verify_schema.validate_atk_structure(data) -> (errors, warnings) interface and core script CLI arguments; internal implementation may be refactored. Preserve immutable assets, original max_cases, existing validators, generation-only scope. '
-        'The candidate overlay is for an EXECUTING coding agent, not a planner. '
-        'Read task docs, design and write formal test rules and reports, run existing validators and materialize ATK inputs. '
-        'Keep native file/tool argument schemas correct. Do not instruct plan-only behavior. '
-        'Baseline planning metadata is not an execution budget. There is no 2048-token or one-model-call execution limit; '
-        'only the supplied session time budget applies. The immutable surrounding contract supplies task facts and Step 1 Skill, '
-        'prohibits hardware/SSH/Docker/ground-truth access and protects source/configuration/validators. '
-        'Never claim hardware or precision success. ')
+        return {'version': self.evaluator_id,
+                'promotion': 'paired end-to-end reliability on independent operators',
+                'diagnostic_policy': QUALITY_POLICY, 'promotion_policy':BENCHMARK_POLICY,
+                'scope': 'generation, ATK hardware results and analysis report'}
+    proposal_constraints = (
+        'Write execution instructions for the full native precision workflow: generate and validate '
+        'the suite, execute every submitted case on ATK, and report the measured comparisons. '
+        'Preserve frozen task templates, the shared case limit, independent validators, '
+        'the public verify_schema.validate_atk_structure(data) interface and core script CLI arguments. '
+        'Base hardware conclusions on actual receipts and reports. '
+        'Editable core files (must retain): ' + ', '.join(sorted(CORE)) + '. '
+        'Auxiliary paths and allowed extensions: ' +
+        json.dumps({path: sorted(exts) for path, exts in AUXILIARY.items()}, sort_keys=True) + '. '
+        'Keep other paths, hardware restrictions and independent evaluation fixed. ')
     def prepare(self, runtime, task, target):
         with runtime.store.connect() as c:
             version = json.loads(c.execute('SELECT body FROM versions WHERE id=?', (task['version'],)).fetchone()[0])
@@ -122,10 +134,10 @@ class PrecisionAgent:
         (target / 'skills-snapshot.json').write_text(json.dumps(skills, ensure_ascii=False), encoding='utf-8')
         return 'prepared', {'workspace': workspace, 'preparation_evidence':preparation,
             'skills_snapshot': str(target / 'skills-snapshot.json'),
-            'next': 'Use OpenCode to plan or generate; hardware execution is not connected'}
-    def bundle(self, runtime, identity, engine, model=None, transport='cli'):
+            'next': 'Validate the generated artifacts in this development workspace'}
+    def bundle(self, runtime, identity):
         from .agent_runtime import bundle
-        result = bundle(runtime, identity, engine, model, transport)
+        result = bundle(runtime, identity)
         result['agent_id'] = self.id
         result['execution_harness'] = self.harness_id
         (Path(result['attempt']) / 'manifest.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -171,16 +183,15 @@ class AgentRegistry:
             if item['id']=='precision':
                 from .precision_package import SCOPE,CORE,AUXILIARY
                 item['evolution_scope']={'id':SCOPE,'core_files':sorted(CORE),
-                    'auxiliary':{k:sorted(v) for k,v in AUXILIARY.items()},
-                    'validated_stages':['01_generate'],'unvalidated_stages':['00_prepare_task','02_run_atk_verification','03_analyze_precision_report']}
+                    'auxiliary':{k:sorted(v) for k,v in AUXILIARY.items()}}
         result += [{'id': 'sdc', 'name': 'SDC 检测 Agent', 'available': False, 'execution': False, 'evolution': False,
                     'description': '静默故障检测 · 未接入'},
                    {'id': 'resilience', 'name': '弹性容错 Agent', 'available': False, 'execution': False, 'evolution': False,
                     'description': '恢复与容错验证 · 未接入'}]
         return [a for a in result if a['available'] or a['id'] not in self.adapters]
 
-def bundle(runtime, task_id, engine, model=None, transport='cli'):
-    return runtime.registry.get(runtime.store.get(task_id)['domain']).bundle(runtime, task_id, engine, model, transport)
+def bundle(runtime, task_id):
+    return runtime.registry.get(runtime.store.get(task_id)['domain']).bundle(runtime, task_id)
 
 def validate(runtime, manifest):
-    return runtime.registry.get(manifest.get('agent_id', 'precision')).validate(runtime, manifest)
+    return runtime.registry.get(manifest['agent_id']).validate(runtime, manifest)

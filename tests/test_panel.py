@@ -27,6 +27,16 @@ class PanelTests(unittest.TestCase):
         self.assertTrue(any(e['kind']=='panel.user_message' for e in self.runtime.store.get(self.task)['events']))
         with self.assertRaises(ValueError): self.service.panel_send(self.task,'duplicate')
 
+    def test_native_prompt_with_lost_response_is_audited(self):
+        self.service.panel_open(self.task)
+        store = self.runtime.store
+        result = dict(store.get(self.task)['result'], native_workspace='workspace')
+        store.transition(self.task, 'panel_ready', 'completed', result)
+        self.client.fail_prompt = True
+        with self.assertRaisesRegex(RuntimeError, 'response lost'):
+            self.service.panel_send(self.task, 'inspect the report')
+        self.assertTrue(any(e['kind'] == 'panel.user_message' for e in store.get(self.task)['events']))
+
     def test_permission_must_belong_to_task_and_not_allow_always(self):
         self.service.panel_open(self.task)
         with self.assertRaises(ValueError): self.service.panel_permission(self.task,'foreign','once')

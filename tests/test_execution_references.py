@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from rasbot.precision_package import materialize, materialize_references, references_intact
-from rasbot.development import collect
+from rasbot.precision_development import collect
 
 
 class ReferenceTests(unittest.TestCase):

@@ -1,5 +1,4 @@
 """Precision-specific candidate development, assets and contracts."""
-from .evaluation_policy import QUALITY_POLICY
 import json
 import shutil
 from pathlib import Path
@@ -52,7 +51,7 @@ def prepare(adapter, runtime, source, root, body):
                 out.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(file, out)
     return {'root': str(root), 'package': str(package), 'workspace': str(workspace),
-                          'execution_scope':body.get('execution_scope','legacy'), 'training_slug': source['slug'], 'protected': protected_digest(workspace),
+                          'execution_scope':body.get('execution_scope'), 'training_slug': source['slug'], 'protected': protected_digest(workspace),
                           'initial_file_hashes': hashes(collect(package, list(body['execution_files']), references)),
                           'original_files': list(body['execution_files']), 'reference_files': references,
                           'reference': str(reference), 'task_facts': adapter.task_prompt(source['slug']), 'status': 'ready'}
@@ -75,10 +74,9 @@ REPO_ROOT={dev.get('reference', dev['root'])}
 开发测试是试验依据，不是正式评测分数；平台将在会话完成后检查并冻结源码。无需在最终回复重发源码 JSON。
 诊断与候选指令：{json.dumps(proposal, ensure_ascii=False)}
 '''
-    if dev.get('scoring_version')==QUALITY_POLICY:
-        prompt += '\n本轮使用元评价v2：重复输入与声明关联不一致属于质量扣分项，不单独构成开发验收失败。仍应尽量改善，但不能删减要求的规则数、放宽输入约束或修改固定验收器。开发必须交付完整规则、报告和可由平台原始脚本重新物化的全部ATK输入。禁止声称已完成硬件风险覆盖。\n'
-    if dev.get('execution_scope')=='precision-generation-toolchain-v1':
-        prompt += '\n4个Skill必须保持流程一致；本轮只执行和评价生成环节，不据此声称硬件执行或报告分析能力提升。候选格式文档/校验脚本不能替代固定验收协议。\n'
+    prompt += '\n开发阶段的生成产物验收中，重复输入与声明关联不一致作为质量诊断记录，不单独构成开发验收失败。仍应尽量改善，但不能删减要求的规则数、放宽输入约束或修改固定验收器。开发必须交付完整规则、报告和可由平台原始脚本重新物化的全部ATK输入。禁止声称已完成硬件风险覆盖。\n'
+    if dev.get('execution_scope')=='precision-generation-toolchain':
+        prompt += '\n4个Skill必须保持流程一致；候选开发阶段只执行和评价生成环节，不据此声称硬件执行或报告分析能力提升。候选格式文档/校验脚本不能替代固定验收协议。\n'
     if dev.get('checkpoint'):
         prompt += '\n上次开发检查点（仅开发证据，未晋升）：' + json.dumps(dev['checkpoint'], ensure_ascii=False)
     prompt = render(dev.get('reference', dev['root']), dev['package'], dev['workspace'],

@@ -1,61 +1,31 @@
-# PrecisionTesting 接入与生成验收
+# PrecisionTesting 接入与真机验收
 
-## 调查结论
+## 从工作台配置测试环境
 
-已检查 README、Step 1、Expm1 prompt、工作区/物化校验脚本及本机 CLI 帮助。项目是领域指令、任务资产与工具集合，不是独立服务；openskill 文档由编码 Agent 显式读取，不代表已安装成各 Runtime 原生 Skill。
+在「平台设置 → 精度测试环境 → 连接」填写跳板机、NPU 和 GPU 的 IP、端口、用户名和密码。三个地址均从运行 RASBot 的 Windows 主机直接连接。「保存配置」使用当前 Windows 用户的 DPAPI 加密密码；「连接环境」先保存同一份配置和加密凭据，再建立三条 SSH 连接。连接失败时保留配置，方便重试。首次连接记录 SSH 主机密钥，后续校验。点击「断开」会关闭三台设备的全部连接，远端已提交的作业可能继续运行。
 
-分层：RASBot → Agent Runtime 适配 → OpenCode → PrecisionTesting → ATK。此次仅开放 Step 1 的生成、校验、物化；Step 2 硬件和 Step 3 报告尚未接入。
+连接成功后选择「环境配置」。OpenCode 按部署手册检查并复用现有环境，返回实际队列节点、仓库目录及 NPU 执行目标。平台在保存部署结果、创建普通精度任务和启动演进时使用同一项只读检查。检查覆盖队列工具、worker 锁和执行目标，并通过已连接节点核对 NPU、GPU 的启动标识。没有保存的队列路径时，平台检查已连接节点上的 worker，优先选择有正式套件成功回执的可用路径。若仍有多个候选，则通过环境配置确定；唯一可选路径会被保存。检查不提交冒烟作业，不要求设备空闲。点击「用例冒烟」才会使用当前采用的 Harness 运行 Expm1；冒烟直接采用普通精度任务的验收结果，任务完成后环境进入 ready。
 
-发现约束冲突：Skill 要求写 interfaces/constraints.md，任务 prompt 禁止修改 interfaces。执行契约将该产物改放 report/constraints.md。
+## 普通任务
 
-## 使用
+普通任务在创建时绑定当前采用版本，尚无采用版本时绑定初始基线，在任务目录 execution/ 中组装执行树：范围外的源码和资产取自本机原仓库，范围内的文件完全使用版本快照。工作区准备脚本和 OpenCode 会话都使用这同一棵执行树。仓库 Skill 决定生成、硬件提交和报告流程。平台记录绑定的 Harness 版本、会话和提示词指纹。会话结束后，直接读取本任务工作区的 analysis.json、Markdown 和 HTML 报告。工作区通过仓库的 create_workspace.py 创建在数据目录 runs/<任务ID>/workspace/ 下，工作台提供 03_report 的原始报告入口，精度判定和逐例统计由 PrecisionTesting 报告提供。从设置页完成环境配置后，平台会生成普通任务与演进共用的 `hardware.json`。首条消息指定算子目录和 openskill Step 1，并引用 task-context.md 以获取工作区、队列入口及版本附加指令。OpenCode 按仓库 Skill 在远端提交并跟踪作业，将结果带回本机。任务启动时会保存选定的队列路径。平台用这条路径查询回执、取消作业；演进试验也用它定位远端工作区并核验产物。
 
-先在工作台创建精度任务并准备工作区，取得任务 ID。在项目目录执行：
+## 正式演进评测
 
-```powershell
-python -m rasbot agent-bundle --task TASK_ID --engine opencode
-python -m rasbot agent-run --task TASK_ID --engine opencode --model provider/model --timeout 1800
-```
+正式评测需要本地 PrecisionTesting Git 工作树，以及就绪的远端 Python 环境、ATK 队列和对标服务。创建演进前，在平台设置中使用设备账号和密码连接跳板机、NPU 和 GPU，并完成环境核验。平台复用这些连接访问已保存的队列路径。队列节点还会核对 NPU 和 GPU 的启动标识：对于配置为本机回环地址的目标，直接读取本机标识；对于其他目标，由队列节点发起非交互 SSH，并严格校验目标主机密钥。
 
-bundle 仅生成可审查指令与清单，不调用模型。agent-run 实际调用 Runtime，可能产生费用。继承 Runtime 的模型认证和工具权限，不添加自动批准或跳过权限参数。权限不足将阻塞，需通过 Runtime 正常配置权限。
+轮次启动时按算子冻结本机固定输入。基线与候选通过普通任务执行器创建各自的本机执行目录和工作区，使用本轮选定的模型。独立评测中，同一算子的基线与候选共享任务模板规定的用例数上限（`max_cases`）。OpenCode 使用远端队列，回收的报告与普通任务使用同一目录 `runs/<task_id>/workspace/<工作区名>/03_report/`。
 
-OpenAI 兼容 API 请配置为 OpenCode Provider；RASBot 不再提供独立的模型 API 配置。当前官方 Provider 文档使用 providers/package/settings.baseURL，不能照搬旧配置字段。文档：https://opencode.ai/docs/providers/ 。
+独立评价使用冻结的校验器检查本机报告，再从远端读取正式作业回执和日志。配对结果记录固定输入和队列工具的摘要，供比较时核对。
 
-Windows 自动寻找原生 OpenCode exe；可用 RASBOT_OPENCODE_BIN 指定绝对路径。拒绝脚本包装器，不使用 shell=True。
+## 普通任务与冒烟的统一验收
 
-## 证据与验收
+OpenCode 会话须成功结束，且任务无执行错误。工作区 `03_report/` 内的 HTML、Markdown 至少有一种，同时必须交付可读取、能解析为 JSON 对象的 `analysis.json`。至少一笔本任务的正式 ATK 作业须有 completed 回执，发现正式作业 failed 则验收失败。聚焦诊断回执单独记录。
 
-prepared → agent_running → generated / blocked。每次尝试保存 task.md、manifest.json、events.jsonl、stderr.log、validation.log。退出后导入结构化事件及会话 ID，目前不实时推送。
+有效比较至少一条，精度通过和精度超差都计入。平台读取 `analysis.json` 的 `atk_observed.accuracy_pass` 和 `atk_observed.accuracy_false`。两项都必须是非负整数，合计至少为 1。缺字段、类型错误或合计为零时验收失败。
 
-generated 要求进程无错误、受保护资产摘要不变、suite 存在、独立运行原 prepare_atk_submission.py 成功、无 WARNING、ATK 输入已生成。不把 Agent 宣称成功当作依据，不表示硬件精度通过。
+## 队列回执
 
-task.md 使用完整任务 prompt 与所选版本的 Step 1 Skill；模型没有收到截断后的简略计划请求。旧规划 instructions 不作为执行指令；版本可提供 agent_instructions 及 Skill、执行脚本文件包，详见 [自主演进](evolution.md)。规划也通过 OpenCode 服务会话执行，独立模型 API 适配器已移除。
+普通任务从报告和本机工作区收集作业 ID，查询远端队列，并将作业状态、设备和时间等回执字段写入任务结果。正式演进评测另外核对回执中的工作区归属和正式输入摘要，保存回执与 ATK 日志，再逐例核对用例 ID、通过数和异常数。存在异常时，演进试验会记录失败用例的复现信息。作业完成表示队列执行结束；判断算子精度还需要实际比较结果。排查时应使用该任务记录的作业 ID 和工作区路径。
 
-## 边界
-
-资产摘要检查和提示词约定不是操作系统沙箱。CLI 备用执行入口不提供实时流或服务会话恢复；HTTP 会话恢复见 [OpenCode 服务](opencode-service.md)。自动权限配置、硬件实验和评价器自动演进尚未实现。Windows 超时尝试终止进程树，中断后仍需核查 Runtime 会话。不自动重试，避免重放有副作用的行动。
-
-CLI 依据：https://opencode.ai/docs/cli/ 、本机 opencode run --help。
-
-
-## 生成验收门槛
-
-1. 连接：已配置模型代理可达，OpenCode 返回有效响应。
-2. 工具：真实 read 调用读取指定本地文件，得到预期内容。
-3. 生成：正式 suite 的规则数等于原配置 max_cases，不降配为 smoke。
-4. 交付：设计报告、覆盖账本、Trigger Library 副本存在且非空。
-5. 校验：RASBot 独立运行原 prepare_atk_submission.py，无失败、无 WARNING，生成 ATK 输入。
-6. 追溯：保存任务/会话 ID、指令快照、过程记录、规则及物化文件摘要。
-
-generated 仅表示上述生成门禁通过，不代表精度故障已检出，也不证明覆盖设计最优。设计报告内容和去重情况仍需审阅。
-
-普通任务中的模型工具错误应由 Agent 读取反馈修正。独立校验失败时将具体日志交回原会话，限定只修复生成产物，不修改验证工具、max_cases 或受保护资产。不因一次失败就重建任务或降低门槛。正式演进评测不自动修复或重试，以保留对照条件。
-
-运行记录在 .rasbot/m1-run.json；实验产物位于该任务的 runs 目录。这是历史生成验收记录路径，不作为程序输入。
-
-实际运行的任务 ID、会话 ID、文件摘要和验收记录保存在本机数据目录的 reports/ 下，不随源码发布。
-
-
-### 验收警告分级
-
-固定策略precision-warning-severity-v1保存warning_details。仅library.source_path的描述性标签警告为非阻塞；其canonical内容和SHA校验仍须通过。重复输入、覆盖账本冲突、参考资产一致性问题及未知警告均阻塞；返回码非零或缺少新物化产物仍失败。passed可以为true且warnings为true，调用方应以passed及warning_details判断，不应将所有提示等同失败。
+配置会话首次核验队列失败时会收到一次修复请求，平台在该会话完成修复后再次核验。工作台分别展示配置结果和冒烟结果。配置、取消确认和冒烟期间禁用设备断开；主动取消配置会中断配置会话并保留 SSH 连接；关闭网页后后台继续执行。新配置会话登记后，平台清理前一次配置会话，设置页可查看最近一次会话。

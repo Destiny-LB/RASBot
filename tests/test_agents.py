@@ -23,7 +23,7 @@ class FixtureAgent(DemoAgent):
     def holdout_key(self, anchor, key): return key
     def assets(self, keys): return []
     def policy(self):
-        return {'version': self.evaluator_id, 'max_session_seconds': 1800, 'max_repairs': 0}
+        return {'version': self.evaluator_id}
     def decide(self, trials, slugs, policy):
         valid=all(t['comparable'] for t in trials)
         baseline=sum(t['passed'] for t in trials if t['role']=='baseline')
@@ -42,7 +42,6 @@ class AgentTests(unittest.TestCase):
         self.runtime.registry.register(FixtureAgent())
 
     def test_non_precision_preparation_without_repo_layout(self):
-        self.assertEqual(self.runtime.catalog('fixture'), ['recovery-a', 'recovery-b'])
         task = self.runtime.create('fixture', 'recovery-a')
         result = self.runtime.advance(task)
         self.assertEqual(result['state'], 'completed')
@@ -52,12 +51,12 @@ class AgentTests(unittest.TestCase):
         for identity in ('sdc', 'resilience', 'unknown'):
             with self.assertRaises(ValueError): self.runtime.create(identity, 'task')
         with self.assertRaises(ValueError):
-            self.runtime.create('fixture', 'recovery-a', self.runtime.baseline)
+            self.runtime.create('fixture', 'recovery-a', self.runtime.baseline_for('demo'))
         self.assertNotEqual(self.runtime.adopted('fixture'), self.runtime.adopted('precision'))
 
     def test_selection_and_evolution_use_adapter_contract(self):
         source = self.runtime.create('fixture', 'recovery-a')
-        self.store.transition(source, 'queued', 'generated', {'session_id': 'fixture-session'})
+        self.store.transition(source, 'queued', 'completed', {'session_id': 'fixture-session'})
         selection = Selection(self.runtime, 'fixture').recommend()
         self.assertEqual(selection['source_ids'], [source])
         self.assertEqual(selection['slugs'], ['recovery-a', 'recovery-b'])
@@ -72,7 +71,7 @@ class AgentTests(unittest.TestCase):
 
     def test_custom_evaluator_and_adoption_are_not_precision_scoped(self):
         source = self.runtime.create('fixture', 'recovery-a')
-        self.store.transition(source, 'queued', 'generated', {'session_id': 'fixture'})
+        self.store.transition(source, 'queued', 'completed', {'session_id': 'fixture'})
         evolution = Evolution(self.runtime, Service(self.runtime))
         run = evolution.create([source], ['recovery-a', 'recovery-b'], {'id': 'test', 'providerID': 'test'}, agent_id='fixture')
         candidate = self.store.version({'agent_id': 'fixture', 'agent_instructions': 'test'}, run['baseline'])

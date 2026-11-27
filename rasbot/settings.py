@@ -57,7 +57,7 @@ class Settings:
     def ensure_idle(self):
         with self.store.connect() as conn:
             states = [r[0] for r in conn.execute('SELECT state FROM tasks')]
-        if any(s in (*ACTIVE, 'validating', 'agent_running') for s in states):
+        if any(s in (*ACTIVE, 'stopping', 'validating', 'agent_running') for s in states):
             raise ValueError('有任务正在执行，请先停止或同步任务，再修改连接。')
 
     def connection(self, engine, enabled):

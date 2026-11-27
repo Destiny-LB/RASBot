@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "rasbot"
 version = "0.1.0"
 description = "Evidence-driven AI reliability agent platform"
+dependencies = ["paramiko>=3.4,<6"]
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
 
