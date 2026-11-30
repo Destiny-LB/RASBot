@@ -4,6 +4,45 @@ from rasbot import full_cycle
 
 
 class CycleTests(unittest.TestCase):
+    def test_final_review_requires_independent_result_and_artifact_fingerprints(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifacts = root / 'runs/task/evaluation'
+            artifacts.mkdir(parents=True)
+            shared = artifacts / 'shared-inputs.sha256'
+            suite = artifacts / 'executed-suite.json'
+            report = root / 'report.json'
+            for path in (shared, suite, report):
+                path.write_text('{}')
+            result = dict(workspace=tmp, native_report=str(report), verified_input=str(suite),
+                          validation=dict(passed=True, suite_sha256=full_cycle.digest(report),
+                                          atk_input_sha256=full_cycle.digest(suite)), agent_manifest={'protected': {}})
+            trial = dict(task_id='task', role='baseline', jobs=[], suite_jobs={}, report_path=str(report),
+                         verified_input=str(suite), evidence_hashes={report.name: full_cycle.digest(report)},
+                         shared_inputs_sha256=full_cycle.digest(shared), evaluation_result=result,
+                         evaluation_hashes={p.name: full_cycle.digest(p) for p in (shared, suite)})
+            evo = Mock()
+            evo.store.root = root
+            evo.store.get.return_value = dict(version='v', result=dict(result))
+            evo.runtime.registry.get.return_value.evaluate.return_value = {'passed': True}
+            with patch.object(full_cycle, 'evaluate'):
+                full_cycle.verify_cell(evo, {'baseline': 'v'}, trial.copy())
+            for key in ('evaluation_result', 'evaluation_hashes'):
+                for value in (None, {}):
+                    cell = dict(trial)
+                    if value is None:
+                        del cell[key]
+                    else:
+                        cell[key] = value
+                    run = dict(baseline='v', trials=[cell])
+                    with self.subTest(field=key, value=value), patch('rasbot.precision_bench.decide') as score:
+                        full_cycle.finish(evo, run)
+                        score.assert_not_called()
+                        self.assertEqual(run['state'], 'inconclusive')
+                        self.assertIn(key, run['reason'])
+
     def test_one_manual_message_prevents_adoption_even_after_collection(self):
         evo = Mock()
         evo.store.get.return_value = {"version":"v", "events":[{"kind":"panel.user_message"}]}
@@ -60,7 +99,7 @@ class CycleTests(unittest.TestCase):
         from pathlib import Path
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            shared = root / "runs" / "task" / "shared-inputs.sha256"
+            shared = root / "runs" / "task" / "evaluation" / "shared-inputs.sha256"
             shared.parent.mkdir(parents=True)
             shared.write_bytes(b"original")
             report = root / "report.json"

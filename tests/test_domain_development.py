@@ -17,9 +17,9 @@ class DomainDevelopmentTests(unittest.TestCase):
                                   store=SimpleNamespace(get=lambda _: {'id': 'diagnosis'}, connect=MagicMock()),
                                   save=lambda run, *args: run)
             evo.store.connect.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = ['{"execution_files": {}}']
-            run = {'baseline': 'base', 'proposal_parent': 'donor', 'root': tmp, 'agent_id': 'other', 'evidence': [{'task_id': 'diagnosis'}]}
+            run = {'baseline': 'base', 'root': tmp, 'agent_id': 'other', 'evidence': [{'task_id': 'diagnosis'}]}
             self.assertEqual(prepare(evo, run, {})['state'], 'development_ready')
-            evo.store.connect.return_value.__enter__.return_value.execute.assert_called_once_with('SELECT body FROM versions WHERE id=?', ('donor',))
+            evo.store.connect.return_value.__enter__.return_value.execute.assert_called_once_with('SELECT body FROM versions WHERE id=?', ('base',))
             adapter.prepare_development.assert_called_once()
             self.assertFalse((Path(tmp)/'development/execution-package').exists())
 

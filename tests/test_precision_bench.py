@@ -16,14 +16,14 @@ class BenchmarkTests(unittest.TestCase):
     def trial(self, role, op, values, flags=()):
         folder = self.root / role / op
         report = folder / "03_report/analysis.json"
-        suite = folder / "02_atk_run/atk_input/test_suite.atk.json"
+        suite = folder / "evaluation/executed-suite.json"
         report.parent.mkdir(parents=True)
         suite.parent.mkdir(parents=True)
         report.write_text(json.dumps({"s3_analysis":{"failure_groups":[{"case_ids":list(flags)}]}}))
         rows = [dict(id=i, aclnn_name=op, inputs=[dict(type="tensor", dtype="fp32", shape=[1],
                      range_values=[x,x])]) for i,x in enumerate(values)]
         suite.write_text(json.dumps(rows))
-        return dict(case_limit=100, slug="ops-aclnn"+op, role=role, report_path=str(report),
+        return dict(case_limit=100, slug="ops-aclnn"+op, role=role, report_path=str(report), verified_input=str(suite),
                     comparisons={i:True for i in range(len(rows))}, comparable=True,
                     meta_evaluation={"validity":{"eligible":True},
                                      "quality":{"metrics":{"valid_rules":1,"deliverables":1}}})
@@ -32,7 +32,7 @@ class BenchmarkTests(unittest.TestCase):
         for op in ("ReduceSum", "Add"):
             a = self.trial("baseline", op, [1])
             b = self.trial("candidate", op, [1, 2])
-            suite = Path(b["report_path"]).parents[1]/"02_atk_run/atk_input/test_suite.atk.json"
+            suite = Path(b["verified_input"])
             rows = json.loads(suite.read_bytes())
             rows[1]["inputs"][0]["shape"] = [2, 1]
             suite.write_text(json.dumps(rows))
@@ -45,6 +45,17 @@ class BenchmarkTests(unittest.TestCase):
                 full_cycle.finish(evo,run)
             self.assertTrue(evo.save.call_args.kwargs["adopt"])
             self.assertEqual(len(run["decision"]["pairs"][0]["gained"]), 1)
+
+    def test_missing_verified_input_is_inconclusive_even_with_workspace_suite(self):
+        base = self.trial("baseline", "Add", [1])
+        candidate = self.trial("candidate", "Add", [1])
+        suite = Path(candidate.pop("verified_input"))
+        workspace_suite = suite.parents[1] / "02_atk_run/atk_input/test_suite.atk.json"
+        workspace_suite.parent.mkdir(parents=True)
+        suite.rename(workspace_suite)
+        decision = bench.decide([base, candidate], ["diagnosis", base["slug"]])
+        self.assertEqual(decision["state"], "inconclusive")
+        self.assertEqual(decision["evidence_failure"]["role"], "candidate")
 
     def test_retains_known_failing_specification(self):
         a = self.trial("baseline", "ReduceSum", [1], flags=[0])

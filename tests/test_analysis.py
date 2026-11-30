@@ -52,9 +52,9 @@ class AnalysisTests(unittest.TestCase):
         self.assertFalse(traceability(self.suite, self.ledger)['consistent'])
 
     def test_durations_and_missing_evidence(self):
-        task = {'id': 'x', 'domain': 'demo', 'state': 'engine_failed', 'result': {}, 'events': [
+        task = {'id': 'x', 'domain': 'demo', 'state': 'execution_failed', 'result': {}, 'events': [
             {'kind': 'state.engine_running', 'created': '2026-01-01T00:00:00+00:00'},
-            {'kind': 'state.engine_failed', 'created': '2026-01-01T00:00:12+00:00'}]}
+            {'kind': 'state.execution_failed', 'created': '2026-01-01T00:00:12+00:00'}]}
         result = diagnose(task)
         self.assertEqual(result['phase_seconds']['engine_running'], 12)
         self.assertEqual(result['context_status'], 'unavailable')

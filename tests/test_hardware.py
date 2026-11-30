@@ -22,3 +22,10 @@ class HardwareTests(unittest.TestCase):
         with patch.object(q,'execute',side_effect=[TimeoutError(),EOFError(),ConnectionError(),b'receipt']) as execute, patch('rasbot.hardware.time.sleep'):
             self.assertEqual(q.read_remote(command),b'receipt')
             self.assertEqual([call.args for call in execute.call_args_list],[(command,)]*4)
+        with patch.object(q,'execute',side_effect=TimeoutError) as execute, patch('rasbot.hardware.time.sleep'):
+            with self.assertRaises(TimeoutError):
+                q.read_remote(command)
+            self.assertEqual(execute.call_count, 4)
+        with patch.object(q,'execute',side_effect=[b'',b'receipt']) as execute, patch('rasbot.hardware.time.sleep'):
+            self.assertEqual(q.read_remote(command, require_output=True), b'receipt')
+            self.assertEqual([call.args for call in execute.call_args_list], [(command,)]*2)

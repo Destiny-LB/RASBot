@@ -16,7 +16,7 @@ class IntegrityTests(unittest.TestCase):
         for path in (self.suite, self.atk):
             path.parent.mkdir(parents=True); path.write_bytes(b'[]')
         digest = hashlib.sha256(b'[]').hexdigest()
-        self.task = {'id': 'test', 'domain': 'precision', 'state': 'completed', 'events': [],
+        self.task = {'id': 'test', 'domain': 'precision', 'state': 'task_succeeded', 'events': [],
                      'result': {'workspace': str(self.root), 'validation': {
                          'passed': True, 'suite_sha256': digest, 'atk_input_sha256': digest}}}
 
@@ -38,7 +38,9 @@ class IntegrityTests(unittest.TestCase):
 
     def test_verified_workflow_completion_is_visible_in_analysis(self):
         from rasbot.evidence import task_evidence
-        self.task['events'] = [{'kind': 'workflow.completed'}]
+        self.task['workflow_state'] = 'task_succeeded'
+        self.assertEqual(task_evidence(self.task)['hardware_status'], 'not_evaluated')
+        self.task['result']['delivery_status'] = 'verified'
         self.assertEqual(task_evidence(self.task)['hardware_status'], 'workflow_completed')
 
     def test_report_claims_do_not_create_hardware_success(self):

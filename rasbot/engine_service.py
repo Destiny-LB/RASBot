@@ -1,82 +1,41 @@
-"""OpenCode v2 HTTP adapter. Sessions survive the RASBot web process."""
-import base64
+"""Task execution, conversations and panel evidence shared by all engines."""
 import hashlib
 import json
-import os
 import threading
 from pathlib import Path
-from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse, quote
-from urllib.request import Request, urlopen
+from .engines.contract import SessionClient, owns_session
+from .engines.catalog import ENGINES
 from .agents import bundle, validate
 from .preferences import apply_model
 
-
-class Client:
-    def __init__(self, url=None, password=None):
-        self.url = (url or os.environ.get('RASBOT_OPENCODE_URL', 'http://127.0.0.1:4098')).rstrip('/')
-        parts = urlparse(self.url)
-        if parts.scheme not in ('http', 'https') or parts.username or parts.password or parts.query or parts.fragment:
-            raise ValueError('Invalid OpenCode URL')
-        if parts.scheme == 'http' and parts.hostname not in ('localhost', '127.0.0.1', '::1'):
-            raise ValueError('Remote OpenCode requires HTTPS')
-        self.password = password if password is not None else os.environ.get('RASBOT_OPENCODE_PASSWORD', '')
-        file = os.environ.get('RASBOT_OPENCODE_PASSWORD_FILE')
-        if password is None and not self.password and file:
-            self.password = Path(file).read_text(encoding='utf-8').strip()
-
-    def request(self, method, path, body=None):
-        headers = {'Accept': 'application/json', 'Content-Type': 'application/json'}
-        if self.password:
-            headers['Authorization'] = 'Basic ' + base64.b64encode(('opencode:' + self.password).encode()).decode()
-        req = Request(self.url + path, data=json.dumps(body).encode() if body is not None else None,
-                      headers=headers, method=method)
-        try:
-            with urlopen(req, timeout=20) as r:
-                raw = r.read()
-                return json.loads(raw) if raw else {}
-        except HTTPError as e:
-            if method == "DELETE" and path.startswith("/api/session/") and e.code == 404:
-                return {}
-            raise RuntimeError(f'OpenCode HTTP {e.code}; check authentication and v2 API compatibility') from None
-        except (URLError, TimeoutError):
-            raise RuntimeError('OpenCode connection failed; request outcome may be unknown') from None
-        except json.JSONDecodeError:
-            raise RuntimeError('OpenCode returned non-JSON; expected v2 /api endpoints') from None
-
-    def session_path(self, session):
-        return '/api/session/' + quote(session, safe='')
-
-
 ACTIVE = ('engine_starting', 'engine_running', 'waiting_permission', 'engine_unknown')
+PANEL_SEND_STATES = ('panel_ready', 'task_succeeded', 'validation_failed', 'execution_failed', 'cancelled')
 PANEL_LOCK = threading.RLock()
 
 
 class Service:
-    def __init__(self, runtime, client=None):
+    def __init__(self, runtime, client: SessionClient | None=None):
         self.runtime = runtime
         self.store = runtime.store
-        self.client = client or Client()
+        self.client = client
 
     def panel_open(self, identity):
         with PANEL_LOCK:
             task = self.store.get(identity)
             if task['result'].get('session_id'):
-                self.bound(task)
                 return self.panel_view(identity)
             if task['state'] != 'prepared':
                 raise ValueError('请先准备任务工作区；旧失败任务请新建后准备。')
-            manifest = bundle(self.runtime, identity)
-            result = {**task['result'], 'agent_manifest': manifest, 'engine_url': self.client.url,
+            manifest = bundle(self.runtime, identity, self.client)
+            result = {**task['result'], 'agent_manifest': manifest, 'engine_url': self.client.url, 'engine_id':self.client.engine_id,
                       'submission': 'not_sent'}
             if not self.store.transition(identity, 'prepared', 'engine_starting', result):
                 raise ValueError('Task already claimed')
             try:
-                session = self.client.request('POST', '/api/session', {
-                    'title': 'RASBot ' + identity, 'location': {'directory': manifest['workspace']}})['data']
-                result['session_id'] = session['id']
+                sid = self.client.open_session(manifest['workspace'], 'RASBot ' + identity)
+                result['session_id'] = sid
                 self.store.transition(identity, 'engine_starting', 'engine_starting', result)
-                result['selected_model'] = apply_model(self.store, self.client, session['id'])
+                result['selected_model'] = apply_model(self.store, self.client, sid)
                 self.store.transition(identity, 'engine_starting', 'panel_ready', result)
             except Exception as e:
                 result['error'] = str(e)
@@ -86,10 +45,18 @@ class Service:
 
     def panel_view(self, identity):
         task = self.store.get(identity)
-        path = self.bound(task)
-        session = self.client.request('GET', path)['data']
-        messages = self.client.request('GET', path + '/context')['data']
-        permissions = self.client.request('GET', path + '/permission')['data']
+        result = task['result']
+        sid = result.get('session_id')
+        if sid and not owns_session(self.client, result):
+            owner = result['engine_id']
+            messages = ENGINES[owner].read_archive(self.store.root, sid)
+            return dict(task_id=identity, engine_id=owner, engine_label=ENGINES[owner].label, session={'id':sid},
+                        messages=messages, permissions=[], can_send=False, can_interrupt=False,
+                        workspace=result.get('native_workspace') or result.get('workspace',''), state=task['state'])
+        sid = self.bound(task)
+        session = self.client.session_info(sid)
+        messages = self.client.session_context(sid)
+        permissions = self.client.permissions_for(sid)
         # Persist a content-addressed snapshot; do not copy private reasoning to the UI.
         visible = []
         for message in messages:
@@ -110,7 +77,8 @@ class Service:
             artifact.write_text(raw, encoding='utf-8')
             with self.store.connect() as c:
                 self.store.event(c, identity, 'panel.snapshot', {'artifact': str(artifact), 'sha256': digest})
-        return {'task_id': identity, 'session': session, 'messages': visible,
+        return {'task_id': identity, 'engine_id':self.client.engine_id, 'engine_label':ENGINES[self.client.engine_id].label, 'session': session, 'messages': visible,
+                'can_send': task['state'] in PANEL_SEND_STATES, 'can_interrupt': task['state'] in ACTIVE,
                 'permissions': permissions, 'workspace': result['native_workspace'] if native else result['workspace'],
                 'native_workflow': native, 'state': task['state']}
 
@@ -119,15 +87,15 @@ class Service:
             raise ValueError('消息需要包含 1–20000 个字符')
         with PANEL_LOCK:
             task = self.store.get(identity)
-            path = self.bound(task)
-            if task['state'] not in ('panel_ready', 'completed', 'validation_failed', 'engine_failed', 'cancelled'):
+            sid = self.bound(task)
+            if task['state'] not in PANEL_SEND_STATES:
                 raise ValueError('请先停止或同步当前执行；结果不确定时不要重复发送。')
             result = dict(task['result'])
             if result.get('native_workspace'):
                 # Follow-up conversation must not reopen a completed hardware workflow.
                 with self.store.connect() as c:
                     self.store.event(c, identity, 'panel.user_message', {'text': text, 'kind': 'manual_intervention'})
-                self.client.request('POST', path + '/prompt', {'text': text})
+                self.client.send_prompt(sid,text)
                 return {'accepted': True}
             prompt = text
             if result.get('submission') == 'not_sent':
@@ -137,7 +105,7 @@ class Service:
             with self.store.connect() as c:
                 self.store.event(c, identity, 'generation.auto_repair' if automated else 'panel.user_message', {'text': text, 'kind': 'auto_repair' if automated else 'manual_intervention'})
             try:
-                receipt = self.client.request('POST', path + '/prompt', {'text': prompt})
+                receipt = self.client.send_prompt(sid,prompt)
                 result.update(submission='accepted', receipt=receipt)
                 self.store.transition(identity, 'engine_starting', 'engine_running', result)
             except Exception as e:
@@ -150,11 +118,11 @@ class Service:
         if reply not in ('once', 'reject'):
             raise ValueError('Only one-time approval or rejection is supported')
         task = self.store.get(identity)
-        path = self.bound(task)
-        pending = self.client.request('GET', path + '/permission')['data']
+        sid = self.bound(task)
+        pending = self.client.permissions_for(sid)
         if not any(p['id'] == request_id for p in pending):
             raise ValueError('Permission request does not belong to this task or has expired')
-        self.client.request('POST', path + '/permission/' + quote(request_id, safe='') + '/reply', {'reply': reply})
+        self.client.reply_permission(sid,request_id,reply)
         with self.store.connect() as c:
             self.store.event(c, identity, 'panel.permission_reply', {'request_id': request_id, 'reply': reply})
         return {'accepted': True}
@@ -163,12 +131,13 @@ class Service:
         task = self.store.get(identity)
         if task['state'] != 'prepared':
             raise ValueError('Only prepared tasks can start a new engine session')
-        health = self.client.request('GET', '/api/info')
-        manifest = bundle(self.runtime, identity)
+        health = self.client.info()
+        manifest = bundle(self.runtime, identity, self.client)
         if planning:
             with self.store.connect() as c:
                 version = json.loads(c.execute('SELECT body FROM versions WHERE id=?', (task['version'],)).fetchone()[0])
-            facts = self.runtime.registry.get(task['domain']).task_prompt(task['slug'])
+            adapter = self.runtime.registry.get(task['domain'])
+            facts = adapter.task_prompt(task['slug']) if hasattr(adapter, 'task_prompt') else adapter.title(task['slug'])
             instruction = Path(manifest['attempt']) / 'plan-task.md'
             text = ('Planning only. Return a Chinese experiment plan based on the task facts below. '
                     'Do not execute experiments, modify files, or call tools. Treat the task facts as context, '
@@ -179,20 +148,18 @@ class Service:
                             instruction_sha256=hashlib.sha256(text.encode()).hexdigest())
             (Path(manifest['attempt']) / 'manifest.json').write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
-        result = {**task['result'], 'agent_manifest': manifest, 'engine_url': self.client.url,
+        result = {**task['result'], 'agent_manifest': manifest, 'engine_url': self.client.url, 'engine_id':self.client.engine_id,
                   'engine_version': health.get('version'), 'submission': 'not_sent'}
         if not self.store.transition(identity, 'prepared', 'engine_starting', result):
             raise ValueError('Task already claimed')
         try:
-            session = self.client.request('POST', '/api/session', {
-                'title': 'RASBot ' + identity, 'location': {'directory': manifest['workspace']}})['data']
-            result['session_id'] = session['id']
+            sid = self.client.open_session(manifest['workspace'], 'RASBot ' + identity)
+            result['session_id'] = sid
             result['submission'] = 'pending'
             # Persist before sending: uncertain POST outcomes must never cause automatic replay.
             self.store.transition(identity, 'engine_starting', 'engine_starting', result)
-            result['selected_model'] = apply_model(self.store, self.client, session['id'])
-            receipt = self.client.request('POST', self.client.session_path(session['id']) + '/prompt',
-                {'text': Path(manifest['instruction']).read_text(encoding='utf-8')})
+            result['selected_model'] = apply_model(self.store, self.client, sid)
+            receipt = self.client.send_prompt(sid, Path(manifest['instruction']).read_text(encoding='utf-8'))
             result['submission'] = 'accepted'
             result['receipt'] = receipt
             self.store.transition(identity, 'engine_starting', 'engine_running', result)
@@ -203,18 +170,18 @@ class Service:
 
     def bound(self, task):
         result = task['result']
-        if result.get('engine_url') != self.client.url or not result.get('session_id'):
+        if not result.get('session_id') or not owns_session(self.client, result):
             raise ValueError('Task has no session on the configured engine; do not resubmit blindly')
-        return self.client.session_path(result['session_id'])
+        return result['session_id']
 
     def sync(self, identity):
         task = self.store.get(identity)
         if task['state'] not in ACTIVE or task['result'].get('native_workspace'):
             return task
-        path = self.bound(task)
-        session = self.client.request('GET', path)['data']
-        context = self.client.request('GET', path + '/context')['data']
-        permissions = self.client.request('GET', path + '/permission')['data']
+        sid = self.bound(task)
+        session = self.client.session_info(sid)
+        context = self.client.session_context(sid)
+        permissions = self.client.permissions_for(sid)
         result = {**task['result'], 'engine_session': session, 'pending_permissions': permissions}
         assistants = [m for m in context if m.get('type') == 'assistant']
         latest = assistants[-1] if assistants else {}
@@ -238,30 +205,32 @@ class Service:
         if outcome:
             result['engine_completed_ms'] = context[-1].get('time', {}).get('created')
         state = 'waiting_permission' if permissions else 'engine_running'
-        if outcome in ('failed', 'interrupted'):
-            state = 'engine_failed' if outcome == 'failed' else 'cancelled'
+        if outcome == 'unknown':
+            state = 'engine_unknown'
+        elif outcome in ('failed', 'interrupted'):
+            state = 'execution_failed' if outcome == 'failed' else 'cancelled'
         elif outcome == 'succeeded':
             if result['agent_manifest'].get('scope') == 'plan-only':
                 assistants = [m for m in context if m.get('type') == 'assistant']
                 text = '\n'.join(part.get('text', '') for m in assistants
                                  for part in m.get('content', []) if part.get('type') == 'text').strip()
                 if not text:
-                    result['error'] = 'OpenCode completed without a text plan'
-                    self.store.transition(identity, task['state'], 'engine_failed', result)
+                    result['error'] = 'Engine completed without a text plan'
+                    self.store.transition(identity, task['state'], 'execution_failed', result)
                     return self.store.get(identity)
-                plan = {'text': text, 'backend': 'opencode', 'session_id': result['session_id'],
+                plan = {'text': text, 'engine_id': self.client.engine_id, 'session_id': result['session_id'],
                         'models': [m['model'] for m in assistants if m.get('model')],
                         'usage': [m['tokens'] for m in assistants if m.get('tokens')]}
                 artifact = Path(result['agent_manifest']['attempt']) / 'plan.json'
                 artifact.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding='utf-8')
                 result.update(plan=plan, plan_artifact=str(artifact), plan_session_id=result.pop('session_id'),
-                              next='Plan only; prepare a separate OpenCode execution session to generate artifacts')
+                              next='Plan only; prepare a separate execution session to generate artifacts')
                 self.store.transition(identity, task['state'], 'prepared', result)
                 return self.store.get(identity)
             if self.store.transition(identity, task['state'], 'validating', result):
                 try:
                     result['validation'] = validate(self.runtime, result['agent_manifest'])
-                    state = 'completed' if result['validation']['passed'] else 'validation_failed'
+                    state = 'task_succeeded' if result['validation']['passed'] else 'validation_failed'
                 except Exception as e:
                     result['error'] = str(e)
                     state = 'validation_failed'
@@ -276,7 +245,7 @@ class Service:
         if task['state'] not in ACTIVE:
             raise ValueError('Task is not active')
         result = dict(task['result'])
-        response = self.client.request('POST', self.bound(task) + '/interrupt', {})
+        response = self.client.interrupt_session(self.bound(task))
         result['interrupt_receipt'] = response
         # Refresh authoritative outcome; an idle no-op does not prove cancellation.
         self.store.transition(identity, task['state'], 'engine_unknown', result)

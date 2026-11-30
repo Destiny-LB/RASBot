@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from rasbot.core import Store
-from rasbot.agents import PrecisionAgent
+from rasbot.agents import DemoAgent
 from rasbot.runtime import Runtime
 from rasbot.evolution_selection import Selection
 
@@ -18,9 +18,18 @@ class SelectionTests(unittest.TestCase):
         (self.runtime.repo / 'prompts').mkdir()
         for slug in ('a', 'b'):
             (self.runtime.repo / 'prompts' / (slug + '.md')).write_text('task')
-        class CatalogFixture(PrecisionAgent):
+        repo = self.runtime.repo
+        class CatalogFixture(DemoAgent):
             id = 'catalog-fixture'
-        self.runtime.registry.register(CatalogFixture(self.runtime.repo))
+            evolution = True
+            evolution_goal = 'Evaluate diagnosis selection'
+            def catalog(self):
+                return sorted(p.name for p in (repo / 'tasks').iterdir())
+            def eligible(self, slug):
+                return (repo / 'prompts' / (slug + '.md')).is_file()
+            def holdout_key(self, anchor, slug):
+                return slug
+        self.runtime.registry.register(CatalogFixture())
         self.selection = Selection(self.runtime, 'catalog-fixture')
 
     def task(self, slug, state):
@@ -29,9 +38,9 @@ class SelectionTests(unittest.TestCase):
         return identity
 
     def test_failure_and_success_control_leave_holdout(self):
-        success = self.task('a', 'completed')
+        success = self.task('a', 'task_succeeded')
         failure = self.task('a', 'validation_failed')
-        self.task('b', 'completed')
+        self.task('b', 'task_succeeded')
         r = self.selection.recommend()
         self.assertEqual(r['source_ids'], [failure, success])
         self.assertEqual(r['slugs'], ['a', 'b'])
@@ -49,8 +58,8 @@ class SelectionTests(unittest.TestCase):
         self.assertNotIn('new', self.selection.recommend()['pool'])
 
     def test_success_only_selects_latest_and_excludes_unstarted_cancel(self):
-        self.task('a', 'completed')
-        newest = self.task('b', 'completed')
+        self.task('a', 'task_succeeded')
+        newest = self.task('b', 'task_succeeded')
         self.task('a', 'cancelled')
         r = self.selection.recommend()
         self.assertEqual(r['source_ids'], [newest])
@@ -69,14 +78,14 @@ class SelectionTests(unittest.TestCase):
 
     def test_rotation_can_change_diagnosis(self):
         self.task('a', 'validation_failed')
-        self.task('b', 'completed')
+        self.task('b', 'task_succeeded')
         first = self.selection.recommend()
         second = self.selection.recommend(first['source_ids'], first['slugs'])
         self.assertNotEqual(first['source_ids'], second['source_ids'])
         self.assertTrue(second['ready'])
 
     def test_only_one_combination_and_stale_selection(self):
-        self.task('a', 'completed')
+        self.task('a', 'task_succeeded')
         first = self.selection.recommend()
         second = self.selection.recommend(first['source_ids'], first['slugs'])
         self.assertEqual(first, second)

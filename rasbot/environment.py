@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from multiprocessing import AuthenticationError
 from multiprocessing.connection import Client, Listener
 from pathlib import Path
+from .engines.contract import owns_session
 
 from .settings import protect
 
@@ -265,29 +266,30 @@ class Environment:
     def session_context(self):
         with self.lock:
             client = self.engine.client
-            if not self.run.get("session") or self.run["engine"] != client.url:
-                raise ValueError("请连接创建配置会话的 OpenCode 服务")
-            path = client.session_path(self.run["session"])
-            return client.request("GET", path + "/context")["data"]
+            if not self.run.get("session") or not owns_session(client, self.run):
+                raise ValueError("请连接创建配置会话的执行引擎")
+            return client.session_context(self.run['session'])
 
     def cancel_configuration(self):
         with self.lock:
             if self.run.get("state") not in ("configuring", "cancelling"):
                 raise ValueError("没有进行中的环境配置")
             client = self.engine.client
-            if self.run["engine"] != client.url:
-                raise ValueError("请连接创建配置会话的 OpenCode 服务")
+            if not owns_session(client, self.run):
+                raise ValueError("请连接创建配置会话的执行引擎")
             self.update(state="cancelling", reason="正在确认配置会话停止")
-            client.request("POST", client.session_path(self.run["session"]) + "/interrupt", {})
+            client.interrupt_session(self.run["session"])
             return self.public()
 
     def cleanup_previous(self):
         client = self.engine.client
         for entry in list(self.run.get("cleanup", [])):
-            if entry["engine"] != client.url or entry["session"] == self.run.get("session"):
+            if not owns_session(client, entry):
+                continue
+            if owns_session(client, self.run) and entry["session"] == self.run.get("session"):
                 continue
             try:
-                client.request("DELETE", client.session_path(entry["session"]))
+                client.close_session(entry["session"])
             except (RuntimeError, OSError):
                 continue
             self.update(cleanup=[item for item in self.run["cleanup"] if item != entry])
@@ -295,7 +297,7 @@ class Environment:
     def check_queue_change(self):
         store = self.runtime.store
         with store.connect() as db:
-            busy = db.execute("SELECT 1 FROM precision_workflows WHERE active=1 LIMIT 1").fetchone()
+            busy = db.execute("SELECT 1 FROM task_workflows w JOIN tasks t ON t.id=w.task_id WHERE w.active=1 AND t.domain='precision' LIMIT 1").fetchone()
             evolving = db.execute("""SELECT 1 FROM evolution_runs WHERE json_extract(body,'$.agent_id')='precision'
                 AND json_extract(body,'$.state') NOT IN ('promoted','rejected','failed','cancelled','inconclusive') LIMIT 1""").fetchone()
         if busy or evolving:
@@ -310,13 +312,12 @@ class Environment:
                 raise ValueError("验证正在进行")
             client = self.engine.client
             repo = self.runtime.repo
-            sid = client.request("POST", "/api/session", {"title":"RASBot 环境配置",
-                                 "location":{"directory":str(repo)}})["data"]["id"]
+            sid = client.open_session(str(repo), "RASBot 环境配置")
             cleanup = list(self.run.get("cleanup", []))
-            if self.run.get("session") and self.run["session"] != sid:
-                cleanup.append({"session": self.run["session"], "engine": self.run["engine"]})
+            if self.run.get("session") and (self.run["session"] != sid or not owns_session(client, self.run)):
+                cleanup.append({key: self.run.get(key) for key in ("session", "engine_id", "engine_url")})
             self.run = {}
-            self.update(state="configuring", cleanup=cleanup, session=sid, engine=client.url, request=uuid.uuid4().hex, nodes=node_topology(self.nodes))
+            self.update(state="configuring", cleanup=cleanup, session=sid, engine_url=client.url, engine_id=client.engine_id, request=uuid.uuid4().hex, nodes=node_topology(self.nodes))
             self.cleanup_previous()
             prompt = ("按照 docs/NEW_USER_SETUP.md、ATK 手册配置 NPU、GPU 双标杆和 atk_queue。"
                       "保持已有可用环境。跳板机、NPU、GPU 的已认证命令入口分别使用 jump、npu、gpu。"
@@ -328,7 +329,7 @@ class Environment:
                       "保留其他队列及作业。完成后只返回 JSON 对象，queue_role 为实际队列主机的角色"
                       "（jump、npu 或 gpu），root 为该主机上包含 .atk_queue 的仓库绝对路径，"
                       "server 为从队列主机提交给 ATK 的实际 NPU 执行目标。")
-            client.request("POST", client.session_path(sid)+"/prompt", {"text":prompt})
+            client.send_prompt(sid, prompt)
             return self.public()
 
     def start_smoke(self):
@@ -345,12 +346,9 @@ class Environment:
             return self.public()
 
     def approve_pending(self, session):
-        from urllib.parse import quote
         client = self.engine.client
-        path = client.session_path(session) + "/permission"
-        for request in client.request("GET", path)["data"]:
-            client.request("POST", path + "/" + quote(request["id"], safe="") + "/reply",
-                           {"reply": "once"})
+        for request in client.permissions_for(session):
+            client.reply_permission(session, request['id'], 'once')
 
     def tick(self):
         with self.lock:
@@ -366,9 +364,9 @@ class Environment:
                 return
             if state == "configuring":
                 c = self.engine.client
-                if self.run["engine"] != c.url:
+                if not owns_session(c, self.run):
                     return
-                ctx = c.request("GET", c.session_path(self.run["session"])+"/context")["data"]
+                ctx = c.session_context(self.run["session"])
                 self.approve_pending(self.run["session"])
                 if not ctx or ctx[-1].get("type") != "idle" or not any(m.get("type")=="user" for m in ctx):
                     return
@@ -405,8 +403,7 @@ class Environment:
                         return self.update(state="failed", reason=problem)
                     marker = "队列修复请求 " + self.run["request"]
                     self.update(repair_prompt=marker, reason=problem + "，正在原会话修复一次")
-                    c.request("POST", c.session_path(self.run["session"]) + "/prompt",
-                              {"text": marker + "。平台核验结果：" + problem + "。请修复目标队列并复核，保留已有作业。"})
+                    c.send_prompt(self.run["session"], marker + "。平台核验结果：" + problem + "。请修复目标队列并复核，保留已有作业。")
                     return
                 self.update(state="configured", reason="", configuration_passed=True,
                             queue_role=role, queue_root=root, execution_target=server)
@@ -414,9 +411,12 @@ class Environment:
                 task = self.runtime.store.get(self.run["task"])
                 result = task["result"]
                 if (task["state"] == "engine_running" and result.get("session_id")
-                        and result.get("engine_url") == self.engine.client.url):
+                        and owns_session(self.engine.client, result)):
                     self.approve_pending(result["session_id"])
-                if task["state"] in ("engine_failed","validation_failed","cancelled"):
+                if task["state"] in ("execution_failed","validation_failed","cancelled"):
                     self.update(state="failed", reason=result.get("error") or "冒烟任务失败")
-                elif task["state"] == "completed":
-                    self.update(state="ready", reason="")
+                elif task["state"] == "task_succeeded":
+                    if result.get("delivery_status") == "verified":
+                        self.update(state="ready", reason="")
+                    else:
+                        self.update(state="failed", reason=result.get("delivery_reason") or "冒烟任务缺少可核验的真机比较证据")

@@ -47,9 +47,9 @@ class ScopeTests(unittest.TestCase):
  def test_candidate_docs_are_not_fixed_references(self):
   files=apply_changes(snapshot(self.repo),{'docs/trigger_library.md':'candidate risk knowledge'})
   package=self.root/'package';expected=materialize(package,files);refs=materialize_references(package,self.repo,'sample')
-  self.assertNotIn('docs/trigger_library.md',refs);self.assertTrue(intact(package,expected));self.assertTrue(references_intact(package,refs))
+  self.assertNotIn('docs/trigger_library.md',refs);self.assertTrue(intact(package,expected,refs));self.assertTrue(references_intact(package,refs))
   (package/'docs/trigger_library.md').write_text('edited')
-  self.assertFalse(intact(package,expected));self.assertEqual((self.repo/'docs/trigger_library.md').read_text(),'original docs/trigger_library.md')
+  self.assertFalse(intact(package,expected,refs));self.assertEqual((self.repo/'docs/trigger_library.md').read_text(),'original docs/trigger_library.md')
  def test_candidate_preparation_prompt_and_all_skills_loaded(self):
   code=PREP+"(w/'candidate-proof.txt').write_text('candidate prepared')\n"
   version=self.version({'scripts/create_workspace.py':code,'prompts/prompt_template.md':'NEW TEMPLATE','openskill/02_run_atk_verification.md':'NEW STEP TWO'})
@@ -58,7 +58,8 @@ class ScopeTests(unittest.TestCase):
   self.assertTrue((Path(task['result']['workspace'])/'candidate-proof.txt').exists())
   manifest=bundle(self.runtime,identity)
   text=Path(manifest['instruction']).read_text(encoding='utf8')
-  self.assertIn('NEW TEMPLATE',text);self.assertIn('NEW STEP TWO',text);self.assertIn('FIXED TASK FACTS',text)
+  self.assertNotIn('NEW TEMPLATE',text);self.assertIn('NEW STEP TWO',text);self.assertNotIn('FIXED TASK FACTS',text)
+  self.assertEqual((Path(manifest['execution_root'])/'prompts/prompt_template.md').read_text(),'NEW TEMPLATE')
   self.assertEqual(manifest['scope'],'generate-only')
   self.assertEqual(len([p for p in manifest['execution_files'] if p.startswith('openskill/')]),4)
  def test_preparation_cannot_reduce_fixed_case_requirement(self):
@@ -66,8 +67,27 @@ class ScopeTests(unittest.TestCase):
   identity=self.runtime.store.create('precision','sample',self.version({'scripts/create_workspace.py':code}))
   with self.assertRaisesRegex(ValueError,'fixed task assets'):
    self.prepare_workspace(identity)
- def test_prompt_cannot_mutate_frozen_package(self):
+ def test_bundle_does_not_run_prompt_generator(self):
   code="from pathlib import Path\n(Path(__file__).parent/'prompt_template.md').write_text('mutated')\nprint('guidance')\n"
   identity=self.runtime.store.create('precision','sample',self.version({'prompts/generate_prompt__repo_version_DS_aclnnName.py':code}))
   self.assertEqual(self.prepare_workspace(identity)['state'],'prepared')
-  with self.assertRaisesRegex(ValueError,'mutated frozen'):bundle(self.runtime,identity)
+  package=Path(bundle(self.runtime,identity)['execution_root'])
+  self.assertEqual((package/'prompts/prompt_template.md').read_text(),'original prompts/prompt_template.md')
+
+ def test_development_exposes_prompt_assets_without_choosing_one(self):
+  import json
+  from rasbot.precision_development import prepare
+  source={'slug':'sample','version':self.version()}
+  version=self.version({'scripts/create_workspace.py':PREP+"(w/'origin').write_text('proposed')\n",
+                        'prompts/prompt_template.md':'PROPOSED TEMPLATE'})
+  with self.runtime.store.connect() as db:
+   body=json.loads(db.execute('SELECT body FROM versions WHERE id=?',(version,)).fetchone()[0])
+  dev=prepare(self.runtime.registry.get('precision'),self.runtime,source,self.root/'dev',body)
+  self.assertEqual((Path(dev['workspace'])/'origin').read_text(),'proposed')
+  package=Path(dev['package'])
+  self.assertEqual((package/'prompts/prompt_template.md').read_text(),'PROPOSED TEMPLATE')
+  self.assertEqual((package/'prompts/sample.md').read_text(),'FIXED TASK FACTS')
+  self.assertNotIn('task_facts',dev)
+  (package/'prompts/sample.md').write_text('changed')
+  self.assertFalse(references_intact(package,dev['reference_files']))
+  self.assertFalse((Path(dev['reference'])/'docs/trigger_library.md').exists())

@@ -87,12 +87,19 @@ class Queue:
         return remote_call(self.cfg["bridge"], self.cfg["queue_role"],
                            "cd " + self.remote + " && " + cmd, data, timeout)
 
-    def read_remote(self, cmd, timeout=60):
+    def read_remote(self, cmd, timeout=60, *, cancelled=None, require_output=False):
         # Reconnect only for read-only operations. Never replay submit after an uncertain response.
-        delay = 2
-        while True:
+        for attempt in range(4):
+            if cancelled and cancelled():
+                raise ValueError("Evaluation cancelled")
             try:
-                return self.execute(cmd, timeout=timeout)
+                output = self.execute(cmd, timeout=timeout)
             except (TimeoutError, ConnectionError, EOFError):
-                time.sleep(delay)
-                delay = min(60, delay * 2)
+                if attempt == 3:
+                    raise
+            else:
+                if output.strip() or not require_output:
+                    return output
+                if attempt == 3:
+                    raise FileNotFoundError("未找到已结束的 ATK 作业回执")
+            time.sleep(2 ** (attempt + 1))

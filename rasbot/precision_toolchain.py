@@ -35,11 +35,6 @@ def prepare(runtime,slug,target,files,deadline=None):
     if protected_digest(source)!=source_before:raise ValueError('Candidate preparation changed source task')
     after=trusted_assets()
     if trusted!=after:raise ValueError('Candidate preparation changed trusted evaluator')
-    if not intact(package,expected) or not references_intact(package,refs):raise ValueError('Candidate preparation mutated frozen package')
+    if not intact(package,expected,refs) or not references_intact(package,refs):raise ValueError('Candidate preparation mutated frozen package')
     remaining(deadline,120)
     return str(workspace),{'scope':'fixed task asset equivalence; no hardware validation','passed':True,'package':str(package),'protected':fixed_digest}
-
-def prompt(runtime,root,slug):
-    result=subprocess.run([sys.executable,'-B','-X','utf8',str(Path(root)/'prompts/generate_prompt__repo_version_DS_aclnnName.py'),'--slug',slug,'--dry-run'],cwd=root,capture_output=True,text=True,encoding='utf8',errors='replace',timeout=60,env=environment(runtime))
-    if result.returncode or not result.stdout.strip() or len(result.stdout)>256000:raise ValueError('Candidate prompt generation failed: '+result.stderr[-500:])
-    return result.stdout

@@ -1,9 +1,14 @@
 """Local engine configuration; Windows secrets are protected with user DPAPI."""
+import logging
 import base64
 import ctypes
 import os
+import json
+from .engines.catalog import DEFAULT_ENGINE, ENGINES, installed
 import threading
-from .opencode_service import ACTIVE
+
+
+logger = logging.getLogger(__name__)
 
 
 def protect(value, decrypt=False):
@@ -31,54 +36,141 @@ def protect(value, decrypt=False):
 class Settings:
     def __init__(self, store):
         self.store = store
-        self.disconnected = store.root / 'engine-disconnected'
         self.lock = threading.RLock()
-        from .managed_engine import ManagedEngine
-        self.managed = ManagedEngine(store.root, protect)
+        self.backends = {}
+        self.choice_path = store.root / 'selected-engine'
+        self.catalogs = {}
+        self.selected = ''
+        self.store.selected_engine = ''
+
+    def blocker(self):
+        from .task_states import TASK_STATES
+        from .evolution import TERMINAL
+        with self.store.connect() as c:
+            for row in c.execute('SELECT id,state FROM tasks'):
+                if TASK_STATES.get(row['state']) not in ('succeeded','failed','cancelled'):
+                    return '任务 '+row['id']+' 尚未结束'
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='evolution_runs'").fetchone():
+                for row in c.execute('SELECT body FROM evolution_runs'):
+                    run = json.loads(row[0])
+                    if run['state'] not in TERMINAL:
+                        return '演进轮次 '+run['id']+' 尚未结束'
+        path = self.store.root / 'environment-setup.json'
+        if path.exists() and json.loads(path.read_bytes()).get('state') in ('configuring','cancelling','smoke'):
+            return '精度测试环境会话尚未结束'
+        return ''
+
+    def bind(self, engine, key, client):
+        temp = self.choice_path.with_suffix('.tmp')
+        temp.write_text(key)
+        temp.replace(self.choice_path)
+        engine.client = self.guard(client)
+        self.selected = self.store.selected_engine = key
+
+    def probe(self, key):
+        client = self.backend(key).start()
+        info = client.info()
+        if not isinstance(info, dict) or not info.get('version'):
+            raise ValueError('执行引擎未响应')
+        models = client.models()
+        if not isinstance(models, list) or not models:
+            raise ValueError('执行引擎没有可用模型')
+        self.catalogs[key] = models
+        return client
+
+    def discover(self):
+        clients = {}
+        self.catalogs.clear()
+        for key in installed():
+            try:
+                clients[key] = self.probe(key)
+            except Exception as error:
+                logger.info('执行引擎 %s 不可用: %s', key, error)
+        return clients
+
+    def select(self, engine, selected):
+        with self.lock:
+            self.ensure_idle()
+            if selected not in self.catalogs:
+                raise ValueError('所选执行引擎不可用')
+            try:
+                client = self.probe(selected)
+            except Exception as error:
+                self.catalogs.pop(selected, None)
+                raise ValueError('所选执行引擎不可用') from error
+            self.bind(engine, selected, client)
+            return {'engine_id': selected, 'connected': True}
 
     def start(self, engine):
         with self.lock:
-            client = self.client() if self.disconnected.exists() else self.managed.start()
-            engine.client = self.guard(client)
+            clients = self.discover()
+            saved = self.choice_path.read_text().strip() if self.choice_path.exists() else ''
+            if saved in clients:
+                self.bind(engine, saved, clients[saved])
+            elif saved in ENGINES and self.blocker():
+                # Unfinished work must stay bound to its original engine.
+                self.selected = self.store.selected_engine = saved
+                raise ValueError('当前任务的执行引擎不可用')
+            elif clients:
+                key = DEFAULT_ENGINE if DEFAULT_ENGINE in clients else next(iter(clients))
+                self.bind(engine, key, clients[key])
+            else:
+                raise ValueError('无可用执行引擎')
 
     def guard(self, client):
         settings = self
         class Connection:
             def __getattr__(self, name):
-                return getattr(client, name)
+                value = getattr(client, name)
+                if not callable(value):
+                    return value
+                def call(*args, **kwargs):
+                    with settings.lock:
+                        return value(*args, **kwargs)
+                return call
 
-            def request(self, *args, **kwargs):
-                with settings.lock:
-                    if settings.disconnected.exists():
-                        raise RuntimeError('OpenCode 已手动断开，请在平台设置中点击连接。')
-                    return client.request(*args, **kwargs)
         return Connection()
 
     def ensure_idle(self):
-        with self.store.connect() as conn:
-            states = [r[0] for r in conn.execute('SELECT state FROM tasks')]
-        if any(s in (*ACTIVE, 'stopping', 'validating', 'agent_running') for s in states):
-            raise ValueError('有任务正在执行，请先停止或同步任务，再修改连接。')
+        blocker = self.blocker()
+        if blocker:
+            raise ValueError(blocker+'，请先结束后再切换执行引擎。')
 
-    def connection(self, engine, enabled):
-        with self.lock:
-            if enabled:
-                client = self.managed.start()
-                info = client.request('GET', '/api/info')
-                if not isinstance(info, dict) or not info.get('version'):
-                    raise ValueError('服务未返回 OpenCode 版本信息')
-                self.disconnected.unlink(missing_ok=True)
-                engine.client = self.guard(client)
-            else:
-                self.ensure_idle()
-                self.disconnected.touch()
-                engine.client = self.guard(self.client())
-            return {'enabled': enabled, 'connected': enabled}
+    def backend(self, key):
+        if key not in ENGINES:
+            raise ValueError('无可用执行引擎')
+        if key not in self.backends:
+            self.backends[key] = ENGINES[key].factory(self.store.root)
+        return self.backends[key]
+
+    def client_for_session(self, endpoint, owner):
+        backend = self.backend(owner)
+        if backend.client().url != endpoint:
+            raise ValueError('找不到创建会话的执行引擎实例')
+        return backend.start()
 
     def client(self):
-        return self.managed.client()
+        return self.backend(self.selected).client()
 
-    def public(self):
-        from .preferences import default_model
-        return {'configured': True, 'enabled': not self.disconnected.exists(),
-                'mode': 'managed', 'model': default_model(self.store)}
+    def stop(self):
+        for backend in self.backends.values():
+            backend.stop()
+
+    @property
+    def label(self):
+        return ENGINES[self.selected].label if self.selected else ''
+
+    def public(self, *, refresh=False, include_models=False):
+        from .preferences import model_selection
+        with self.lock:
+            if refresh:
+                self.discover()
+            result = {
+                'engine_id': self.selected,
+                'engines': [{'id': key, 'label': spec.label, 'available': key in self.catalogs}
+                            for key, spec in ENGINES.items()],
+                'blocked': self.blocker(), 'model': model_selection(self.store, self.selected),
+            }
+            if include_models:
+                result['models'] = self.catalogs.get(self.selected, [])
+            return result

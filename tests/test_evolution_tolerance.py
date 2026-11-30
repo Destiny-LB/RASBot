@@ -14,10 +14,9 @@ class ToleranceTests(unittest.TestCase):
     def test_format_repairs_are_bounded_and_keep_original_clock(self):
         r = self.evo.tick(self.create()['id'])
         started = r['started']
-        original = self.client.request
-        self.client.request = lambda method,path,body=None: {'data': [
+        self.client.session_context.return_value = [
             {'type':'assistant','content':[{'type':'text','text':'invalid JSON'}]},
-            {'type':'idle','outcome':'succeeded'}]} if path.endswith('/context') else original(method,path,body)
+            {'type':'idle','outcome':'succeeded'}]
         for i in range(3):
             r = self.evo.tick(r['id'])
             self.assertEqual(r['started'], started)
@@ -27,13 +26,9 @@ class ToleranceTests(unittest.TestCase):
 
     def test_uncertain_repair_request_is_not_replayed(self):
         r = self.evo.tick(self.create()['id'])
-        original = self.client.request
-        def request(method,path,body=None):
-            if path.endswith('/context'):
-                return {'data':[{'type':'assistant','content':[{'type':'text','text':'bad'}]}, {'type':'idle','outcome':'succeeded'}]}
-            if path.endswith('/prompt'): raise RuntimeError('uncertain')
-            return original(method,path,body)
-        self.client.request = request
+        self.client.session_context.return_value = [
+            {'type':'assistant','content':[{'type':'text','text':'bad'}]}, {'type':'idle','outcome':'succeeded'}]
+        self.client.send_prompt.side_effect = RuntimeError('uncertain')
         with self.assertRaises(RuntimeError): self.evo.tick(r['id'])
         self.assertEqual(self.evo.tick(r['id'])['state'], 'proposal_unknown')
 

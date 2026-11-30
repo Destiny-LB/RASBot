@@ -58,11 +58,7 @@ class Experience:
 
     def record(self, run):
         item = {'run_id': run['id'], 'agent_id': run['agent_id'],
-                'campaign_id': run.get('campaign_context', {}).get('campaign_id'),
-                'hypothesis': run.get('campaign_context', {}).get('hypothesis'),
-                'plan': run.get('proposal', {}).get('plan'),
                 'baseline': run['baseline'], 'candidate': run.get('candidate'),
-                'proposal_parent': run['proposal_parent'],
                 'outcome': run['state'], 'evaluator_id': run['evaluator_id'],
                 'scores': run.get('scores'), 'decision': run.get('decision'),
                 'diagnosis': run.get('proposal', {}).get('diagnosis', '')[:3000],
@@ -87,17 +83,3 @@ class Experience:
             return [json.loads(r[0]) for r in c.execute(
                 'SELECT body FROM experiences WHERE agent_id=? ORDER BY created DESC, run_id DESC LIMIT ?',
                 (agent_id, max(1, min(int(limit), 100))))]
-
-    def recall(self, agent_id, query=None):
-        # Never expose raw task output, evaluation identities or development logs.
-        query = query or {}
-        items = self.list(agent_id, 100)
-        if query.get('evaluator_id'):
-            items = [x for x in items if x['evaluator_id'] == query['evaluator_id']]
-        keys = ('failure_stage', 'failure_code', 'changed_component')
-        items.sort(key=lambda x: sum(bool(query.get(k)) and x.get(k) == query[k]
-                                    for k in keys), reverse=True)
-        safe = ('run_id', 'proposal_parent', 'hypothesis', 'plan', 'outcome', 'scores', 'baseline', 'candidate',
-                'evaluator_id', 'scope', 'interpretation', 'failure_stage',
-                'failure_code', 'changed_component', 'meta_evaluation', 'applicability', 'evidence_refs', 'diagnostic')
-        return [{k: item.get(k) for k in safe} for item in items[:6]]

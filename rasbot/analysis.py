@@ -94,10 +94,10 @@ def diagnose(task):
                         failures[name] = failures.get(name, 0) + 1
             context_status = 'available'
         except (OSError, ValueError, TypeError, AttributeError): context_status = 'unreadable'
-    category = ('validation_failure' if validation.get('passed') is False else
-                'execution_failure' if task['state'] in ('engine_failed', 'blocked') else
+    category = ('validation_failure' if task['state'] == 'validation_failed' or validation.get('passed') is False else
+                'execution_failure' if task['state'] in ('preparation_failed', 'execution_failed', 'blocked') else
                 'interrupted' if task['state'] == 'cancelled' else
-                'completed' if task['state'] == 'completed' else 'in_progress')
+                'task_succeeded' if task['state'] == 'task_succeeded' else 'in_progress')
     return {'category': category, 'validation_reason': validation.get('reason'),
             'tool_failures': failures, 'context_status': context_status, 'phase_seconds': durations,
             'bottleneck_observation': max(durations, key=durations.get) if durations else None,

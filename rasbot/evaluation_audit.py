@@ -17,10 +17,13 @@ def audit(data, output):
     snapshot.mkdir()
     hashes = {}
     # Exact code snapshot excludes configuration, runtime logs and credentials.
-    for file in sorted(source.glob('*.py')):
+    for file in sorted((*source.glob('*.py'), *source.glob('engines/*.py'))):
         raw = file.read_bytes()
-        (snapshot / file.name).write_bytes(raw)
-        hashes[file.name] = hashlib.sha256(raw).hexdigest()
+        relative = file.relative_to(source)
+        target = snapshot / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
+        hashes[relative.as_posix()] = hashlib.sha256(raw).hexdigest()
     report = {'created': datetime.now(timezone.utc).isoformat(), 'mode': 'shadow-only',
               'source_sha256': hashes, 'tasks': [], 'versions': [], 'evolution': [],
               'limits': ['No hardware execution', 'No promotion or historical score changes',
@@ -36,7 +39,9 @@ def audit(data, output):
             for r in c.execute('SELECT body FROM evolution_runs'):
                 run = json.loads(r[0])
                 report['evolution'].append({k:run[k] for k in ('id','state','baseline','candidate','decision','reason','scores','evaluator_id') if k in run})
-        for row in c.execute("SELECT * FROM tasks WHERE state='completed' AND domain='precision'"):
+        for row in c.execute("SELECT t.*, json_extract(w.body,'$.state') AS workflow_state "
+                             "FROM tasks t LEFT JOIN task_workflows w ON w.task_id=t.id "
+                             "WHERE t.state='task_succeeded' AND t.domain='precision'"):
             task = dict(row);task['result'] = json.loads(task['result'])
             task['events'] = [dict(e) for e in c.execute('SELECT * FROM events WHERE task_id=? ORDER BY seq',(task['id'],))]
             result = analyze_task(task)

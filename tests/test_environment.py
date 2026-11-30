@@ -1,3 +1,4 @@
+from engine_fixture import mock_client
 import json
 import os
 import socket
@@ -77,29 +78,30 @@ class EnvironmentTests(unittest.TestCase):
                 self.assertFalse((Path(tmp) / "hardware.json").exists())
                 route = {"type":"assistant","content":[{"type":"text","text":json.dumps(
                     {"queue_role":"jump","root":"/srv/precision","server":"pt-expm1-npu"})}]}
+                engine.client = mock_client()
                 engine.client.url = "fixture"
-                engine.client.session_path.side_effect = lambda sid: "/api/session/"+sid
-                engine.client.request.side_effect = [
-                    {"data":{"id":"config"}}, {},
-                    {"data":[{"type":"user"},route,{"type":"idle","outcome":"succeeded"}]}, {"data":[{"id":"config-request"}]}, {}, {}]
+                client = engine.client
+                client.open_session.side_effect = ["config", "config2", "config3"]
+                completed = [{"type":"user"}, route, {"type":"idle","outcome":"succeeded"}]
+                client.session_context.return_value = completed
+                client.permissions_for.return_value = [{"id":"config-request"}]
                 env.configure()
                 runtime.create.return_value = "smoke"
                 with patch("rasbot.hardware.check_route", side_effect=ValueError("目标核验失败")) as probe:
                     env.tick()
                     self.assertEqual(probe.call_args.args[0]["root"], "/srv/precision")
                 self.assertEqual(env.run["state"], "configuring")
-                engine.client.request.side_effect = [
-                    {"data":[{"type":"user","text":env.run["repair_prompt"]},route,{"type":"idle","outcome":"succeeded"}]},
-                    {"data":[]}]
+                client.session_context.return_value = [
+                    {"type":"user","text":env.run["repair_prompt"]}, route, {"type":"idle","outcome":"succeeded"}]
+                client.permissions_for.return_value = []
                 with patch("rasbot.hardware.check_route", side_effect=ValueError("目标核验失败")):
                     env.tick()
                 self.assertEqual(env.run["state"], "failed")
                 runtime.create.assert_not_called()
-                engine.client.request.side_effect = [
-                    {"data":{"id":"config2"}}, {}, {}, {"data":[{"type":"user"},route,{"type":"idle","outcome":"succeeded"}]},
-                    {"data":[{"id":"config-request"}]}, {}]
+                client.session_context.return_value = completed
+                client.permissions_for.return_value = [{"id":"config-request"}]
                 env.configure()
-                engine.client.request.assert_any_call("DELETE", "/api/session/config")
+                client.close_session.assert_any_call("config")
                 with patch("rasbot.hardware.check_route"):
                     env.tick()
                 self.assertEqual(env.run["state"], "configured")
@@ -116,22 +118,26 @@ class EnvironmentTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     env.start_smoke()
                 runtime.create.assert_called_once_with("precision", SMOKE, request_id=ANY)
-                engine.client.request.assert_called_with("POST", "/api/session/config2/permission/config-request/reply", {"reply":"once"})
-                runtime.store.get.return_value = {"state":"engine_running", "result":{"engine_url":"fixture","session_id":"smoke-session"}}
-                engine.client.session_path.side_effect = lambda sid: "/api/session/"+sid
-                engine.client.request.side_effect = [{"data":[{"id":"smoke-request"}]}, {}]
+                client.reply_permission.assert_called_with("config2", "config-request", "once")
+                runtime.store.get.return_value = {"state":"engine_running", "result":{"engine_id":"opencode", "engine_url":"fixture","session_id":"smoke-session"}}
+                client.permissions_for.return_value = [{"id":"smoke-request"}]
                 env.tick()
-                engine.client.request.assert_called_with("POST", "/api/session/smoke-session/permission/smoke-request/reply", {"reply":"once"})
-                runtime.store.get.return_value = {"state":"completed","result":{}}
+                client.reply_permission.assert_called_with("smoke-session", "smoke-request", "once")
+                runtime.store.get.return_value = {"state":"task_succeeded","result":{}}
+                env.tick()
+                self.assertEqual(env.run["state"], "failed")
+                env.start_smoke()
+                runtime.store.get.return_value = {"state":"task_succeeded","result":{
+                    "delivery_status":"verified", "report_verdict":{"status":"fault"}}}
                 env.tick()
                 self.assertEqual(env.run["state"], "ready")
-                engine.client.request.side_effect = [{"data":{"id":"config3"}}, {}, {}, {}, {"data":[{"type":"idle"}]}]
+                client.session_context.return_value = [{"type":"idle"}]
                 env.configure()
                 with self.assertRaisesRegex(ValueError, "进行中"):
                     env.disconnect(user_requested=True)
                 env.cancel_configuration()
                 self.assertTrue(all(env.public()["connected"].values()))
-                engine.client.request.assert_called_with("POST", "/api/session/config3/interrupt", {})
+                client.interrupt_session.assert_called_with("config3")
                 env.tick()
                 self.assertEqual(env.run["state"], "cancelled")
             finally:
