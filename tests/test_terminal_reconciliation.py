@@ -17,7 +17,7 @@ class ReconciliationTests(unittest.TestCase):
             self.runtime.store.transition(identity, 'queued', 'engine_running', {})
         run['state'] = 'inconclusive'
         self.evo.save(run)
-        self.runtime.store.transition(ids[0], 'engine_running', 'completed', {})
+        self.runtime.store.transition(ids[0], 'engine_running', 'task_succeeded', {})
         from rasbot.precision_workflow import PrecisionWorkflows
         flows = PrecisionWorkflows(self.runtime,self.evo.engine)
         result = self.evo.tick(run['id'])
@@ -27,4 +27,4 @@ class ReconciliationTests(unittest.TestCase):
             stop.assert_called_once()
         result = self.evo.tick(run['id'])
         self.assertEqual(result['state'], 'inconclusive')
-        self.assertEqual([self.runtime.store.get(i)['state'] for i in ids], ['completed', 'cancelled', 'cancelled', 'cancelled'])
+        self.assertEqual([self.runtime.store.get(i)['state'] for i in ids], ['task_succeeded', 'cancelled', 'cancelled', 'cancelled'])

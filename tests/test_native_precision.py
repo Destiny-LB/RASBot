@@ -1,3 +1,5 @@
+from engine_fixture import mock_client
+from rasbot.precision_workflow import create_workflow
 from hardware_fixture import configure_queue, mock_queue_probe
 import subprocess
 import tempfile
@@ -30,20 +32,17 @@ class NativeTests(unittest.TestCase):
         from rasbot.evolution import Evolution
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
-            runtime = Runtime(store, registry=Mock())
+            runtime = Runtime(store)
             with self.assertRaisesRegex(ValueError, '硬件'):
                 runtime.create('precision', 'diagnosis', store.version({}), evolution_trial=True)
             with self.assertRaisesRegex(ValueError, '硬件'):
                 Evolution(runtime, None).create([], ['diagnosis', 'holdout'])
             configure_queue(store.root)
-            from rasbot.campaigns import Campaigns
             self.probe.side_effect = ValueError("队列无可用 worker")
             with self.assertRaisesRegex(ValueError, 'worker'):
                 runtime.create('precision', 'diagnosis')
             with self.assertRaisesRegex(ValueError, 'worker'):
                 Evolution(runtime, None).create([], ['diagnosis', 'holdout'])
-            with self.assertRaisesRegex(ValueError, 'worker'):
-                Campaigns(Evolution(runtime, None)).create('提高精度覆盖')
             with self.assertRaisesRegex(ValueError, '端到端'):
                 runtime.create('precision', 'diagnosis', workflow=False)
 
@@ -53,11 +52,15 @@ class NativeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
             configure_queue(store.root)
-            registry = Mock()
-            registry.get.return_value.catalog.return_value = ["a", "b"]
+            from rasbot.agents import AgentRegistry, PrecisionAgent
+            agent = PrecisionAgent(Path(tmp))
+            registry = AgentRegistry([agent])
+            agent.catalog = Mock()
+            agent.eligible = Mock(return_value=True)
+            agent.catalog.return_value = ["a", "b"]
             runtime = Runtime(store, registry=registry)
             evolution = Evolution(runtime, None)
-            registry.get.return_value.execution_scope = "precision-test"
+            agent.execution_scope = "precision-test"
             initial = runtime.baseline
             with self.assertRaisesRegex(ValueError, "绑定"):
                 runtime.create("precision", "a", evolution_trial=True)
@@ -65,7 +68,7 @@ class NativeTests(unittest.TestCase):
             self.assertIsNone(runtime.champion("precision"))
             self.assertEqual(runtime.adopted(), runtime.baseline)
             candidate = store.version({"execution_files": {}, "agent_id": "precision",
-                                       "agent_instructions": "updated"}, initial)
+                                       "name": "candidate"}, initial)
             proposal = dict(agent_id="precision", id="round", baseline=initial, baseline_source=initial,
                             candidate=candidate, state="promoted")
             evolution.save(proposal.copy(), adopt=True)
@@ -101,7 +104,7 @@ class NativeTests(unittest.TestCase):
             skill.write_bytes(b"another revision")
             with rt.store.connect() as c:
                 body = json.loads(c.execute("select body from versions where id=?", (version,)).fetchone()[0])
-            self.assertEqual(body["execution_files"], {"openskill/01_generate_test_rules.md": "working-tree revision\n"})
+            self.assertEqual(body["execution_files"], {"openskill/01_generate_test_rules.md": "working-tree revision\r\n"})
             self.assertEqual(Runtime(rt.store, repo).baseline, version)
 
     def test_shared_executor_trajectory_reads_latest_snapshot_once(self):
@@ -115,12 +118,12 @@ class NativeTests(unittest.TestCase):
                        "content":[{"type":"tool","name":"shell","state":{"status":"completed"}}]}
                 path.write_text(json.dumps([msg] * n))
                 events.append({"kind":"panel.snapshot","payload":{"artifact":str(path)}})
-            trace = trajectory({"id":"task","slug":"sample","state":"completed","events":events,
+            trace = trajectory({"id":"task","slug":"sample","state":"task_succeeded","events":events,
                                 "result":{"native_workspace":tmp}})
             self.assertEqual(trace["tool_outcomes"], {"shell:completed":2})
             self.assertEqual(len(trace["token_usage"]), 2)
             from rasbot.analysis import diagnose
-            diagnosis = diagnose({"state":"completed", "events":events, "result":{"native_workspace":tmp}})
+            diagnosis = diagnose({"state":"task_succeeded", "events":events, "result":{"native_workspace":tmp}})
             self.assertEqual(diagnosis["context_status"], "available")
 
     def test_pair_keeps_fixed_inputs_and_executes_each_versions_overlay(self):
@@ -161,8 +164,8 @@ class NativeTests(unittest.TestCase):
             configure_queue(store.root)
             native.freeze_trial_inputs(repo, store.root / "evolution/test", "sample")
             engine = Mock()
+            engine.client = mock_client()
             engine.client.url = "local"
-            engine.client.session_path.return_value = "/session/one"
             flow = PrecisionWorkflows(SimpleNamespace(repo=repo, store=store), engine)
             model = {"id": "trial", "providerID": "test"}
             for role in ("baseline", "candidate"):
@@ -171,29 +174,34 @@ class NativeTests(unittest.TestCase):
                     "from pathlib import Path\nimport sys\n"
                     "p=Path(sys.argv[-1])/'sample--01';p.mkdir();print(p)")
                 version = store.version({"execution_files": files})
-                task = store.create("precision", "sample", version, workflow=True,
+                task = create_workflow(store, "precision", "sample", version,
                                     evolution_trial=True, experiment_id="test", workflow_model=model)
-                engine.client.request.reset_mock()
-                engine.client.request.side_effect = [
-                    {"data": {"id": "one"}}, {}, TimeoutError("lost response"),
-                    {"data": [{"type": "user"}]}]
+                engine.client.reset_mock()
+                engine.client.open_session.return_value = "one"
+                engine.client.send_prompt.side_effect = TimeoutError("lost response")
+                engine.client.session_context.return_value = [{"type":"user"}]
                 flow.advance_once(flow.detail(task))
                 run = flow.detail(task)
                 self.assertEqual(run["state"], "submission_unknown")
                 self.assertEqual(Path(run["execution_directory"]).parent, Path(run["root"]))
                 self.assertEqual((Path(run["execution_directory"]) / "openskill/00_prepare_task.md").read_text(),
                                  "# " + role)
-                self.assertEqual(engine.client.request.call_args_list[1].args[2], {"model": model})
-                self.assertIn("tasks/sample", engine.client.request.call_args.args[2]["text"])
-                self.assertIn("/.runs/rasbot-" + task, (Path(run["root"])/"task-context.md").read_text(encoding="utf8"))
+                engine.client.set_model.assert_called_once_with("one", model)
+                self.assertIn("tasks/sample", engine.client.send_prompt.call_args.args[1])
+                self.assertNotIn("prompts/", engine.client.send_prompt.call_args.args[1])
+                context = (Path(run["root"])/"task-context.md").read_text(encoding="utf8")
+                self.assertIn("/.runs/rasbot-" + task, context)
+                self.assertNotIn("verify_precision_report", context)
+                self.assertNotIn("覆盖账本", context)
                 flow.advance_once(run)
-                self.assertEqual(engine.client.request.call_args.args[0], "GET")
+                engine.client.session_context.assert_called_once_with("one")
+                engine.client.send_prompt.assert_called_once()
 
-    def test_stale_stopping_trial_never_polls_opencode(self):
+    def test_stale_stopping_trial_never_polls_engine(self):
         from rasbot.precision_workflow import PrecisionWorkflows
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
-            tid = store.create("precision", "sample", store.version({}), workflow=True, evolution_trial=True)
+            tid = create_workflow(store, "precision", "sample", store.version({}), evolution_trial=True)
             store.transition(tid, "queued", "engine_running", {})
             driver = PrecisionWorkflows(Mock(store=store), Mock())
             stale = driver.detail(tid)
@@ -202,15 +210,15 @@ class NativeTests(unittest.TestCase):
                 driver.advance_once(stale)
             tick.assert_not_called()
 
-    def test_direct_opencode_followup_excludes_trial(self):
+    def test_direct_engine_followup_excludes_trial(self):
         from rasbot.ordinary_precision import tick
         driver = Mock()
+        driver.engine.client = mock_client()
         driver.engine.client.url = "local"
-        driver.engine.client.session_path.return_value = "/session/one"
         driver.store.get.return_value = {"state":"engine_running", "result":{}}
-        driver.engine.client.request.return_value = {"data":[{"type":"user"}, {"type":"assistant"},
-            {"type":"user"}, {"type":"idle", "outcome":"succeeded"}]}
-        run = dict(id="task", trials=[{}], state="session_running", engine_url="local", evolution_trial=True)
+        driver.engine.client.session_context.return_value = [{"type":"user"}, {"type":"assistant"},
+            {"type":"user"}, {"type":"idle", "outcome":"succeeded"}]
+        run = dict(id="task", trials=[{}], state="session_running", engine_url="local", engine_id="opencode", evolution_trial=True)
         run["trials"][0]["session_id"] = "session"
         with patch("rasbot.ordinary_precision.observe", return_value={}), patch("rasbot.ordinary_precision.queue_status"), patch("rasbot.native_precision.evaluate_trial") as evaluate:
             tick(driver, run)
@@ -239,12 +247,12 @@ class NativeTests(unittest.TestCase):
             versions = dict.fromkeys(CORE, "# baseline")
             tree = adopted_execution_tree(repo, root / "execution", versions, "sample", fixed)
             run = dict(experiment_id="pair", id="trial", queue_route=route, harness=store.version({"execution_files": versions}),
-                       root=str(root), execution_directory=str(tree), workspace=str(root / "workspace"))
+                       root=str(root), execution_directory=str(tree), workspace=str(root / "workspace/sample"))
             ws = Path(run["workspace"])
             report = {"task": {"slug": "sample"}, "verdict": {"status": "pass"},
                       "atk_observed": {"total_cases": 1, "accuracy_pass": 1, "accuracy_false": 0},
                       "evidence": {"job_ids": ["official"]}}
-            suite = [{"id": 1, "inputs": {"x": {"dtype": "fp16"}}}]
+            suite = [{"id": 1, "aclnn_name":"aclnnsample", "inputs": [{"dtype":"fp16", "shape":[1]}]}]
             for name, value in {"03_report/analysis.json": report, "02_atk_run/atk_run_config.json": {"max_cases": 1},
                                 "01_generate/submission/test_suite.json": suite,
                                 "02_atk_run/atk_input/test_suite.atk.json": suite}.items():
@@ -262,10 +270,77 @@ class NativeTests(unittest.TestCase):
                 self.assertTrue(result["validation"]["passed"])
                 self.assertIn(hashlib.sha256((ws / receipt["test_suite_json"]).read_bytes()).hexdigest().encode(),
                               queue.return_value.execute.call_args.args[1])
+                failed = dict(receipt, job_id="first", status="failed", result_exit_code=1)
+                report["evidence"]["job_ids"] = ["first", "official"]
+                report_path = ws / "03_report/analysis.json"
+                report_path.write_text(json.dumps(report))
+                queue.return_value.read_remote.side_effect = [json.dumps(failed).encode(), json.dumps(receipt).encode(),
+                                                               b"| id_1 |\n| cpu_ref | test | True |\n"]
+                self.assertTrue(native.evaluate_trial(SimpleNamespace(store=store),run,trial)["validation"]["passed"])
+                self.assertTrue((root / "evaluation/receipt-first.json").is_file())
+                report["evidence"]["job_ids"] = ["first"]
+                report_path.write_text(json.dumps(report))
+                queue.return_value.read_remote.side_effect = [json.dumps(failed).encode()]
+                with self.assertRaisesRegex(ValueError, "comparisons do not agree"):
+                    native.evaluate_trial(SimpleNamespace(store=store),run,trial)
+                report["evidence"]["job_ids"] = ["official"]
+                report_path.write_text(json.dumps(report))
                 receipt["workspace"] = "/remote/.runs/unrelated"
                 queue.return_value.read_remote.side_effect = [json.dumps(receipt).encode()]
                 with self.assertRaisesRegex(ValueError, "receipt mismatch"):
                     native.evaluate_trial(SimpleNamespace(store=store),run,trial)
+
+                # Two batches without a canonical combined ATK input.
+                receipt["workspace"] = native.remote_workspace(run)
+                (ws / receipt["test_suite_json"]).unlink()
+                config.write_text('{"max_cases":2}')
+                run["experiment_id"]="batch"
+                native.freeze_trial_inputs(repo, store.root/"evolution/batch", "sample")
+                (tree / config.relative_to(repo)).write_bytes(config.read_bytes())
+                (ws / "02_atk_run/atk_run_config.json").write_bytes(config.read_bytes())
+                report.update(s3_analysis=dict(failure_groups=[]),
+                              atk_observed=dict(total_cases=2,accuracy_pass=2,accuracy_false=0),
+                              evidence=dict(job_ids=["one","two"]))
+                report_path.write_text(json.dumps(report))
+                rules=[dict(suite[0],id=n) for n in (1,2)]
+                (ws/"01_generate/submission/test_suite.json").write_text(json.dumps(rules))
+                evidence=[]
+                for name, row in zip(("one","two"),rules):
+                    path="02_atk_run/atk_input/"+name+".json"
+                    (ws/path).write_text(json.dumps([row]))
+                    evidence.extend([json.dumps(dict(receipt,job_id=name,test_suite_json=path)).encode(),
+                                     f"| id_{row['id']} |\n| cpu_ref | test | True |\n".encode()])
+                queue.return_value.read_remote.side_effect=evidence
+                result=native.evaluate_trial(SimpleNamespace(store=store),run,trial)
+                self.assertEqual(json.loads(Path(result["verified_input"]).read_bytes()),rules)
+                self.assertEqual(trial["suite_jobs"]["two"]["cases"],[2])
+                from rasbot.evidence import generation_integrity
+                from rasbot.precision_bench import measure
+                self.assertEqual(generation_integrity(result)["status"],"verified")
+                self.assertEqual(measure("sample",trial)["case_count"],2)
+                Path(result["verified_input"]).write_bytes(b"[]")
+                self.assertEqual(generation_integrity(result)["status"],"invalid")
+                queue.return_value.read_remote.side_effect=evidence[:3]+[evidence[1]]
+                with self.assertRaisesRegex(ValueError,"absent from this job"):
+                    native.evaluate_trial(SimpleNamespace(store=store),run,trial)
+
+    def test_task_completion_never_calls_independent_evaluator(self):
+        from rasbot.ordinary_precision import tick
+        driver = Mock()
+        driver.engine.client = mock_client()
+        driver.engine.client.url = "local"
+        driver.engine.client.session_context.return_value = [{"type":"idle", "outcome":"succeeded"}]
+        driver.store.get.return_value = {"state":"engine_running", "result":{}}
+        run = dict(id="trial", trials=[dict(session_id="s", report_path="report.md")],
+                   state="session_running", engine_url="local", engine_id="opencode", evolution_trial=True, queue_route={})
+        observed = dict(all_cases_compared=True, queue_receipts=[dict(job_id="real",status="completed")])
+        with patch("rasbot.ordinary_precision.observe", return_value=observed), patch.object(
+                native, "evaluate_trial") as evaluate:
+            tick(driver, run)
+            evaluate.assert_not_called()
+        result = driver.complete_native.call_args.args[1]
+        self.assertEqual(driver.complete_native.call_args.kwargs["target"], "task_succeeded")
+        self.assertNotIn("evaluation_error", result)
 
     def test_all_six_cells_launch_the_requested_version_as_native_workflows(self):
         evo = Mock()
@@ -293,8 +368,12 @@ class NativeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
             configure_queue(store.root)
-            registry = Mock()
-            registry.get.return_value.catalog.return_value = ["a"]
+            from rasbot.agents import AgentRegistry, PrecisionAgent
+            agent = PrecisionAgent(Path(tmp))
+            registry = AgentRegistry([agent])
+            agent.catalog = Mock()
+            agent.eligible = Mock(return_value=True)
+            agent.catalog.return_value = ["a"]
             runtime = Runtime(store, registry=registry)
             version = store.version({"agent_id": "precision", "execution_files": {}})
             evo = Mock(runtime=runtime)
@@ -310,25 +389,57 @@ class NativeTests(unittest.TestCase):
                 runtime.create("precision", "a", request_id=run["trials"][0]["task_id"])
             with store.connect() as c:
                 import json
-                rows = c.execute("SELECT task_id,body FROM precision_workflows").fetchall()
+                rows = c.execute("SELECT task_id,body FROM task_workflows").fetchall()
                 self.assertEqual(len(rows), 1)
                 self.assertEqual(rows[0][0], run["trials"][0]["task_id"])
                 self.assertEqual(json.loads(rows[0][1])["model"], run["model"])
 
-    def test_missing_shared_fingerprint_ends_round(self):
+    def test_inconsistent_task_state_cannot_start_evaluation(self):
         import json
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
             version = store.version({})
-            tid = store.create("precision", "a", version, workflow=True, evolution_trial=True)
+            tid = create_workflow(store, "precision", "a", version, evolution_trial=True)
             with store.connect() as c:
-                c.execute("UPDATE precision_workflows SET body=? WHERE task_id=?",
-                          (json.dumps(dict(state="completed", root=tmp, trials=[{}])), tid))
+                c.execute("UPDATE task_workflows SET body=? WHERE task_id=?",
+                          (json.dumps(dict(state="task_succeeded", root=tmp, trials=[{}])), tid))
             evo = Mock(store=store)
             evo.save.side_effect = lambda run, event: run
             run = dict(state="native_cell", baseline=version, trials=[dict(task_id=tid, slug="a", role="baseline")])
             self.assertEqual(native.cycle(evo, run)["state"], "inconclusive")
-            self.assertIn("shared-inputs.sha256", run["reason"])
+            self.assertIn("未完成", run["reason"])
+
+    def test_durable_evaluation_failure_leaves_original_task_completed(self):
+        import json
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            version = store.version({})
+            tid = create_workflow(store, "precision", "sample", version, evolution_trial=True)
+            root = store.root / "runs" / tid
+            root.mkdir(parents=True)
+            flow = dict(id=tid, state="task_succeeded", root=str(root), trials=[{}])
+            store.transition(tid, "queued", "task_succeeded", {"session_outcome":"succeeded",
+                                                          "delivery_status":"insufficient"})
+            with store.connect() as c:
+                c.execute("UPDATE task_workflows SET active=0,body=? WHERE task_id=?", (json.dumps(flow), tid))
+            evo = Mock(store=store)
+            evo.save.side_effect = lambda r, event: r
+            run = dict(state="native_cell", baseline=version, trials=[dict(task_id=tid,role="baseline",slug="sample")])
+            before=store.get(tid)
+            self.assertEqual(native.cycle(evo,run)["state"], "native_evaluation")
+            with patch.object(native, "evaluate_trial", side_effect=ValueError("bad evidence")) as evaluate:
+                for _ in range(100):
+                    native.cycle(evo,run)
+                    if run["state"]=="inconclusive":
+                        break
+                    time.sleep(.01)
+                self.assertEqual(run["state"],"inconclusive")
+                self.assertEqual(before,store.get(tid))
+                self.assertIn("bad evidence",run["reason"])
+                from rasbot.precision_evaluation import poll
+                self.assertEqual(poll(evo,flow,run["trials"][0])["state"],"failed")
+                evaluate.assert_called_once()
 
     def test_conflicting_jobs_in_either_order(self):
         samples = [{"job": "first", "passed": False}, {"job": "second", "passed": True}]
@@ -341,13 +452,13 @@ class NativeTests(unittest.TestCase):
         from rasbot.precision_workflow import PrecisionWorkflows
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
-            tid = store.create("precision", "a", store.version({}), workflow=True, evolution_trial=True)
+            tid = create_workflow(store, "precision", "a", store.version({}), evolution_trial=True)
             flow = PrecisionWorkflows(SimpleNamespace(store=store), Mock())
             store.transition(tid, "queued", "engine_running", {})
             run = flow.detail(tid)
             run["trials"][0]["report_path"] = str(Path(tmp) / "analysis.json")
             store.transition(tid, "engine_running", "cancelled", {})
-            flow.complete_native(run, {"unexpected": True})
+            flow.complete_native(run, {"unexpected": True}, target="task_succeeded")
             self.assertEqual(store.get(tid)["state"], "cancelled")
             self.assertEqual(flow.detail(tid)["state"], "inconclusive")
             self.assertEqual(flow.detail(tid)["trials"], run["trials"])
@@ -356,13 +467,14 @@ class NativeTests(unittest.TestCase):
         from rasbot.precision_workflow import PrecisionWorkflows
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
-            tid = store.create("precision", "a", store.version({}), workflow=True, evolution_trial=True)
+            tid = create_workflow(store, "precision", "a", store.version({}), evolution_trial=True)
             flow = PrecisionWorkflows(SimpleNamespace(store=store), Mock())
             store.transition(tid, "queued", "engine_running", {})
             run = flow.detail(tid)
             stale = flow.detail(tid)
             run["trials"][0]["report_path"] = str(Path(tmp) / "analysis.json")
-            flow.complete_native(run, {"proof": "original"})
-            flow.complete_native(stale, {"proof": "duplicate"})
-            self.assertEqual(flow.detail(tid)["state"], "completed")
+            store.transition(tid, "engine_running", "validating", {})
+            flow.complete_native(run, {"proof": "original"}, target="task_succeeded")
+            flow.complete_native(stale, {"proof": "duplicate"}, target="task_succeeded")
+            self.assertEqual(flow.detail(tid)["state"], "task_succeeded")
             self.assertEqual(store.get(tid)["result"], {"proof": "original"})

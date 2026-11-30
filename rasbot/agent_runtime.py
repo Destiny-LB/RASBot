@@ -11,27 +11,7 @@ import tempfile
 import uuid
 from .precision_warnings import classify
 from .task_contract import render
-from .precision_package import snapshot as source_snapshot, materialize, intact, materialize_references, references_intact
-
-
-def executable():
-    override = os.environ.get('RASBOT_OPENCODE_BIN')
-    if override:
-        path = Path(override)
-    elif os.name == 'nt':
-        native = shutil.which('opencode.exe')
-        path = (Path(native) if native else
-                Path(os.environ.get('APPDATA', '')) / 'npm/node_modules/@opencode/cli/bin/opencode.exe')
-    else:
-        found = shutil.which('opencode')
-        if not found:
-            raise ValueError('OpenCode executable not found')
-        path = Path(found)
-    if not path.is_file():
-        raise ValueError('OpenCode not found; set RASBOT_OPENCODE_BIN')
-    if path.suffix.lower() in ('.cmd', '.ps1', '.bat', '.js'):
-        raise ValueError('Configure the native OpenCode executable, not a script wrapper')
-    return [str(path)]
+from .precision_package import materialize, intact, materialize_references, references_intact
 
 
 def protected_digest(workspace):
@@ -53,7 +33,7 @@ def asset_changes(expected, actual):
             'modified': sorted(k for k in expected.keys() & actual.keys() if expected[k] != actual[k])}
 
 
-def bundle(runtime, task_id):
+def bundle(runtime, task_id, client=None):
     task = runtime.store.get(task_id)
     if task['domain'] != 'precision' or task['state'] != 'prepared':
         raise ValueError('A prepared precision task is required')
@@ -61,41 +41,31 @@ def bundle(runtime, task_id):
     root = runtime.store.root / 'runs' / task_id
     if not workspace.is_relative_to(root) or not workspace.is_dir():
         raise ValueError('Workspace is outside the task run directory')
-    prompt = runtime.registry.get('precision').task_prompt(task['slug'])
-    attempt = root / 'agent' / uuid.uuid4().hex
-    attempt.mkdir(parents=True)
-    snapshot = json.loads(Path(task['result']['skills_snapshot']).read_text(encoding='utf-8'))
-    skill = snapshot['01_generate_test_rules.md']['content']
     with runtime.store.connect() as c:
         harness = json.loads(c.execute('SELECT body FROM versions WHERE id=?', (task['version'],)).fetchone()[0])
-    overlay = harness.get('agent_instructions', '')
     files = harness.get('execution_files')
-    if files is None:
-        files = source_snapshot(runtime.repo)
+    if not isinstance(files, dict) or 'openskill/01_generate_test_rules.md' not in files:
+        raise ValueError('Precision Harness requires execution_files with the generation Skill')
+    skill = files['openskill/01_generate_test_rules.md']
+    attempt = root / 'agent' / uuid.uuid4().hex
+    attempt.mkdir(parents=True)
     execution_root = attempt / 'execution-package'
     package_hashes = materialize(execution_root, files)
     reference_hashes = materialize_references(execution_root, runtime.repo, task['slug'])
-    skill = files.get('openskill/01_generate_test_rules.md', skill)
     # Resolve existing Skill commands to the versioned execution scripts.
     skill = skill.replace('$REPO_ROOT/scripts/', '$EXECUTION_ROOT/scripts/')
     skill = skill.replace('${REPO_ROOT}/scripts/', '${EXECUTION_ROOT}/scripts/')
     trusted_scripts = {str(p): hashlib.sha256(p.read_bytes()).hexdigest()
                        for p in (runtime.repo / 'scripts').rglob('*.py')}
-    text = render(runtime.repo, execution_root, workspace, task['slug'], skill,
-                  prompt, overlay)
+    text = render(runtime.repo, execution_root, workspace, task['slug'], skill)
     if harness.get('execution_scope')=='precision-generation-toolchain':
-        from .precision_toolchain import prompt as generate_prompt
-        guidance=generate_prompt(runtime,execution_root,task['slug'])
-        if not intact(execution_root,package_hashes) or not references_intact(execution_root,reference_hashes):
-            raise ValueError('Prompt generator mutated frozen package')
-        text += '\n## Candidate task guidance (fixed task facts and platform contract take precedence)\n'+guidance
         text += '\n## Versioned workflow Skills (only Step 1 executed in this harness)\n'
         for name,content in sorted(files.items()):
             if name.startswith('openskill/') and name!='openskill/01_generate_test_rules.md':text+='\n### '+name+'\n'+content
     instruction = attempt / 'task.md'
     instruction.write_text(text, encoding='utf-8')
-    manifest = {'engine': 'opencode', 'harness': task['version'],
-                'cwd': str(workspace), 'transport': 'http', 'instruction': str(instruction),
+    manifest = {'harness': task['version'],
+                'cwd': str(workspace), 'instruction': str(instruction),
                 'instruction_sha256': hashlib.sha256(text.encode()).hexdigest(),
                 'workspace': str(workspace), 'attempt': str(attempt),
                 'execution_root': str(execution_root), 'execution_files': package_hashes,
@@ -103,6 +73,8 @@ def bundle(runtime, task_id):
                 'trusted_scripts': trusted_scripts,
                 'protected': protected_digest(workspace), 'scope': 'generate-only',
                 'execution_scope':harness.get('execution_scope')}
+    if client is not None:
+        manifest.update(engine_id=client.engine_id, transport=client.transport_name, engine_url=client.url)
     (attempt / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
     return manifest
 
@@ -115,7 +87,7 @@ def validate(runtime, manifest):
     workspace = Path(manifest['workspace'])
     if manifest.get('execution_root') and 'reference_files' in manifest and not references_intact(manifest['execution_root'], manifest['reference_files']):
         return {'passed': False, 'reason': 'Fixed execution reference files changed'}
-    if manifest.get('execution_root') and not intact(manifest['execution_root'], manifest['execution_files']):
+    if manifest.get('execution_root') and not intact(manifest['execution_root'], manifest['execution_files'], manifest.get('reference_files', {})):
         return {'passed': False, 'reason': 'Versioned execution sources changed during trial'}
     if 'trusted_scripts' in manifest:
         current = {str(p): hashlib.sha256(p.read_bytes()).hexdigest()

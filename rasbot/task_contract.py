@@ -1,4 +1,4 @@
-"""Shared generation contract for development and frozen execution."""
+"""Shared generation contract for generation-only execution."""
 import sys
 from pathlib import Path
 
@@ -9,9 +9,7 @@ def adapt(text):
             .replace('${REPO_ROOT}/scripts/', '${EXECUTION_ROOT}/scripts/'))
 
 
-def render(repo, package, workspace, slug, skill, facts='', overlay='', development=False):
-    permission = ('You may edit the declared 13 core files and auxiliary modules in EXECUTION_ROOT. Fixed task references and the independent evaluator remain read-only.'
-                  if development else 'Do not edit EXECUTION_ROOT during execution.')
+def render(repo, package, workspace, slug, skill):
     return f'''# RASBot generation-only execution contract
 REPO_ROOT={Path(repo).as_posix()}
 EXECUTION_ROOT={Path(package).as_posix()}
@@ -29,13 +27,9 @@ Use Python with -X utf8 on Windows. Report blocking permissions honestly.
 Use absolute EXECUTION_ROOT/scripts/... paths for ALL scripts, including relative examples.
 Prefer EXECUTION_ROOT for the versioned Skills, prompt templates, and the three versioned docs (trigger_library.md, simplified_atk_test_rules__json.md, decorated_atk_operator_schema__yaml.md). REPO_ROOT supplies other read-only references; it is not the executable script directory.
 The existing configuration is authoritative; missing optional fields do not authorize edits.
-{permission}
+Do not edit EXECUTION_ROOT during execution.
 The platform independently validates artifacts. This contract overrides conflicting examples.
 
-## Versioned execution overlay
-{adapt(overlay)}
-## Task facts (generation-only scope above overrides the full execution scope)
-{adapt(facts)}
 ## Pinned Step 1 Skill
 {adapt(skill)}
 '''

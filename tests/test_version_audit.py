@@ -8,8 +8,8 @@ class VersionAuditTests(unittest.TestCase):
     def test_lineage_diff_and_adoption_are_independent_of_historical_promotion(self):
         with tempfile.TemporaryDirectory() as root:
             store = Store(root)
-            baseline = store.version({'agent_id': 'precision', 'agent_instructions': 'Read docs\nGenerate'})
-            candidate = store.version({'agent_id': 'precision', 'agent_instructions': 'Read docs\nValidate'}, baseline)
+            baseline = store.version({'agent_id': 'precision', 'execution_files': {'openskill/guide.md': 'Read docs\nGenerate'}})
+            candidate = store.version({'agent_id': 'precision', 'execution_files': {'openskill/guide.md': 'Read docs\nValidate'}}, baseline)
             runs = [{'id': 'run', 'baseline': baseline, 'candidate': candidate,
                      'state': 'promoted', 'evaluator_id': 'fixed', 'created': 'today',
                      'scores': {'baseline_passes': 1, 'candidate_passes': 2, 'tasks_per_arm': 2},
@@ -18,11 +18,17 @@ class VersionAuditTests(unittest.TestCase):
             self.assertTrue(rows[baseline]['adopted'])
             self.assertFalse(rows[candidate]['adopted'])
             self.assertEqual(rows[candidate]['parent'], baseline)
-            self.assertIn('-Generate', rows[candidate]['instruction_diff'])
-            self.assertIn('+Validate', rows[candidate]['instruction_diff'])
+            self.assertIn('-Generate', rows[candidate]['file_diffs'][0]['diff'])
+            self.assertIn('+Validate', rows[candidate]['file_diffs'][0]['diff'])
             self.assertEqual(rows[candidate]['evaluations'][0]['state'], 'promoted')
             self.assertEqual(rows[baseline]['evaluations'][0]['roles'], ['baseline'])
             self.assertEqual(rows[baseline]['evaluations'][0]['trials'], [])
+
+    def test_file_version_rejects_separate_instructions(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = Store(root)
+            with self.assertRaisesRegex(ValueError, 'agent_instructions'):
+                store.version({'agent_id': 'precision', 'execution_files': {}, 'agent_instructions': 'overlay'})
 
     def test_frozen_snapshot_is_not_a_source_edit(self):
         with tempfile.TemporaryDirectory() as root:
@@ -30,8 +36,6 @@ class VersionAuditTests(unittest.TestCase):
             original = store.version({'agent_id': 'precision', 'name': 'baseline'})
             files = {'openskill/01_generate_test_rules.md': 'Original Skill'}
             frozen = store.version({'agent_id': 'precision', 'name': 'frozen-execution-baseline', 'execution_files': files}, original)
-            overlay = store.version({'agent_id': 'precision', 'name': 'evolved-execution-package', 'execution_files': files,
-                                     'agent_instructions': 'New instructions'}, frozen)
             changed = store.version({'agent_id': 'precision', 'name': 'evolved-execution-package', 'execution_files': {
                 'openskill/01_generate_test_rules.md': 'Improved Skill', 'scripts/generation/helper.py': 'print(1)'}}, frozen)
             rows = {v['id']: v for v in audit_versions(store, {'precision': original}, [])}
@@ -40,8 +44,7 @@ class VersionAuditTests(unittest.TestCase):
             self.assertEqual(item['status'], 'snapshot')
             self.assertEqual(item['diff'], '')
             self.assertEqual(item['content'], 'Original Skill')
-            self.assertFalse(rows[overlay]['source_snapshot'])
-            self.assertEqual(rows[overlay]['file_diffs'], [])
+            self.assertNotIn('instruction_diff', rows[changed])
             changes = {f['path']: f for f in rows[changed]['file_diffs']}
             self.assertEqual(changes['openskill/01_generate_test_rules.md']['status'], 'modified')
             self.assertIn('+Improved Skill', changes['openskill/01_generate_test_rules.md']['diff'])

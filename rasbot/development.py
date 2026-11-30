@@ -15,8 +15,8 @@ def prepare(evo, run, body):
     source = evo.store.get(run['evidence'][0]['task_id'])
     run['development'] = adapter.prepare_development(evo.runtime, source, root, body)
     with evo.store.connect() as c:
-        parent = json.loads(c.execute('SELECT body FROM versions WHERE id=?', (run['proposal_parent'],)).fetchone()[0])
-    adapter.bind_development_parent(run['development'], parent.get('execution_files', {}))
+        parent = json.loads(c.execute('SELECT body FROM versions WHERE id=?', (run['baseline'],)).fetchone()[0])
+    adapter.bind_development_parent(run['development'], parent['execution_files'])
     run['state'] = 'development_ready'
     return evo.save(run, 'candidate development ready; formal evaluation tasks not exposed')
 
@@ -33,7 +33,7 @@ def relay(evo, run, reason):
     if any(adapter.development_asset_changes(dev).values()):
         return False
     files = adapter.collect_development(dev)
-    checkpoint = {'created': now(), 'parent': run['proposal_parent'],
+    checkpoint = {'created': now(), 'parent': run['baseline'],
                   'files': files, 'file_hashes': hashes(files), 'reason': reason,
                   'check': dev.get('check'), 'session_id': run['session_id'],
                   'scope': 'source-integrity-checked development only; not accepted candidate'}
@@ -54,35 +54,33 @@ def tick(evo, run):
     adapter = evo.runtime.registry.get(run['agent_id'])
     dev = run['development']
     if run['state'] == 'development_ready':
-        if dev.get('checkpoint'):
-            current = adapter.collect_development(dev)
-            if hashes(current) != dev['checkpoint']['file_hashes']:
-                run.update(state='failed', reason='Development checkpoint source changed before handoff')
-                return evo.save(run, run['reason'])
+        try:
+            prompt = adapter.development_prompt(dev, run['proposal'])
+            if dev.get('checkpoint') and hashes(adapter.collect_development(dev)) != dev['checkpoint']['file_hashes']:
+                raise ValueError('Development checkpoint source changed before handoff')
+        except (KeyError, ValueError, OSError) as error:
+            run.update(state='failed', reason=str(error))
+            dev['status'] = 'failed'
+            return evo.save(run, run['reason'])
         run['state'] = 'development_starting'
         evo.save(run, 'development session creation requested')
         run.setdefault('proposal_session_id', run.get('session_id'))
-        run['session_id'] = evo.engine.client.request('POST', '/api/session', {
-            'title': 'RASBot candidate development ' + run['id'],
-            'location': {'directory': dev['root']}})['data']['id']
+        run['session_id'] = evo.engine.client.open_session(dev['root'], 'RASBot candidate development ' + run['id'])
         dev['session_id'] = run['session_id']
         dev.setdefault('episodes', []).append({'session_id': run['session_id'], 'started': now()})
         evo.save(run)
-        path = evo.engine.client.session_path(run['session_id'])
-        evo.engine.client.request('POST', path + '/model', {'model': run['model']})
-        prompt = adapter.development_prompt(dev, run['proposal'])
+        evo.engine.client.set_model(run['session_id'], run['model'])
         (Path(dev['root']) / 'instructions.md').write_text(prompt, encoding='utf-8')
         dev.setdefault('started', now())
         dev.update(status='running')
         run['state'] = 'development_unknown'
         evo.save(run)
-        evo.engine.client.request('POST', path + '/prompt', {'text': prompt})
+        evo.engine.client.send_prompt(run['session_id'], prompt)
         run['state'] = 'developing'
         return evo.save(run, 'editable development session submitted')
     if run['state'] != 'developing':
         return run  # Uncertain requests must never be blindly replayed.
-    path = evo.engine.client.session_path(run['session_id'])
-    context = evo.engine.client.request('GET', path + '/context')['data']
+    context = evo.engine.client.session_context(run['session_id'])
     (Path(dev['root']) / 'context.json').write_text(json.dumps(context, ensure_ascii=False), encoding='utf-8')
     dev['context_artifact'] = str(Path(dev['root']) / 'context.json')
     episode_path = Path(dev['root']) / ('episode-' + str(len(dev.get('episodes', []))) + '.json')
@@ -91,8 +89,8 @@ def tick(evo, run):
         return evo.stop_inconclusive(run, 'Candidate development budget exceeded')
     if not context or context[-1].get('type') != 'idle':
         return evo.save(run)
-    dev['source_changes'] = adapter.observe_development(dev)
     try:
+        dev['source_changes'] = adapter.observe_development(dev)
         if context[-1].get('outcome') != 'succeeded':
             if relay(evo, run, 'Development session ended unsuccessfully'):
                 return run
@@ -101,9 +99,16 @@ def tick(evo, run):
         if any(changes.values()):
             dev['check'] = {'passed': False, 'validation': {'passed': False, 'reason': 'Protected task assets changed', 'asset_changes': changes}}
             raise ValueError('Development changed protected smoke task assets')
-        tools = [p for m in context for p in m.get('content', []) if p.get('type') == 'tool']
-        if not any(p.get('name') == 'shell' and p.get('state', {}).get('status') == 'completed' for p in tools):
-            raise ValueError('Development has no completed shell trial evidence')
+        messages = [m for m in context if m.get('type') == 'assistant']
+        tools = [p for m in messages for p in m.get('content', []) if p.get('type') == 'tool']
+        completed = [p.get('name') for p in tools if p.get('state', {}).get('status') == 'completed']
+        reports = ['\n'.join(p['text'] for p in m.get('content', [])
+                             if p.get('type') == 'text' and p.get('text')) for m in messages]
+        report = next((text for text in reversed(reports) if text), '')
+        dev['episodes'][-1].update(context_artifact=str(episode_path), completed_tools=completed,
+                                   developer_report=report)
+        if not completed:
+            raise ValueError('Development session has no observed completed tool call')
         files = adapter.collect_development(dev)
     except (ValueError, OSError) as error:
         run.update(state='failed', reason=str(error)); dev['status'] = 'failed'
@@ -118,9 +123,9 @@ def tick(evo, run):
         run.update(state='inconclusive',reason='Development toolchain evidence unavailable');dev['status']='inconclusive'
         return evo.save(run,run['reason'])
     if not dev['check']['passed']:
-        if relay(evo, run, 'Independent development artifact check failed'):
+        if relay(evo, run, 'Candidate freeze check failed'):
             return run
-        run.update(state='failed', reason='Independent development artifact check failed')
+        run.update(state='failed', reason='Candidate freeze check failed')
         dev['status'] = 'failed'
         return evo.save(run, run['reason'])
     if (datetime.now(timezone.utc) - datetime.fromisoformat(dev['started'])).total_seconds() > run['policy']['development_seconds']:

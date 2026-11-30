@@ -9,14 +9,13 @@ from rasbot.evolution import trajectory
 
 
 class ContractFixTests(unittest.TestCase):
-    def test_both_modes_remove_conflicting_paths(self):
+    def test_generation_contract_removes_conflicting_paths(self):
         old = '$GENERATE_DIR/interfaces/constraints.md $REPO_ROOT/scripts/verify_schema.py'
-        for dev in (False, True):
-            text = render('repo', 'package', 'workspace', 'sample', old, old, old, dev)
-            self.assertNotIn('interfaces/constraints.md', text)
-            self.assertNotIn('$REPO_ROOT/scripts/', text)
-            self.assertIn('report/constraints.md', text)
-            self.assertIn('Do NOT execute Step 2/3', text)
+        text = render('repo', 'package', 'workspace', 'sample', old)
+        self.assertNotIn('interfaces/constraints.md', text)
+        self.assertNotIn('$REPO_ROOT/scripts/', text)
+        self.assertIn('report/constraints.md', text)
+        self.assertIn('Do NOT execute Step 2/3', text)
 
     def test_runnable_reference_is_fixed_and_complete(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -34,11 +33,17 @@ class ContractFixTests(unittest.TestCase):
             self.assertFalse(references_intact(package, refs))
             with self.assertRaises(ValueError): collect(package, list(files), refs)
 
-    def test_skill_on_disk_is_adapted(self):
+    def test_unedited_skill_round_trips_through_candidate_development(self):
+        from rasbot.agents import PrecisionAgent
+        files = {'openskill/01_generate_test_rules.md':
+                 '$GENERATE_DIR/interfaces/constraints.md\r\n$REPO_ROOT/scripts/example.py\r\n'}
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)/'package'
-            materialize(root, {'openskill/01_generate_test_rules.md': '$GENERATE_DIR/interfaces/constraints.md'})
-            self.assertEqual((root/'openskill/01_generate_test_rules.md').read_text(), '$GENERATE_DIR/report/constraints.md')
+            package = Path(tmp) / 'package'
+            written = materialize(package, files)
+            self.assertEqual(collect(package, list(files), {}), files)
+            dev = {}
+            PrecisionAgent(Path(tmp)).bind_development_parent(dev, files)
+            self.assertEqual(dev['parent_file_hashes'], written)
 
     def test_asset_diff_survives_trajectory(self):
         changes = asset_changes({'modified': 'a', 'deleted': 'b'}, {'modified': 'c', 'added': 'd'})

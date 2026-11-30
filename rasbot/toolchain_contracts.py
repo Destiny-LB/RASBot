@@ -73,7 +73,7 @@ def check(runtime,manifest,suite):
         evidence['passed']=outcomes[0]==expected and outcomes[1]==expected
         if outcomes[0]!=expected:evidence.update(status='error',reason='trusted_contract_failed')
         elif outcomes[1]!=expected:evidence.update(reason='behavior_mismatch')
-        if not intact(root,manifest['execution_files']) or not references_intact(root,manifest.get('reference_files',{})):
+        if not intact(root,manifest['execution_files'],manifest.get('reference_files',{})) or not references_intact(root,manifest.get('reference_files',{})):
             evidence['reason']='integrity_violation'
             raise ValueError('Contract probe mutated frozen execution package')
     except CandidateContractViolation as error:
@@ -84,7 +84,7 @@ def check(runtime,manifest,suite):
         evidence.update(passed=False,status='error',error=str(error))
     if before is not None:
         try:
-            if not intact(root,manifest['execution_files']) or not references_intact(root,manifest.get('reference_files',{})):
+            if not intact(root,manifest['execution_files'],manifest.get('reference_files',{})) or not references_intact(root,manifest.get('reference_files',{})):
                 raise ValueError('Contract probe mutated frozen execution package')
             if snapshot()!=before:raise ValueError('Contract probe changed formal artifacts or trusted assets')
         except Exception as error:

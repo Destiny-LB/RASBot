@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from rasbot.core import Store
 from rasbot.runtime import Runtime
-from rasbot.opencode_service import Service
+from rasbot.engine_service import Service
 from rasbot.evolution import Evolution
 
 

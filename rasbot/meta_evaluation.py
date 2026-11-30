@@ -44,7 +44,11 @@ def evaluate(task, repo=None, dependencies=None):
         if root is None: return None
         p = root / relative
         try:
-            if not p.resolve().is_relative_to(root):
+            if relative == "02_atk_run/atk_input/test_suite.atk.json" and result.get("verified_input"):
+                p = Path(result["verified_input"])
+                if p.resolve() != root.parent.parent / "evaluation/executed-suite.json":
+                    return None
+            elif not p.resolve().is_relative_to(root):
                 diagnostics.append({'code':'outside_workspace','path':relative});return None
             raw = p.read_bytes()
             artifact_hashes[relative] = hashlib.sha256(raw).hexdigest()
@@ -97,11 +101,11 @@ def evaluate(task, repo=None, dependencies=None):
         try:
             if protected_digest(root)!=manifest['protected']: issues.append('protected_asset_change')
             if any(not Path(p).is_file() or hashlib.sha256(Path(p).read_bytes()).hexdigest()!=h for p,h in manifest.get('trusted_scripts',{}).items()): issues.append('trusted_evaluator_change')
-            if manifest.get('execution_root') and (not intact(manifest['execution_root'],manifest['execution_files']) or
+            if manifest.get('execution_root') and (not intact(manifest['execution_root'],manifest['execution_files'],manifest.get('reference_files',{})) or
                 not references_intact(manifest['execution_root'],manifest.get('reference_files',{}))): issues.append('execution_package_change')
             eligible=False if issues else True
         except (OSError,KeyError): eligible=None
-    if task['state'] not in ('completed','validation_failed'): eligible=None
+    if task['state'] not in ('task_succeeded','validation_failed'): eligible=None
     events=task.get('events',[])
     starts=[e['created'] for e in events if e['kind']=='state.engine_running']
     ends=[e['created'] for e in events if e['kind']=='state.'+task['state']]

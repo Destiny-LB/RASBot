@@ -1,4 +1,6 @@
+from rasbot.precision_workflow import create_workflow
 import http.client
+import json
 import re
 import tempfile
 import threading
@@ -52,12 +54,47 @@ class WebAccessTests(unittest.TestCase):
         response = conn.getresponse()
         return response.status, response.read()
 
+    def test_report_link_tracks_available_original_in_list_and_detail(self):
+        import json
+        from urllib.request import urlopen
+        store = self.runtime.store
+        tid = create_workflow(store, "precision", "sample", store.version({"agent_id":"precision"}))
+        workspace = store.root / "runs" / tid / "workspace" / "sample"
+        reports = workspace / "03_report"
+        reports.mkdir(parents=True)
+        with store.connect() as db:
+            db.execute("UPDATE task_workflows SET active=0,body=json_set(body,'$.workspace',?) WHERE task_id=?",
+                       (str(workspace), tid))
+        base = f"http://127.0.0.1:{self.port}"
+        def links():
+            with urlopen(base + "/api/state") as response:
+                listing = json.load(response)["tasks"][0]
+            with urlopen(base + "/api/tasks/" + tid) as response:
+                detail = json.load(response)
+            self.assertEqual(listing["report_url"], detail["workflow"].get("report_url"))
+            return listing["report_url"]
+        (reports / "analysis.json").write_text('{"verdict":{"status":"fault"}}')
+        self.assertIsNone(links())
+        for suffix, mime in (("md","text/plain"),("html","text/html")):
+            file = reports / ("precision_fault_report." + suffix)
+            raw = ("原始报告 " + suffix).encode()
+            file.write_bytes(raw)
+            link = links()
+            self.assertTrue(link.endswith(file.name))
+            with urlopen(base + link) as response:
+                self.assertEqual(response.headers.get_content_type(), mime)
+                self.assertEqual(response.read(), raw)
+        file.unlink()
+        self.assertTrue(links().endswith(".md"))
+        (reports / "precision_fault_report.md").unlink()
+        self.assertIsNone(links())
+
     def test_native_task_cannot_enter_generation_only_routes(self):
         import json
         host = f'localhost:{self.port}'
         _, page = self.request(headers=[('Host', host)])
         token = re.search(rb"'X-RASBot-Token':'([^']+)'", page).group(1).decode()
-        task = self.runtime.store.create('precision', 'sample', self.runtime.store.version({}), workflow=True)
+        task = create_workflow(self.runtime.store, 'precision', 'sample', self.runtime.store.version({}))
         with self.assertRaisesRegex(ValueError, '端到端工作流'):
             self.runtime.advance(task)
         orphan = self.runtime.store.create('precision', 'sample', self.runtime.store.version({'agent_id':'precision'}))
@@ -70,6 +107,48 @@ class WebAccessTests(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertIn('端到端工作流', json.loads(response)['error'])
         self.assertEqual(self.runtime.store.get(task)['state'], 'queued')
+        status, response = self.request('POST', '/api/engine/cancel',
+            [('Host', host), ('X-RASBot-Token', token)], json.dumps({'id':task}).encode())
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(response)['state'], 'cancelled')
+        self.assertEqual(self.runtime.store.get(task)['state'], 'cancelled')
+
+    def test_public_task_states_match_in_list_detail_and_timeline(self):
+        headers = [('Host', f'localhost:{self.port}')]
+        pairs = {
+            'queued': 'pending', 'preparing': 'pending', 'prepared': 'pending',
+            'engine_starting': 'running', 'panel_ready': 'pending',
+            'engine_running': 'running', 'waiting_permission': 'running',
+            'engine_unknown': 'running', 'validating': 'running',
+            'stopping': 'cancelling', 'cancelled': 'cancelled', 'task_succeeded': 'succeeded',
+            'execution_failed': 'failed', 'preparation_failed': 'failed', 'validation_failed': 'failed',
+        }
+        expected = {}
+        for internal, public in pairs.items():
+            tid = self.runtime.create('demo', internal)
+            self.runtime.store.transition(tid, 'queued', internal, {})
+            expected[tid] = public
+            with self.subTest(state=internal):
+                status, body = self.request('GET', '/api/tasks/' + tid, headers)
+                self.assertEqual(status, 200)
+                task = json.loads(body)
+                self.assertEqual(task['state'], public)
+                self.assertEqual(task['events'][-1]['kind'], 'state.' + public)
+        status, body = self.request('GET', '/api/state', headers)
+        self.assertEqual(status, 200)
+        self.assertEqual({t['id']: t['state'] for t in json.loads(body)['tasks']}, expected)
+
+    def test_advance_returns_public_event_kinds_as_well_as_public_state(self):
+        headers = [('Host', f'localhost:{self.port}')]
+        _, page = self.request(headers=headers)
+        token = re.search(rb"'X-RASBot-Token':'([^']+)'", page).group(1).decode()
+        tid = self.runtime.create('demo', 'test')
+        status, body = self.request('POST', '/api/advance', headers + [('X-RASBot-Token', token)],
+                                    json.dumps({'id': tid}).encode())
+        self.assertEqual(status, 200)
+        task = json.loads(body)
+        self.assertEqual(task['state'], 'succeeded')
+        self.assertEqual([e['kind'] for e in task['events']], ['task.created', 'state.pending', 'state.succeeded'])
 
     def test_local_browser_and_token_post(self):
         for name in ('127.0.0.1', 'localhost', 'LOCALHOST'):

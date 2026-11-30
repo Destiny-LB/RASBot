@@ -36,5 +36,5 @@ class EvidenceTests(unittest.TestCase):
 
     def test_missing_and_late_completion_are_not_accepted(self):
         start=datetime.now(timezone.utc)-timedelta(seconds=100)
-        self.assertEqual(completion({'state':'completed','result':{}},start,50),'unknown')
-        self.assertEqual(completion({'state':'completed','result':{'engine_completed_ms':(start.timestamp()+80)*1000}},start,50),'over_budget')
+        self.assertEqual(completion({'state':'task_succeeded','result':{}},start,50),'unknown')
+        self.assertEqual(completion({'state':'task_succeeded','result':{'engine_completed_ms':(start.timestamp()+80)*1000}},start,50),'over_budget')

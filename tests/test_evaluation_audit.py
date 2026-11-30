@@ -19,7 +19,7 @@ class AuditTests(unittest.TestCase):
             ledger=ws/'01_generate/report/trigger_coverage.json';ledger.parent.mkdir()
             ledger.write_text(json.dumps({'triggers':[{'id':'1','status':'applicable','actual_case_ids':[0]}]}))
             materialized=ws/'input.json';materialized.write_text('[]')
-            store.transition(identity,'queued','completed',{'workspace':str(ws),'validation':{
+            store.transition(identity,'queued','task_succeeded',{'workspace':str(ws),'validation':{
                 'suite':str(suite),'suite_sha256':'wrong', 'atk_input':str(materialized),
                 'atk_input_sha256':hashlib.sha256(materialized.read_bytes()).hexdigest()}})
             before=store.get(identity)

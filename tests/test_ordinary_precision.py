@@ -1,3 +1,5 @@
+from engine_fixture import mock_client
+from rasbot.precision_workflow import create_workflow
 from hardware_fixture import configure_queue, mock_queue_probe
 import json
 import io
@@ -15,28 +17,38 @@ class OrdinaryPrecisionTests(unittest.TestCase):
     def setUp(self):
         mock_queue_probe(self)
 
+    def test_precision_worker_leaves_other_agent_workflows_to_their_driver(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            version = store.version({'agent_id': 'other'})
+            task = store.create('other', 'sample', version, workflow_record=lambda identity: {
+                'id': identity, 'state': 'custom'})
+            driver = PrecisionWorkflows(Mock(store=store), Mock())
+            driver.tick_all()
+            self.assertEqual(driver.workers, {})
+            self.assertEqual(store.get(task)['state'], 'queued')
+
     def test_stop_queued_and_running(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
             version = store.version({"agent_id": "precision"})
             driver = PrecisionWorkflows(Mock(store=store), Mock())
-            queued = store.create("precision", "sample", version, workflow=True)
+            queued = create_workflow(store, "precision", "sample", version)
             stale = driver.detail(queued)
             self.assertEqual(driver.stop(queued)["state"], "cancelled")
             driver.advance_once(stale)
             driver.save(stale)
             self.assertEqual(driver.detail(queued)["state"], "inconclusive")
-            task = store.create("precision", "sample", version, workflow=True)
-            store.transition(task, "queued", "engine_running", {"session_id":"s", "engine_url":"local"})
+            task = create_workflow(store, "precision", "sample", version)
+            store.transition(task, "queued", "engine_running", {"session_id":"s", "engine_id":"opencode", "engine_url":"local"})
             record = driver.detail(task)
             record.update(workspace=str(Path(tmp)/"workspace/sample"), queue_route=configure_queue(store.root))
             driver.save(record)
-            client = driver.engine.client
+            client = driver.engine.client = mock_client()
             client.url = "local"
-            client.session_path.return_value = "/session/s"
-            client.request.side_effect = [{"data":[{"type":"assistant","id":"a"}]}, {},
-                                          {"data":[{"type":"idle","id":"end"}]}]
+            client.session_context.side_effect = [
+                [{"type":"assistant","id":"a"}], [{"type":"idle","id":"end"}]]
             (store.root / "hardware.json").unlink()
             self.assertEqual(driver.stop(task)["state"], "stopping")
             with patch("rasbot.hardware.Queue") as queue:
@@ -47,10 +59,24 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                 queue.assert_called_with(record["queue_route"])
             self.assertEqual(store.get(task)["state"], "cancelled")
             self.assertEqual(driver.stop(task)["state"], "cancelled")
-            self.assertEqual(client.request.call_args_list[1].args, ("POST","/session/s/interrupt",{}))
+            client.interrupt_session.assert_called_once_with("s")
 
-    def test_formal_failure_blocks_and_focused_failure_is_diagnostic(self):
-        from rasbot.ordinary_precision import observe, classify_execution
+    def test_cancel_requires_workspace_evidence_not_a_matching_name(self):
+        import sys
+        from rasbot.ordinary_precision import _CANCEL_ACTIVE
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jobs = root / ".atk_queue/jobs"
+            jobs.mkdir(parents=True)
+            assigned = root / ".runs/rasbot-test"
+            for name, ws in (("arbitrary-name", assigned), ("rasbot-test-extra", root / ".runs/rasbot-test-extra")):
+                (jobs / (name + ".json")).write_text(json.dumps({
+                    "job_id": name, "workspace": str(ws), "terminal_intent": "cancel"}))
+            output = subprocess.check_output([sys.executable, "-c", _CANCEL_ACTIVE, str(assigned), ""], cwd=root)
+            self.assertEqual(json.loads(output), ["arbitrary-name"])
+
+    def test_failed_attempt_is_recorded_without_assigning_a_role(self):
+        from rasbot.ordinary_precision import observe, assess_delivery
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             ws = root / "workspace/sample"
@@ -59,22 +85,67 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             run = dict(root=str(root), workspace=str(ws), trials=[{}])
             analysis = report / "analysis.json"
             (report / "precision_fault_report.md").write_text("Report")
-            analysis.write_text('{"atk_observed":{"accuracy_pass":0,"accuracy_false":10}}')
+            analysis.write_text('{"atk_observed":{"accuracy_pass":0,"accuracy_false":10,"total_cases":10,"execution_success":10,"execution_error":0,"accuracy_unavailable":0}}')
             (report / "job.json").write_text(json.dumps(dict(job_id="formal", status="failed")))
             result = observe(run)
-            classify_execution(run, result, "succeeded")
-            self.assertEqual(result["failure_category"], "真机作业失败")
+            assess_delivery(run, result)
+            self.assertEqual(result["delivery_issue"], "缺少可核验的 ATK 作业完成回执")
             (report / "job.json").write_text('{"job_id":"formal","status":"completed"}')
             focused = ws / "02_atk_run/receipts/focused"
             focused.mkdir(parents=True)
             (focused / "job.json").write_text('{"job_id":"followup","status":"failed"}')
             result = observe(run)
-            classify_execution(run, result, "succeeded")
-            self.assertNotIn("failure_category", result)
-            self.assertEqual(result["diagnostic_failures"], ["followup"])
+            assess_delivery(run, result)
+            self.assertNotIn("delivery_issue", result)
+            self.assertEqual(result["failed_job_ids"], ["followup"])
+
+    def test_reported_successful_retry_retains_failed_attempt_as_evidence(self):
+        from rasbot.ordinary_precision import assess_delivery
+        run = {'trials': [{'report_path': 'report.html'}]}
+        receipts = [{'job_id': 'first', 'status': 'failed'}, {'job_id': 'retry', 'status': 'completed'}]
+        result = {'report_job_ids': ['retry'], 'queue_receipts': receipts, 'all_cases_compared': True}
+        assess_delivery(run, result)
+        self.assertNotIn('delivery_reason', result)
+        self.assertEqual(result['failed_job_ids'], ['first'])
+        unresolved = {'report_job_ids': ['first', 'retry'], 'queue_receipts': receipts, 'all_cases_compared': True}
+        assess_delivery(run, unresolved)
+        self.assertNotIn('delivery_reason', unresolved)
+        self.assertEqual(unresolved['failed_job_ids'], ['first'])
+
+    def test_job_names_have_no_effect_on_acceptance(self):
+        from rasbot.ordinary_precision import assess_delivery
+        for job in ("focused-retry", "batch-1"):
+            result = {"all_cases_compared": True, "report_job_ids": [job], "queue_receipts": [
+                {"job_id": job, "status": "completed"},
+                {"job_id": "recheck", "status": "failed"}]}
+            assess_delivery({"trials": [{"report_path": "report.html"}]}, result)
+            self.assertNotIn("delivery_reason", result)
+            self.assertEqual(result["failed_job_ids"], ["recheck"])
+
+    def test_recovered_full_report_has_same_execution_status_in_trials(self):
+        from rasbot.ordinary_precision import assess_delivery, observe
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            ws = root / 'workspace/sample'
+            report = ws / '03_report'
+            report.mkdir(parents=True)
+            (report / 'precision_fault_report.md').write_text('FAULT')
+            (report / 'analysis.json').write_text(json.dumps({
+                'verdict': {'status': 'fault'}, 'evidence': {'job_ids': ['original', 'retry']},
+                'atk_observed': {'total_cases': 1000, 'accuracy_pass': 930, 'accuracy_false': 70,
+                                 'execution_success': 1000, 'execution_error': 0, 'accuracy_unavailable': 0}}))
+            run = dict(root=str(root), workspace=str(ws), trials=[{}])
+            for trial in (False, True):
+                run['evolution_trial'] = trial
+                result = observe(run)
+                result['queue_receipts'] = [dict(job_id='original', status='failed'),
+                                            dict(job_id='retry', status='completed')]
+                assess_delivery(run, result)
+                self.assertNotIn('delivery_reason', result)
+                self.assertEqual(result['failed_job_ids'], ['original'])
 
     def test_trace_and_acceptance_use_same_queue_evidence(self):
-        from rasbot.ordinary_precision import classify_execution, observe, queue_status
+        from rasbot.ordinary_precision import assess_delivery, observe, queue_status
         from rasbot.precision_workflow import workspace_trace
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -83,41 +154,78 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             focused = report / "receipts/focused"
             focused.mkdir(parents=True)
             (report / "precision_fault_report.md").write_text("Report")
-            (report / "analysis.json").write_text('{"atk_observed":{"accuracy_pass":1,"accuracy_false":0}}')
+            (report / "analysis.json").write_text('{"atk_observed":{"accuracy_pass":1,"accuracy_false":0,"total_cases":1,"execution_success":1,"execution_error":0,"accuracy_unavailable":0}}')
             (focused / "submit.log").write_text("Job submitted: probe-1")
             run = dict(root=str(root), workspace=str(ws), trials=[{}])
             result = observe(run)
             with patch("rasbot.hardware.Queue") as queue:
-                queue.return_value.execute.return_value = b'{"job_id":"probe-1","status":"completed"}'
+                queue.return_value.execute.return_value = b'{"job_id":"probe-1","status":"completed","focused":true}'
                 queue_status({}, result)
-            classify_execution(run, result, "succeeded")
-            self.assertEqual(result["failure_category"], "缺少正式 ATK 作业完成回执")
+            assess_delivery(run, result)
+            self.assertEqual(result["delivery_issue"], "缺少可核验的 ATK 作业完成回执")
             (ws / "report").mkdir()
             (ws / "report/submit.txt").write_text("Job submitted: official")
             with patch("rasbot.hardware.Queue") as queue:
                 queue.return_value.execute.return_value = b'{"job_id":"official","status":"running","device_id":5}'
                 live = workspace_trace(ws, active_route={"root": "/remote"})
-            self.assertIn("真机执行中", [stage["label"] for stage in live])
+            self.assertIn("真机作业开始执行", [stage["label"] for stage in live])
             (ws / "02_atk_run").mkdir()
             (ws / "02_atk_run/submit-focused.txt").write_text("Job submitted: probe-2")
             result = observe(run)
             self.assertIn("probe-2", result["jobs"])
-            self.assertTrue(next(r for r in result["queue_receipts"] if r["job_id"] == "probe-2")["focused"])
+            self.assertNotIn("focused", next(r for r in result["queue_receipts"] if r["job_id"] == "probe-2"))
             (report / "receipts/official.json").write_text('{"job_id":"official","status":"completed"}')
             result = observe(run)
-            classify_execution(run, result, "succeeded")
-            self.assertNotIn("error", result)
+            assess_delivery(run, result)
+            self.assertNotIn("delivery_reason", result)
             with patch("rasbot.hardware.Queue") as queue:
                 queue.return_value.execute.return_value = b'{"job_id":"official","status":"running"}'
                 queue_status({}, result)
             official = next(r for r in result["queue_receipts"] if r["job_id"] == "official")
             self.assertEqual(official["status"], "completed")
             labels = [stage["label"] for stage in workspace_trace(ws, result)]
-            self.assertIn("真机执行成功", labels)
-            self.assertIn("聚焦诊断作业提交", labels)
+            self.assertIn("真机作业开始执行", labels)
+            self.assertNotIn("聚焦诊断作业提交", labels)
+
+    def test_hardware_milestones_are_independent_of_job_purpose_and_count(self):
+        from rasbot.precision_workflow import workspace_trace
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp).resolve()
+            receipts = [dict(job_id=str(i), focused=True, status=status)
+                        for i, status in enumerate(("queued", "running", "completed", "failed"))]
+            def labels():
+                return [e["label"] for e in workspace_trace(ws, {"queue_receipts": receipts})]
+            expected = ["真机作业已提交", "真机作业开始执行"]
+            self.assertEqual(labels(), expected)
+            receipts.append(dict(job_id="formal", status="running"))
+            self.assertEqual(labels(), expected)
+            for receipt in receipts:
+                receipt.pop("focused", None)
+                receipt["status"] = "completed"
+            self.assertEqual(labels(), expected)
+            receipts[:] = [dict(job_id="first", status="queued")]
+            self.assertEqual(labels(), ["真机作业已提交"])
+
+    def test_comparison_stage_only_shows_observed_records(self):
+        from rasbot.precision_workflow import workspace_trace
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp).resolve()
+            report = ws / "03_report/analysis.json"
+            report.parent.mkdir()
+            for raw, labels in (
+                ('{"atk_observed":{"accuracy_pass":0,"accuracy_false":1,"total_cases":1,"execution_success":1,"execution_error":0,"accuracy_unavailable":0}}', ["已取得逐例比较记录"]),
+                ('{"atk_observed":{"accuracy_pass":1,"accuracy_false":0,"total_cases":1,"execution_success":1,"execution_error":0,"accuracy_unavailable":0}}', ["已取得逐例比较记录"]),
+                ('{"atk_observed":{"accuracy_pass":0,"accuracy_false":0,"total_cases":1,"execution_success":1,"execution_error":0,"accuracy_unavailable":0}}', []),
+                ("{", []),
+                ("{}", []),
+            ):
+                with self.subTest(raw=raw):
+                    report.write_text(raw)
+                    trace = workspace_trace(ws, {"comparison_count": 3, "delivery_issue": "缺少测试报告"})
+                    self.assertEqual([e["label"] for e in trace], labels)
 
     def test_shared_report_and_comparison_gate(self):
-        from rasbot.ordinary_precision import observe, classify_execution
+        from rasbot.ordinary_precision import observe, assess_delivery
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             ws = root / "workspace/sample"
@@ -130,34 +238,34 @@ class OrdinaryPrecisionTests(unittest.TestCase):
 
             def evaluate():
                 result = observe(run)
-                classify_execution(run, result, "succeeded")
+                assess_delivery(run, result)
                 return result
 
             analysis = report / "analysis.json"
-            valid = json.dumps({"atk_observed": {"accuracy_pass": 0, "accuracy_false": 1}})
+            valid = json.dumps({"atk_observed": {"accuracy_pass": 0, "accuracy_false": 1, "total_cases": 1, "execution_success": 1, "execution_error": 0, "accuracy_unavailable": 0}})
             analysis.write_text(valid)
-            self.assertIn("error", evaluate())
+            self.assertIn("delivery_reason", evaluate())
             for ext in ("md", "html"):
                 artifact = report / ("precision_fault_report." + ext)
                 artifact.write_text("Report")
-                self.assertNotIn("error", evaluate())
+                self.assertNotIn("delivery_reason", evaluate())
                 artifact.unlink()
             artifact.write_text("Report")
             receipt.write_text(json.dumps({**formal, "focused": True}))
-            self.assertIn("error", evaluate())
+            self.assertIn("delivery_reason", evaluate())
             receipt.write_text(json.dumps(formal))
             analysis.unlink()
-            self.assertIn("error", evaluate())
+            self.assertIn("delivery_reason", evaluate())
             for body in ("{", "null", "{}", '{"atk_observed":{"accuracy_pass":1}}'):
                 analysis.write_text(body)
-                self.assertIn("error", evaluate())
+                self.assertIn("delivery_reason", evaluate())
             blocked = json.loads(valid)
             blocked["verdict"] = {"status": "blocked", "summary": "标杆结果不可用"}
             analysis.write_text(json.dumps(blocked))
-            self.assertEqual(evaluate()["failure_category"], "精度比较受阻")
+            self.assertEqual(evaluate()["delivery_issue"], "精度比较受阻")
             for value in (0, -1, True, 1.5, "1"):
                 analysis.write_text(json.dumps({"atk_observed": {"accuracy_pass": value, "accuracy_false": 0}}))
-                self.assertIn("error", evaluate())
+                self.assertIn("delivery_reason", evaluate())
 
     def test_background_shell_resumes_without_platform_prompt(self):
         from unittest.mock import patch
@@ -170,34 +278,78 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             (receipts / "job-id.txt").write_text("sample-job\n")
             trial = {"session_id": "original"}
             run = dict(root=str(root), workspace=str(ws), state="session_running",
-                       id="task", trials=[trial], engine_url="engine", queue_route=configure_queue(root))
+                       id="task", trials=[trial], engine_url="engine", engine_id="opencode", queue_route=configure_queue(root))
             driver = Mock()
-            client = driver.engine.client
+            client = driver.engine.client = mock_client()
             client.url = "engine"
-            client.session_path.return_value = "/session/original"
             driver.store.get.return_value = {"state": "engine_running", "result": {}}
             idle = {"type": "idle", "id": "idle1", "outcome": "succeeded"}
             ctx = [{"type": "assistant", "content": [{"type": "tool", "name": "shell",
                     "state": {"metadata": {"status": "running", "shellID": "sh1"}}}]} , idle]
-            client.request.return_value = {"data": ctx}
+            client.session_context.return_value = ctx
             receipt = {"job_id": "sample-job", "status": "running"}
             with patch("rasbot.ordinary_precision.queue_status",
-                       side_effect=lambda _, result: result.update(queue_receipts=[receipt])):
+                       side_effect=lambda _, result, **kwargs: result.update(queue_receipts=[receipt])):
                 tick(driver, run)
                 self.assertEqual(run["state"], "waiting_background")
                 receipt["status"] = "completed"
                 tick(driver, run)
                 tick(driver, run)
-                posts = [c for c in client.request.call_args_list if c.args[0] == "POST"]
-                self.assertEqual(posts, [])
+                self.assertEqual({c[0] for c in client.method_calls}, {"session_context"})
                 driver.complete_native.assert_not_called()
                 (ws / "03_report").mkdir()
                 (ws / "03_report/precision_fault_report.md").write_text("Report")
-                (ws / "03_report/analysis.json").write_text('{"atk_observed":{"accuracy_pass":1,"accuracy_false":0}}')
+                (ws / "03_report/analysis.json").write_text('{"atk_observed":{"accuracy_pass":1,"accuracy_false":0,"total_cases":1,"execution_success":1,"execution_error":0,"accuracy_unavailable":0}}')
                 ctx.extend([{"type": "synthetic", "metadata": {"source": "shell",
                             "shellID": "sh1", "state": "completed"}}, dict(idle, id="idle2")])
                 tick(driver, run)
-                self.assertTrue(driver.complete_native.call_args.kwargs["succeeded"])
+                self.assertEqual(driver.complete_native.call_args.kwargs["target"], "task_succeeded")
+
+    def test_delivery_controls_terminal_state_and_cancel_wins(self):
+        from rasbot.ordinary_precision import tick
+        cases = [
+            ("succeeded", 0, 1, "validation_failed", False),
+            ("succeeded", 1, 2, "validation_failed", False),
+            ("failed", 0, 1, "execution_failed", False),
+            ("failed", 1, 1, "task_succeeded", False),
+            ("succeeded", 1, 1, "stopping", True),
+        ]
+        for outcome, compared, total, expected, cancel in cases:
+            with self.subTest(outcome=outcome, compared=compared, total=total, cancel=cancel), tempfile.TemporaryDirectory() as tmp:
+                store = Store(tmp)
+                tid = create_workflow(store, "precision", "sample", store.version({"agent_id": "precision"}))
+                engine = Mock()
+                engine.client = mock_client()
+                engine.client.url = "local"
+                engine.client.session_context.return_value = [{"type": "user"}, {"type": "idle", "outcome": outcome}]
+                driver = PrecisionWorkflows(Mock(store=store, repo=Path(tmp)), engine)
+                run = driver.detail(tid)
+                ws = Path(run["root"]) / "workspace/sample"
+                report = ws / "03_report"
+                report.mkdir(parents=True)
+                (report / "precision_fault_report.md").write_text("Report")
+                (report / "analysis.json").write_text(json.dumps({
+                    "verdict": {"status": "fault" if compared == total else "blocked"},
+                    "atk_observed": {"accuracy_pass": 0, "accuracy_false": compared,
+                        "total_cases": total, "execution_success": compared,
+                        "execution_error": total-compared, "accuracy_unavailable": 0}}))
+                run.update(state="session_running", workspace=str(ws), engine_url="local", engine_id="opencode", queue_route={})
+                run["trials"][0]["session_id"] = "session"
+                driver.save(run)
+                store.transition(tid, "queued", "engine_running", {})
+                def collect(config, result, **kwargs):
+                    result["queue_receipts"] = [{"job_id": "job", "status": "completed"}]
+                    if cancel:
+                        driver.stop(tid)
+                with patch("rasbot.ordinary_precision.queue_status", side_effect=collect):
+                    tick(driver, run)
+                task = store.get(tid)
+                self.assertEqual(task["state"], expected)
+                self.assertIn("state.validating", [e["kind"] for e in task["events"]])
+                if not cancel:
+                    self.assertEqual(task["result"]["session_outcome"], outcome)
+                    if expected.endswith("failed"):
+                        self.assertTrue(task["result"]["reason_code"])
 
     def test_streamed_paths_split_inside_utf8_name(self):
         from rasbot.ordinary_precision import _git_names
@@ -252,7 +404,11 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     if not path.exists():
                         path.write_text("# baseline")
-                (repo / "prompts/sample.md").write_text("original prompt")
+                if has_report:
+                    (repo / "prompts/sample.md").write_text("original prompt")
+                else:
+                    (repo / "prompts/generate_prompt__repo_version_DS_aclnnName.py").unlink()
+                    (repo / "prompts/prompt_template.md").unlink()
                 (repo / "tasks/sample").mkdir(parents=True)
                 (repo / "tasks/sample/input").write_text("fixed")
                 runtime = Runtime(store, repo)
@@ -264,25 +420,19 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                 self.assertEqual(store.get(tid)["version"], version)
                 (repo / "scripts/create_workspace.py").write_text("raise RuntimeError('unfrozen')")
                 engine = Mock()
-                client = engine.client
+                client = engine.client = mock_client()
                 client.url = "local"
-                client.session_path.return_value = "/api/session/test"
-                client.request.side_effect = [
-                    {"data": {"id": "test"}}, {},
-                    {"data": [{"type": "user"}, {"type": "assistant", "text": "sample--01"},
-                              {"type": "idle", "outcome": "succeeded"}]},
-                ]
+                client.open_session.return_value = "test"
+                client.session_context.return_value = [
+                    {"type":"user"}, {"type":"assistant","text":"sample--01"}, {"type":"idle","outcome":"succeeded"}]
                 driver = PrecisionWorkflows(runtime, engine)
                 driver.advance_once(driver.detail(tid))
                 self.assertEqual(store.get(tid)["state"], "engine_running", driver.detail(tid).get("reason"))
-                calls = client.request.call_args_list
-                self.assertEqual(calls[0].args[2]["location"]["directory"], str(store.root / "runs" / tid / "execution"))
-                self.assertEqual(calls[1].args[:2], ("POST", "/api/session/test/prompt"))
-                sent = calls[1].args[2]["text"]
-                self.assertIn("tasks/sample", sent)
-                self.assertIn("openskill 从 Step 1", sent)
-                self.assertIn("../task-context.md", sent)
-                self.assertNotIn("original prompt", sent)
+                self.assertEqual(client.open_session.call_args.args[0], str(store.root / "runs" / tid / "execution"))
+                sid, sent = client.send_prompt.call_args.args
+                self.assertEqual(sid, "test")
+                self.assertEqual(sent, "使用当前 Precision Harness 完成 tasks/sample 的精度测试。"
+                                       "本次工作区与运行配置见 ../task-context.md。")
                 context = (store.root / "runs" / tid / "task-context.md").read_text(encoding="utf8")
                 for expected in ("ssh_command.py", "jump", "--server test-npu"):
                     self.assertIn(expected, context)
@@ -293,15 +443,23 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                     report = ws / "03_report"
                     (report / "python_deps").mkdir(parents=True)
                     (report / "python_deps/yaml").write_text("temporary")
-                    (report / "analysis.json").write_text(json.dumps({"verdict":{"status":"fault"},"atk_observed":{"accuracy_pass":0,"accuracy_false":1}}))
+                    (report / "analysis.json").write_text(json.dumps({"verdict":{"status":"fault"},"atk_observed":{"accuracy_pass":0,"accuracy_false":1,"total_cases":1,"execution_success":1,"execution_error":0,"accuracy_unavailable":0}}))
                     (report / "job.json").write_text('{"job_id":"formal","status":"completed"}')
                     (report / "precision_fault_report.html").write_text("partial report")
                 driver.advance_once(driver.detail(tid))
-                self.assertEqual(store.get(tid)["state"], "completed" if has_report else "engine_failed")
-                self.assertEqual(client.request.call_count, 3)
+                task = store.get(tid)
+                self.assertEqual(task["state"], "task_succeeded" if has_report else "validation_failed")
+                self.assertEqual(task["result"]["delivery_status"], "verified" if has_report else "insufficient")
+                self.assertEqual("error" in task["result"], not has_report)
+                self.assertEqual(task["workflow_state"], "task_succeeded" if has_report else "inconclusive")
+                kinds = [e["kind"] for e in task["events"]]
+                self.assertEqual(kinds.count("state." + task["state"]), 1)
+                self.assertNotIn("workflow.task_succeeded", kinds)
+                self.assertNotIn("workflow.inconclusive", kinds)
+                self.assertEqual([c[0] for c in client.method_calls], ["open_session", "send_prompt", "session_context"])
                 self.assertEqual("report_url" in driver.detail(tid), has_report)
                 if has_report:
-                    self.assertNotIn("verdict", store.get(tid)["result"])
+                    self.assertEqual(task["result"]["report_verdict"], {"status": "fault"})
                     self.assertNotIn("observed", store.get(tid)["result"])
                     self.assertEqual(json.loads((report / "analysis.json").read_bytes())["verdict"]["status"], "fault")
                     self.assertFalse((store.root / "runs" / tid / "report").exists())
@@ -327,9 +485,9 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             store = Store(Path(tmp) / "data")
             runtime = Runtime(store, repo)
             engine = Mock()
+            engine.client = mock_client()
             engine.client.url = "local"
-            engine.client.session_path.return_value = "/session/example"
-            engine.client.request.side_effect = [{"data": {"id": "example"}}, {}]
+            engine.client.open_session.return_value = "example"
             configure_queue(store.root)
             original = runtime.create("precision", "sample")
             overlay = {name: "# candidate" for name in CORE}
@@ -339,14 +497,13 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                 "p=Path(sys.argv[sys.argv.index('--workspace-root')+1])/'candidate-ws'\n"
                 "p.mkdir(); print(p)\n")
             base = runtime.baseline
-            candidate = store.version({"agent_id": "precision", "execution_files": overlay,
-                                       "agent_instructions": "candidate guidance"}, base)
+            candidate = store.version({"agent_id": "precision", "execution_files": overlay}, base)
             self.assertEqual(store.get(runtime.create("precision","sample"))["version"], store.get(original)["version"])
             evolution = Evolution(runtime, engine)
             with store.connect() as c:
                 c.execute("INSERT INTO evolution_runs VALUES(?,?,?)", ('round', '{}', 'now'))
             evolution.save(dict(id="round", agent_id="precision", state="promoted", baseline=base,
-                                baseline_source=base, candidate=candidate, timeline=[], trials=[], proposal_parent=base, evaluator_id="test", created="now",
+                                baseline_source=base, candidate=candidate, timeline=[], trials=[], evaluator_id="test", created="now",
                                 policy={"promotion_policy":"precision-suite","hardware":{"protocol":"native-cycle"}},
                                 decision={"basis":"paired_native_suite"}), adopt=True)
             tid = runtime.create("precision", "sample")
@@ -354,11 +511,14 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             evolution.rollback("round")
             after = runtime.create("precision", "sample")
             self.assertEqual(store.get(after)["version"], store.get(original)["version"])
+            (repo / "prompts/sample.md").unlink()
+            (repo / "prompts/generate_prompt__repo_version_DS_aclnnName.py").unlink()
+            self.assertEqual(store.get(runtime.create("precision", "sample"))["version"], base)
             driver = PrecisionWorkflows(runtime, engine)
             driver.advance_once(driver.detail(tid))
             tree = Path(driver.detail(tid)["execution_directory"])
-            self.assertEqual(engine.client.request.call_args_list[0].args[2]["location"]["directory"], str(tree))
-            self.assertIn("candidate guidance", (tree.parent/"task-context.md").read_text(encoding="utf8"))
+            self.assertNotIn("prompts/", engine.client.send_prompt.call_args.args[1])
+            self.assertEqual(engine.client.open_session.call_args.args[0], str(tree))
             self.assertEqual((tree/"tasks/sample/data").read_text(), "fixed")
             self.assertEqual((tree/"openskill/00_prepare_task.md").read_text(), "# candidate")
             self.assertTrue((tree/"scripts/common/new.py").is_file())

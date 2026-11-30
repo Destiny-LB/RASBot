@@ -20,26 +20,38 @@ class AgentTests(unittest.TestCase):
         (self.repo / 'prompts').mkdir()
         (self.repo / 'prompts/sample.md').write_text('Original task facts', encoding='utf-8')
         self.runtime = Runtime(Store(root / 'state'), self.repo)
-        self.prepared_version = self.runtime.store.version({'agent_id': 'precision', 'name': 'prepared-task-fixture',
-                                                                 'instructions': 'Plan the precision task.'})
+        self.prepared_version = self.runtime.store.version({
+            'agent_id': 'precision', 'instructions': 'Plan the precision task.',
+            'execution_files': {'openskill/01_generate_test_rules.md': 'Pinned skill'},
+        })
         self.task = self.runtime.store.create('precision', 'sample', self.prepared_version)
         run = self.runtime.store.root / 'runs' / self.task
         self.ws = run / 'workspace'
         self.ws.mkdir(parents=True)
         (self.ws / '01_generate/src').mkdir(parents=True)
         (self.ws / '01_generate/src/kernel.cpp').write_text('original')
-        snapshot = run / 'skills.json'
-        snapshot.write_text(json.dumps({'01_generate_test_rules.md': {'content': 'Pinned skill'}}))
-        self.runtime.store.transition(self.task, 'queued', 'prepared', {'workspace': str(self.ws), 'skills_snapshot': str(snapshot)})
+        self.runtime.store.transition(self.task, 'queued', 'prepared', {'workspace': str(self.ws)})
 
-    def test_bundle_preserves_full_prompt_and_pins_skill(self):
+    def test_bundle_requires_versioned_sources(self):
+        store = self.runtime.store
+        version = store.version({'agent_id': 'precision'})
+        task = store.create('precision', 'sample', version)
+        workspace = store.root / 'runs' / task / 'workspace'
+        workspace.mkdir(parents=True)
+        store.transition(task, 'queued', 'prepared', {'workspace': str(workspace)})
+        with self.assertRaisesRegex(ValueError, 'execution_files'):
+            bundle(self.runtime, task)
+
+    def test_bundle_exposes_task_assets_without_injecting_operator_prompt(self):
         m = bundle(self.runtime, self.task)
         text = Path(m['instruction']).read_text(encoding='utf-8')
-        self.assertIn('Original task facts', text)
+        self.assertNotIn('Original task facts', text)
+        self.assertEqual((Path(m['execution_root'])/'prompts/sample.md').read_text(), 'Original task facts')
         self.assertIn('Pinned skill', text)
         self.assertIn('Do NOT execute Step 2/3', text)
         self.assertEqual(self.runtime.store.get(self.task)['state'], 'prepared')
-        self.assertEqual(m['transport'], 'http')
+        self.assertNotIn('engine', m)
+        self.assertNotIn('transport', m)
 
     def test_false_success_cannot_pass_gate(self):
         m = bundle(self.runtime, self.task)

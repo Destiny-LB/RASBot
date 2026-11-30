@@ -10,9 +10,8 @@ class Selection:
         self.path = runtime.store.root / ('evaluation-pool-' + agent_id + '.json')
 
     def pool(self):
-        if self.agent.id == 'precision':
-            root = self.runtime.store.root
-            return self.agent.catalog() if (root / 'ssh-session.json').is_file() else []
+        if hasattr(self.agent, 'trial_protocol'):
+            return self.agent.trial_protocol.pool(self.runtime, self.agent)
         if not self.path.exists():
             tasks = [s for s in self.agent.catalog() if self.agent.eligible(s)]
             with self.path.open('x', encoding='utf-8') as out:
@@ -20,27 +19,23 @@ class Selection:
         return json.loads(self.path.read_text(encoding='utf-8'))['slugs']
 
     def recommend(self, previous_sources=None, previous_slugs=None):
-        if self.agent.id == 'precision':
-            pool = self.pool()
-            return dict(agent_id=self.agent.id,agent_name=self.agent.name,goal=self.agent.evolution_goal,
-                        task_titles={s:self.agent.title(s) for s in pool},source_ids=[],slugs=[],
-                        source_choices=[],pool=pool,ready=False,reason='请选择诊断算子和评测任务' if pool else '请检查硬件队列配置和算子目录',
-                        alternative_count=0,policy='full-cycle')
+        if hasattr(self.agent, 'trial_protocol'):
+            return self.agent.trial_protocol.recommend(self.agent, self.pool())
         pool = [s for s in self.pool() if self.agent.eligible(s)]
         choices = []
         for t in self.runtime.store.snapshot()['tasks']:
             result = json.loads(t['result'])
-            if t['domain'] == self.agent.id and t['slug'] in pool and t['state'] in ('completed', 'validation_failed', 'engine_failed') and result.get('session_id'):
+            if t['domain'] == self.agent.id and t['slug'] in pool and t['state'] in ('task_succeeded', 'validation_failed', 'execution_failed') and result.get('session_id'):
                 choices.append({k: t[k] for k in ('id', 'slug', 'state', 'created')})
         # Stable priority for the initial recommendation; rotate complete valid
         # combinations only when the caller supplies its current selection.
-        ordered = [t for t in choices if t['state'] != 'completed'] + [t for t in choices if t['state'] == 'completed']
+        ordered = [t for t in choices if t['state'] != 'task_succeeded'] + [t for t in choices if t['state'] == 'task_succeeded']
         combinations = []
         seen = set()
         for primary in ordered:
             sources = [primary]
             opposite = next((t for t in choices if t['slug'] == primary['slug']
-                             and (t['state'] == 'completed') != (primary['state'] == 'completed')), None)
+                             and (t['state'] == 'task_succeeded') != (primary['state'] == 'task_succeeded')), None)
             if opposite:
                 sources.append(opposite)
             remaining = sorted((s for s in pool if s != primary['slug']),

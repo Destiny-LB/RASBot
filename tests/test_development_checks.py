@@ -11,22 +11,36 @@ class GateTests(unittest.TestCase):
     ready = test_development.DevelopmentTests.ready
     idle = test_development.DevelopmentTests.idle
 
-    def test_shell_success_without_artifacts_is_rejected(self):
-        run = self.evo.tick(self.ready()['id']); self.idle()
-        with patch('rasbot.precision_toolchain.prepare', return_value=(None, {'passed':True})):
+    def test_targeted_check_can_freeze_without_generation_artifacts(self):
+        run = self.evo.tick(self.ready()['id'])
+        dev = run['development']
+        (Path(dev['package'])/'scripts/generation/helper.py').write_text('print(2)')
+        self.idle()
+        with patch.object(self.runtime.registry.get('precision'), 'validate') as validate:
             run = self.evo.tick(run['id'])
+        validate.assert_not_called()
+        self.assertEqual(run['state'], 'native_cell')
+        self.assertIn('candidate', run)
+        self.assertFalse(run['development']['check']['generation_requested'])
+        self.assertTrue(run['development']['check']['passed'])
+        self.assertTrue(Path(run['development']['episodes'][-1]['context_artifact']).is_file())
+
+    def test_requested_generation_check_requires_artifacts(self):
+        run = self.evo.tick(self.ready()['id'])
+        self.idle()
+        (Path(run['development']['root'])/'check-generation').touch()
+        run = self.evo.tick(run['id'])
         self.assertEqual(run['state'], 'development_ready')
         self.assertNotIn('candidate', run)
-        self.assertEqual(len(run['development']['checkpoints']), 1)
         result = run['development']['check']
-        self.assertFalse(result['passed'])
+        self.assertTrue(result['generation_requested'])
         self.assertIn('missing', result['validation']['reason'])
-        self.assertEqual(json.loads(Path(result['artifact']).read_text(encoding='utf-8'))['passed'], False)
-        self.assertEqual(run['trials'], [])
+        self.assertFalse(json.loads(Path(result['artifact']).read_text(encoding='utf8'))['passed'])
 
     def test_checker_failure_is_not_success(self):
         run = self.ready()
-        with patch('rasbot.precision_toolchain.prepare', return_value=(None, {'passed':True})), patch.object(self.runtime.registry.get('precision'), 'validate', side_effect=TimeoutError('test timeout')):
+        (Path(run['development']['root'])/'check-generation').touch()
+        with patch.object(self.runtime.registry.get('precision'), 'validate', side_effect=TimeoutError('test timeout')):
             result = check(self.runtime, 'precision', run['development'], 10)
         self.assertFalse(result['passed'])
         self.assertIn('TimeoutError', result['error'])
@@ -37,3 +51,4 @@ class GateTests(unittest.TestCase):
         self.assertFalse((root / 'tasks').exists())
         prompt = (Path(run['development']['root']) / 'instructions.md').read_text(encoding='utf-8')
         self.assertIn('REPO_ROOT=' + str(root), prompt)
+        self.assertNotIn('Execute Step 1', prompt)

@@ -14,8 +14,7 @@ def audit_versions(store, adopted_by_agent, runs):
         if not body.get('agent_id'):
             continue
         parent = bodies.get(version['parent'], {})
-        before = parent.get('agent_instructions', '')
-        after = body.get('agent_instructions', '')
+        file_based = body['agent_id'] == 'precision' or 'execution_files' in body
         old_files, new_files = parent.get('execution_files', {}), body.get('execution_files', {})
         is_snapshot = 'execution_files' in body and (version['parent'] is None or
             (body.get('name') == 'frozen-execution-baseline' and 'execution_files' not in parent))
@@ -34,11 +33,13 @@ def audit_versions(store, adopted_by_agent, runs):
                                     'scores': run.get('scores'), 'decision': run.get('decision'), 'evaluator_id': run['evaluator_id'],
                                     'created': run['created'],
                                     'trials': [t for t in run['trials'] if t['role'] in roles]})
-        result.append({'id': identity, 'parent': version['parent'], 'created': version['created'],
+        record = {'id': identity, 'parent': version['parent'], 'created': version['created'],
                        'agent_id': body['agent_id'],
                        'adopted': identity == adopted_by_agent.get(body['agent_id']), 'body': body, 'evaluations': evaluations,
-                       'file_diffs': file_diffs, 'source_snapshot': is_snapshot,
-                       'instruction_diff': '\n'.join(difflib.unified_diff(
-                           before.splitlines(), after.splitlines(), fromfile='parent overlay',
-                           tofile='current overlay', lineterm=''))})
+                       'file_diffs': file_diffs, 'source_snapshot': is_snapshot}
+        if not file_based:
+            record['instruction_diff'] = '\n'.join(difflib.unified_diff(
+                parent.get('agent_instructions', '').splitlines(), body.get('agent_instructions', '').splitlines(),
+                fromfile='parent overlay', tofile='current overlay', lineterm=''))
+        result.append(record)
     return result

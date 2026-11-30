@@ -16,11 +16,19 @@ def comparison_count(report):
     return None
 
 
+def formal_job_ids(evidence):
+    """An optional explicit selection when a report cites diagnostic jobs as well."""
+    formal = evidence.get("formal_job_ids")
+    if "formal_job_ids" not in evidence:
+        return None
+    if (not isinstance(formal, list) or not formal or not all(isinstance(i,str) for i in formal)
+            or len(set(formal)) != len(formal) or not set(formal) <= set(evidence.get("job_ids", []))):
+        raise ValueError("Invalid evidence.formal_job_ids")
+    return formal
+
+
 def focused_receipt(receipt):
-    return bool(receipt.get("focused")) or any(
-        isinstance(value, str) and "focused" in value.lower()
-        for value in (receipt.get("test_suite_json"), receipt.get("job_id"))
-    )
+    return receipt.get("focused") is True
 
 
 def receipt_can_advance(current, incoming):
@@ -45,7 +53,7 @@ def workspace_queue_evidence(workspace):
     """Read queue receipts and submission logs from this task's workspace."""
     receipts, locations, submissions = {}, {}, {}
 
-    def read_submission(log, focused):
+    def read_submission(log):
         if log.is_file() and log.resolve() == log:
             try:
                 with log.open("rb") as stream:
@@ -55,22 +63,19 @@ def workspace_queue_evidence(workspace):
             for match in matches:
                 job = match.decode("ascii")
                 submissions[job] = log.relative_to(workspace).as_posix()
-                receipt = receipts.setdefault(job, {"job_id": job})
-                if focused:
-                    receipt["focused"] = True
+                receipts.setdefault(job, {"job_id": job})
 
     for folder in ("02_atk_run", "02_atk_run/atk_output", "03_report"):
         for log in sorted((workspace / folder).glob("submit*.txt")):
-            read_submission(log, "focused" in log.name.lower())
+            read_submission(log)
 
     for folder in ("02_atk_run/receipts", "02_atk_run/receipts/focused", "03_report",
                    "03_report/evidence", "03_report/receipts", "03_report/receipts/focused", "report"):
         directory = workspace / folder
         if directory.resolve() != directory:
             continue
-        focused = directory.name == "focused"
         log = directory / ("submit.txt" if folder == "report" else "submit.log")
-        read_submission(log, focused)
+        read_submission(log)
         paths = [directory / "job.json"] if folder in ("03_report", "report") else sorted(directory.glob("*.json"))
         for path in paths:
             if not path.is_file() or path.resolve() != path:
@@ -85,7 +90,7 @@ def workspace_queue_evidence(workspace):
             if not isinstance(job, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", job):
                 continue
             receipt = receipts.setdefault(job, {"job_id": job})
-            if focused or focused_receipt(raw):
+            if focused_receipt(raw):
                 receipt["focused"] = True
             if not receipt_can_advance(receipt.get("status"), raw["status"]):
                 continue
@@ -113,7 +118,11 @@ def generation_integrity(result):
             continue
         file = root / relative
         try:
-            if not file.resolve().is_relative_to(root):
+            if key == "atk_input_sha256" and result.get("verified_input"):
+                file = Path(result["verified_input"])
+                if file.resolve() != root.parent.parent / "evaluation/executed-suite.json":
+                    raise ValueError("Invalid evaluation suite location")
+            elif not file.resolve().is_relative_to(root):
                 issues.append('outside_workspace:' + relative)
                 continue
             digest = hashlib.sha256()
@@ -122,14 +131,15 @@ def generation_integrity(result):
                     digest.update(chunk)
             if digest.hexdigest() != expected:
                 issues.append('digest_mismatch:' + relative)
-        except OSError:
+        except (ValueError, OSError):
             issues.append('missing_or_unreadable:' + relative)
     return {'status': 'verified' if not issues else 'invalid', 'verified': not issues, 'issues': issues}
 
 
 def task_evidence(task):
     validation = task['result'].get('validation', {})
-    completed = any(event['kind'] == 'workflow.completed' for event in task.get('events', []))
+    completed = (task.get('domain') == 'precision' and task.get('workflow_state') == 'task_succeeded'
+                 and task['result'].get('delivery_status') == 'verified')
     return {'version': VERSION, 'generation_passed': validation.get('passed'),
             'generation_integrity': generation_integrity(task['result']),
             'hardware_status': 'workflow_completed' if completed else 'not_evaluated',

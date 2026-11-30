@@ -25,7 +25,11 @@ def input_domain(inputs):
 
 def measure(op, trial):
     path = Path(trial["report_path"])
-    rows = json.loads((path.parents[1]/"02_atk_run/atk_input/test_suite.atk.json").read_bytes())
+    verified_input = trial.get("verified_input")
+    if not isinstance(verified_input, str) or not verified_input.strip():
+        raise ValueError("缺少已核验的评分输入 verified_input")
+    suite = Path(verified_input)
+    rows = json.loads(suite.read_bytes())
     report = json.loads(path.read_bytes())
     flags = {int(i) for g in report["s3_analysis"]["failure_groups"] for i in g["case_ids"]}
     observed = {int(k): v for k,v in trial["comparisons"].items()}

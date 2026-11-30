@@ -1,3 +1,4 @@
+from engine_fixture import mock_client
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,7 +7,7 @@ from rasbot.core import Store
 from rasbot.runtime import Runtime
 from rasbot.evolution import Evolution
 from rasbot.evolution_selection import Selection
-from rasbot.opencode_service import Service
+from rasbot.engine_service import Service
 
 
 class FixtureAgent(DemoAgent):
@@ -30,7 +31,7 @@ class FixtureAgent(DemoAgent):
         candidate=sum(t['passed'] for t in trials if t['role']=='candidate')
         return {'state':('promoted' if candidate==len(slugs) and candidate>baseline else 'rejected') if valid else 'inconclusive','reason':'Explicit fixture-domain evaluator'}
     def evaluate(self, task):
-        return {'passed': task['result'].get('fixture_pass', False), 'comparable': task['state'] == 'completed'}
+        return {'passed': task['result'].get('fixture_pass', False), 'comparable': task['state'] == 'task_succeeded'}
 
 
 class AgentTests(unittest.TestCase):
@@ -44,7 +45,7 @@ class AgentTests(unittest.TestCase):
     def test_non_precision_preparation_without_repo_layout(self):
         task = self.runtime.create('fixture', 'recovery-a')
         result = self.runtime.advance(task)
-        self.assertEqual(result['state'], 'completed')
+        self.assertEqual(result['state'], 'task_succeeded')
         self.assertEqual(self.runtime.describe(result)['agent_name'], FixtureAgent.name)
 
     def test_unconnected_agents_rejected_and_cross_agent_version_blocked(self):
@@ -56,13 +57,13 @@ class AgentTests(unittest.TestCase):
 
     def test_selection_and_evolution_use_adapter_contract(self):
         source = self.runtime.create('fixture', 'recovery-a')
-        self.store.transition(source, 'queued', 'completed', {'session_id': 'fixture-session'})
+        self.store.transition(source, 'queued', 'task_succeeded', {'session_id': 'fixture-session'})
         selection = Selection(self.runtime, 'fixture').recommend()
         self.assertEqual(selection['source_ids'], [source])
         self.assertEqual(selection['slugs'], ['recovery-a', 'recovery-b'])
         self.assertEqual(selection['agent_id'], 'fixture')
         self.assertEqual(Selection(self.runtime, 'precision').recommend()['source_ids'], [])
-        evolution = Evolution(self.runtime, Service(self.runtime))
+        evolution = Evolution(self.runtime, Service(self.runtime, mock_client()))
         run = evolution.create([source], selection['slugs'], {'id': 'test', 'providerID': 'test'}, agent_id='fixture')
         self.assertEqual(run['agent_id'], 'fixture')
         self.assertEqual(run['harness_id'], 'fixture-harness')
@@ -71,22 +72,24 @@ class AgentTests(unittest.TestCase):
 
     def test_custom_evaluator_and_adoption_are_not_precision_scoped(self):
         source = self.runtime.create('fixture', 'recovery-a')
-        self.store.transition(source, 'queued', 'completed', {'session_id': 'fixture'})
-        evolution = Evolution(self.runtime, Service(self.runtime))
+        self.store.transition(source, 'queued', 'task_succeeded', {'session_id': 'fixture'})
+        evolution = Evolution(self.runtime, Service(self.runtime, mock_client()))
         run = evolution.create([source], ['recovery-a', 'recovery-b'], {'id': 'test', 'providerID': 'test'}, agent_id='fixture')
         candidate = self.store.version({'agent_id': 'fixture', 'agent_instructions': 'test'}, run['baseline'])
         run.update(candidate=candidate, state='evaluating')
         for slug in run['slugs']:
             for role in ('baseline', 'candidate'):
                 identity = self.runtime.create('fixture', slug, run[role])
-                self.store.transition(identity, 'queued', 'completed', {'fixture_pass': role == 'candidate'})
+                self.store.transition(identity, 'queued', 'task_succeeded', {'fixture_pass': role == 'candidate'})
                 run['trials'].append({'task_id': identity, 'role': role, 'slug': slug})
         evolution.save(run)
         for _ in range(5): run = evolution.tick(run['id'])
         self.assertEqual(run['state'], 'promoted')
         self.assertEqual(self.runtime.adopted('fixture'), candidate)
         self.assertEqual(self.runtime.adopted('precision'), self.runtime.baseline)
+        self.assertIsNone(run['previous_champion'])
         evolution.rollback(run['id'])
+        self.assertIsNone(self.runtime.champion('fixture'))
         self.assertEqual(self.runtime.adopted('fixture'), run['baseline'])
 
     def test_invalid_registry_identity_rejected(self):
