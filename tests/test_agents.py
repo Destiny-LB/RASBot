@@ -5,9 +5,9 @@ from pathlib import Path
 from rasbot.agents import AgentRegistry, DemoAgent
 from rasbot.core import Store
 from rasbot.runtime import Runtime
-from rasbot.evolution import Evolution
-from rasbot.evolution_selection import Selection
-from rasbot.engine_service import Service
+from rasbot.evolution.runner import Evolution
+from rasbot.evolution.selection import Selection
+from rasbot.task_management.sessions import Service
 
 
 class FixtureAgent(DemoAgent):
@@ -42,6 +42,27 @@ class AgentTests(unittest.TestCase):
         self.runtime = Runtime(self.store, Path(root.name) / 'no-precision-repo')
         self.runtime.registry.register(FixtureAgent())
 
+    def test_run_cancellation_checks_domain_and_evolution_task_ownership(self):
+        from rasbot.task_management.lifecycle import TaskRunLifecycle
+
+        class FixtureLifecycle(TaskRunLifecycle):
+            domain = 'fixture'
+
+        driver = FixtureLifecycle(self.runtime, None)
+        def create(domain, trial=False):
+            return self.store.create(domain, 'sample', self.store.version({'agent_id': domain}),
+                                     workflow_record=lambda identity: {'id': identity, 'evolution_trial': trial})
+
+        other = create('precision')
+        with self.assertRaises(ValueError):
+            driver.stop(other)
+        self.assertEqual(self.store.get(other)['state'], 'queued')
+        self.assertEqual(driver.stop(create('fixture'))['state'], 'cancelled')
+        trial = create('fixture', True)
+        with self.assertRaisesRegex(ValueError, '演进任务'):
+            driver.stop(trial)
+        self.assertEqual(driver.stop(trial, from_evolution=True)['state'], 'cancelled')
+
     def test_non_precision_preparation_without_repo_layout(self):
         task = self.runtime.create('fixture', 'recovery-a')
         result = self.runtime.advance(task)
@@ -64,17 +85,20 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(selection['agent_id'], 'fixture')
         self.assertEqual(Selection(self.runtime, 'precision').recommend()['source_ids'], [])
         evolution = Evolution(self.runtime, Service(self.runtime, mock_client()))
-        run = evolution.create([source], selection['slugs'], {'id': 'test', 'providerID': 'test'}, agent_id='fixture')
+        run = evolution.create([source], selection['slugs'], {'id': 'test', 'providerID': 'test'}, agent_id='fixture', evolution_goal='Improve diagnostic coverage')
         self.assertEqual(run['agent_id'], 'fixture')
         self.assertEqual(run['harness_id'], 'fixture-harness')
         self.assertEqual(run['policy']['version'], 'fixture-evaluator')
         self.assertFalse(any('no-precision-repo' in p for p in run['assets']))
+        snapshot = Path(run['root']) / 'evaluator-snapshot'
+        self.assertTrue((snapshot / 'engines/models.py').is_file())
+        self.assertFalse((snapshot / 'precision/development/check_budget.py').exists())
 
     def test_custom_evaluator_and_adoption_are_not_precision_scoped(self):
         source = self.runtime.create('fixture', 'recovery-a')
         self.store.transition(source, 'queued', 'task_succeeded', {'session_id': 'fixture'})
         evolution = Evolution(self.runtime, Service(self.runtime, mock_client()))
-        run = evolution.create([source], ['recovery-a', 'recovery-b'], {'id': 'test', 'providerID': 'test'}, agent_id='fixture')
+        run = evolution.create([source], ['recovery-a', 'recovery-b'], {'id': 'test', 'providerID': 'test'}, agent_id='fixture', evolution_goal='Improve diagnostic coverage')
         candidate = self.store.version({'agent_id': 'fixture', 'agent_instructions': 'test'}, run['baseline'])
         run.update(candidate=candidate, state='evaluating')
         for slug in run['slugs']:
@@ -86,7 +110,7 @@ class AgentTests(unittest.TestCase):
         for _ in range(5): run = evolution.tick(run['id'])
         self.assertEqual(run['state'], 'promoted')
         self.assertEqual(self.runtime.adopted('fixture'), candidate)
-        self.assertEqual(self.runtime.adopted('precision'), self.runtime.baseline)
+        self.assertEqual(self.runtime.adopted('precision'), self.runtime.baseline_for('precision'))
         self.assertIsNone(run['previous_champion'])
         evolution.rollback(run['id'])
         self.assertIsNone(self.runtime.champion('fixture'))
@@ -96,3 +120,16 @@ class AgentTests(unittest.TestCase):
         agent = FixtureAgent()
         agent.id = '../bad'
         with self.assertRaises(ValueError): AgentRegistry([agent])
+
+    def test_public_evolution_scope_is_an_independent_copy(self):
+        agent = self.runtime.registry.get('fixture')
+        agent.public_evolution_scope = {'core_files': ['skill.md'], 'auxiliary': {'scripts': ['run.py']}}
+        def scope(registry):
+            return next(item['evolution_scope'] for item in registry.public() if item['id'] == agent.id)
+
+        result = scope(self.runtime.registry)
+        result['core_files'].clear()
+        result['auxiliary']['scripts'].append('display-only.py')
+        expected = {'core_files': ['skill.md'], 'auxiliary': {'scripts': ['run.py']}}
+        self.assertEqual(scope(self.runtime.registry), expected)
+        self.assertEqual(scope(AgentRegistry([agent])), expected)

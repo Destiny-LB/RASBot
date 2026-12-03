@@ -5,7 +5,17 @@ import threading
 from concurrent.futures import Future, TimeoutError
 
 
+class RequestUnconfirmed(RuntimeError):
+    def __init__(self, method, future):
+        super().__init__('ACP 请求未确认：' + method)
+        self.future = future
+
+
 class Transport:
+    # Internal control waits; prompts use submit() without an execution deadline.
+    control_timeout = 5
+    session_timeout = 15
+
     def __init__(self, command, update, *, env=None):
         self.update = update
         self.lock = threading.RLock()
@@ -33,21 +43,27 @@ class Transport:
 
     def submit(self, method, params):
         with self.lock:
+            if self.pending is None:
+                raise ConnectionError("ACP transport is closed")
             self.counter += 1
             key = self.counter
             future = self.pending[key] = Future()
             try:
                 self.write(dict(id=key, method=method, params=params))
-            except RuntimeError:
+            except RuntimeError as exc:
+                if method in ('session/prompt', 'session/close', 'session/new'):
+                    raise RequestUnconfirmed(method, future) from exc
                 self.pending.pop(key, None)
                 raise
             return future
 
     def call(self, method, params):
+        future = self.submit(method, params)
         try:
-            return self.submit(method, params).result(timeout=30)
+            timeout = self.session_timeout if method in ('initialize', 'session/new', 'session/load', 'session/resume') else self.control_timeout
+            return future.result(timeout=timeout)
         except TimeoutError as exc:
-            raise RuntimeError('ACP 请求未确认：'+method) from exc
+            raise RequestUnconfirmed(method, future) from exc
 
     def read(self):
         try:
@@ -65,7 +81,7 @@ class Transport:
                         future.set_result(msg.get('result', {}))
         finally:
             with self.lock:
-                pending, self.pending = self.pending, {}
+                pending, self.pending = self.pending, None
             for future in pending.values():
                 future.set_exception(ConnectionError('ACP 会话连接中断'))
             self.process.stdout.close()

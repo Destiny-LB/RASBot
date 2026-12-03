@@ -1,26 +1,17 @@
-import json
 import os
 from pathlib import Path
 
-from .task_states import public_task_record
-
-
-DEFAULT_INSTRUCTIONS = ('You plan AI reliability experiments. State hypotheses, controls, '
-    'evidence requirements and stopping conditions. Never claim experiments were run. '
-    'Return a Chinese experiment plan. Do not reveal or request secrets.')
+from .task_management import service
+from .task_management.states import public_task_record
 
 
 class Runtime:
     def __init__(self, store, repo=None, registry=None):
         self.store = store
         self.repo = Path(repo or os.environ.get('RASBOT_PRECISION_REPO', '../PrecisionTesting-main')).resolve()
-        from .agents import AgentRegistry, PrecisionAgent, DemoAgent
-        self.registry = registry or AgentRegistry([PrecisionAgent(self.repo), DemoAgent()])
+        from .agents import AgentRegistry
+        self.registry = registry or AgentRegistry.builtins(self.repo)
         self._baselines = {}
-
-    @property
-    def baseline(self):
-        return self.baseline_for('precision')
 
     def baseline_for(self, agent_id):
         agent = self.registry.get(agent_id)
@@ -28,30 +19,13 @@ class Runtime:
             if not self._baselines.get(agent_id):
                 self._baselines[agent_id] = agent.initial_version(self)
             return self._baselines[agent_id]
-        return self.store.version({'name': 'baseline', 'agent_id': agent_id, 'instructions': DEFAULT_INSTRUCTIONS})
+        return self.store.version({'name': 'baseline', 'agent_id': agent_id})
 
     def resolve_task(self, agent, slug, version):
-        if agent.execution and (slug not in agent.catalog() or not agent.eligible(slug)):
-            raise ValueError('Select a task from this Agent catalog')
-        chosen = version or self.adopted(agent.id)
-        with self.store.connect() as c:
-            row = c.execute('SELECT body FROM versions WHERE id=?', (chosen,)).fetchone()
-        if not row:
-            raise ValueError('Unknown Harness version')
-        body = json.loads(row[0])
-        if body.get('agent_id') != agent.id:
-            raise ValueError('Harness version belongs to a different Agent')
-        return chosen, body
+        return service.resolve_task(self, agent, slug, version)
 
-    def create(self, domain, slug, version=None, *, workflow=None, request_id=None, **agent_options):
-        agent = self.registry.get(domain)
-        if hasattr(agent, 'create_task'):
-            return agent.create_task(self, slug, version, workflow=workflow, request_id=request_id,
-                                     **agent_options)
-        if workflow or agent_options:
-            raise ValueError('Agent does not provide a workflow')
-        chosen, _ = self.resolve_task(agent, slug, version)
-        return self.store.create(domain, slug, chosen, request_id=request_id)
+    def create(self, domain, slug, version=None, *, request_id=None, **agent_options):
+        return service.create(self, domain, slug, version, request_id=request_id, **agent_options)
 
     def describe(self, task):
         agent = self.registry.get(task['domain'])

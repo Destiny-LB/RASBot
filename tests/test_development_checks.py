@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 import test_development
-from rasbot.development_checks import check
+from rasbot.precision.development.acceptance import check
 
 
 class GateTests(unittest.TestCase):
@@ -16,34 +16,34 @@ class GateTests(unittest.TestCase):
         dev = run['development']
         (Path(dev['package'])/'scripts/generation/helper.py').write_text('print(2)')
         self.idle()
-        with patch.object(self.runtime.registry.get('precision'), 'validate') as validate:
-            run = self.evo.tick(run['id'])
-        validate.assert_not_called()
+        run = self.evo.tick(run['id'])
+        self.assertEqual(run['state'], 'development_ready')
+        run = self.evo.tick(run['id'])
+        self.client.session_context.return_value = [
+            {'type':'assistant','content':[
+                {'type':'tool','name':'shell','state':{'status':'completed'}},
+                {'type':'text','text':json.dumps({'passed':True,'findings':'已检查接口与边界'})}]},
+            {'type':'idle','outcome':'succeeded'}]
+        run = self.evo.tick(run['id'])
         self.assertEqual(run['state'], 'native_cell')
         self.assertIn('candidate', run)
-        self.assertFalse(run['development']['check']['generation_requested'])
         self.assertTrue(run['development']['check']['passed'])
         self.assertTrue(Path(run['development']['episodes'][-1]['context_artifact']).is_file())
 
-    def test_requested_generation_check_requires_artifacts(self):
-        run = self.evo.tick(self.ready()['id'])
-        self.idle()
-        (Path(run['development']['root'])/'check-generation').touch()
-        run = self.evo.tick(run['id'])
-        self.assertEqual(run['state'], 'development_ready')
-        self.assertNotIn('candidate', run)
-        result = run['development']['check']
-        self.assertTrue(result['generation_requested'])
-        self.assertIn('missing', result['validation']['reason'])
-        self.assertFalse(json.loads(Path(result['artifact']).read_text(encoding='utf8'))['passed'])
+    def test_missing_local_resource_is_blocked_not_candidate_defect(self):
+        run = self.ready()
+        with patch('rasbot.precision.development.acceptance.collect', side_effect=OSError('dependency unavailable')):
+            result = check(self.runtime, run['development'], None)
+        self.assertFalse(result['passed'])
+        self.assertEqual(result['reason'], 'toolchain_evidence_unavailable')
 
     def test_checker_failure_is_not_success(self):
         run = self.ready()
-        (Path(run['development']['root'])/'check-generation').touch()
-        with patch.object(self.runtime.registry.get('precision'), 'validate', side_effect=TimeoutError('test timeout')):
-            result = check(self.runtime, 'precision', run['development'], 10)
+        with patch('rasbot.precision.development.acceptance.collect', side_effect=ValueError('invalid candidate source')):
+            result = check(self.runtime, run['development'], 10)
         self.assertFalse(result['passed'])
-        self.assertIn('TimeoutError', result['error'])
+        self.assertIn('invalid candidate source', result['error'])
+        self.assertFalse(json.loads(Path(result['artifact']).read_text(encoding='utf8'))['passed'])
 
     def test_reference_does_not_expose_all_task_paths(self):
         run = self.evo.tick(self.ready()['id'])

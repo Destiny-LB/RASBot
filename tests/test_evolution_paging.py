@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from rasbot.core import Store
 from rasbot.runtime import Runtime
-from rasbot.engine_service import Service
-from rasbot.evolution import Evolution
+from rasbot.task_management.sessions import Service
+from rasbot.evolution.runner import Evolution
 
 
 class PagingTests(unittest.TestCase):

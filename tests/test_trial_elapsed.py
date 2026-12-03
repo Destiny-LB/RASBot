@@ -1,5 +1,5 @@
 import unittest
-from rasbot.trial_timing import elapsed
+from rasbot.evolution.timing import elapsed
 
 class ElapsedTests(unittest.TestCase):
     def test_duration_comes_from_terminal_event(self):

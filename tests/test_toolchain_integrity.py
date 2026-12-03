@@ -2,7 +2,7 @@ import hashlib, json, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from rasbot.toolchain_contracts import check
+from rasbot.precision.development.toolchain_contracts import check
 
 CODE='def validate_atk_structure(x):\n return ([] if isinstance(x,list) and x and isinstance(x[0],dict) and x[0].get("inputs") else ["invalid"],[])\n'
 class ToolchainIntegrityTests(unittest.TestCase):
@@ -35,13 +35,13 @@ class ToolchainIntegrityTests(unittest.TestCase):
   def run(*args,**kwargs):
    timeouts.append(kwargs['timeout']);clock[0]+=3
    return SimpleNamespace(returncode=0,stdout='[true,false,false,false,false,false]')
-  with patch('time.monotonic',side_effect=lambda:clock[0]),patch('rasbot.toolchain_contracts.subprocess.run',side_effect=run):
+  with patch('time.monotonic',side_effect=lambda:clock[0]),patch('rasbot.precision.development.toolchain_contracts.subprocess.run',side_effect=run):
    r=check(self.runtime,self.manifest,self.suite)
   self.assertEqual(timeouts,[5,2]);self.assertEqual(r['reason'],'budget_exhausted')
  def test_expired_development_does_not_dispatch(self):
-  from rasbot.development_checks import check as development_check
+  from rasbot.precision.development.acceptance import check as development_check
   runtime=SimpleNamespace(registry=SimpleNamespace(get=lambda _:self.fail('dispatched expired validation')))
-  r=development_check(runtime,'precision',{'workspace':str(self.ws),'root':str(self.root),'protected':{}},0)
+  r=development_check(runtime,{'root':str(self.root)},0)
   self.assertFalse(r['passed']);self.assertEqual(r['reason'],'budget_exhausted')
  def test_candidate_missing_function_and_syntax_error_are_behavior_failures(self):
   for code in ('x=1\n','def broken(\n'):
@@ -58,7 +58,7 @@ class ToolchainIntegrityTests(unittest.TestCase):
   self.assertEqual(r['status'],'error');self.assertEqual(r['reason'],'unclassified_probe_error')
  def test_candidate_timeout_is_not_behavior_failure(self):
   import time
-  from rasbot.toolchain_contracts import check
+  from rasbot.precision.development.toolchain_contracts import check
   self.run_probe(CODE)
   p=self.package/'scripts/verify_schema.py';p.write_text('import time\ntime.sleep(5)\n'+CODE)
   import hashlib
@@ -73,7 +73,7 @@ class ContractTests(unittest.TestCase):
   from pathlib import Path
   from types import SimpleNamespace
   from unittest.mock import patch
-  from rasbot.toolchain_contracts import check
+  from rasbot.precision.development.toolchain_contracts import check
   with tempfile.TemporaryDirectory() as temp:
    root=Path(temp);runtime=SimpleNamespace(repo=root/'repo',store=SimpleNamespace(root=root))
    manifest={'execution_root':str(root),'execution_files':{'scripts/verify_schema.py':'changed'}}
@@ -81,14 +81,21 @@ class ContractTests(unittest.TestCase):
    good=[True,False,False,False,False,False]
    for candidate,expected in [(good,True),([True]*6,False)]:
     results=[SimpleNamespace(returncode=0,stdout=json.dumps(v)) for v in [good,candidate]]
-    with patch('rasbot.toolchain_contracts.subprocess.run',side_effect=results),patch('rasbot.toolchain_contracts.intact',return_value=True),patch('rasbot.toolchain_contracts.references_intact',return_value=True):
+    with patch('rasbot.precision.development.toolchain_contracts.subprocess.run',side_effect=results),patch('rasbot.precision.development.toolchain_contracts.intact',return_value=True),patch('rasbot.precision.development.toolchain_contracts.references_intact',return_value=True):
      self.assertEqual(check(runtime,manifest,root/'suite.json')['passed'],expected)
 
 class ContractPlanTests(unittest.TestCase):
  def test_mapping_does_not_claim_semantic_validation(self):
-  from rasbot.toolchain_contracts import contract_plan
+  from rasbot.precision.development.toolchain_contracts import contract_plan
   plan=contract_plan(['scripts/create_workspace.py','prompts/prompt_template.md','openskill/02_run_atk_verification.md'])
   self.assertIn('preparation_asset_equivalence',plan['execution_checks'])
   self.assertIn('schema_positive_negative',plan['local_probes'])
   self.assertIn('hardware_workflow_effect',plan['not_validated'])
   self.assertIn('conversion_semantics',plan['not_validated'])
+
+ def test_prompt_only_change_has_no_prompt_execution_check(self):
+  from rasbot.precision.development.toolchain_contracts import contract_plan
+  plan = contract_plan(['prompts/prompt_template.md'])
+  self.assertEqual(plan['execution_checks'], [])
+  self.assertEqual(plan['local_probes'], [])
+  self.assertIn('prompt_fact_semantics', plan['not_validated'])

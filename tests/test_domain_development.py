@@ -3,10 +3,10 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, MagicMock
-from rasbot.development import prepare
-from rasbot.precision_development import observe
-from rasbot.experience import features, diagnostic
-from rasbot.execution_package import hashes
+from rasbot.evolution.development import prepare
+from rasbot.precision.development.sources import observe
+from rasbot.evolution.experience import features, diagnostic
+from rasbot.source_package import hashes
 
 
 class DomainDevelopmentTests(unittest.TestCase):

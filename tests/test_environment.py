@@ -12,8 +12,8 @@ from unittest.mock import ANY, Mock, patch
 
 import paramiko
 
-from rasbot.environment import Environment, ROLES, SMOKE, remote_call
-from rasbot.hardware import Queue, require_config
+from rasbot.precision.hardware.environment import Environment, ROLES, SMOKE, remote_call
+from rasbot.precision.hardware.atk_queue import Queue, require_config
 
 
 class TestSSHServer(paramiko.ServerInterface):
@@ -83,34 +83,35 @@ class EnvironmentTests(unittest.TestCase):
                 client = engine.client
                 client.open_session.side_effect = ["config", "config2", "config3"]
                 completed = [{"type":"user"}, route, {"type":"idle","outcome":"succeeded"}]
-                client.session_context.return_value = completed
-                client.permissions_for.return_value = [{"id":"config-request"}]
+                client.observe_turn.return_value = ('pending', [])
                 env.configure()
+                env.tick()
+                client.observe_turn.return_value = ('succeeded', completed)
                 runtime.create.return_value = "smoke"
-                with patch("rasbot.hardware.check_route", side_effect=ValueError("目标核验失败")) as probe:
+                with patch("rasbot.precision.hardware.atk_queue.check_route", side_effect=ValueError("目标核验失败")) as probe:
                     env.tick()
                     self.assertEqual(probe.call_args.args[0]["root"], "/srv/precision")
                 self.assertEqual(env.run["state"], "configuring")
-                client.session_context.return_value = [
-                    {"type":"user","text":env.run["repair_prompt"]}, route, {"type":"idle","outcome":"succeeded"}]
-                client.permissions_for.return_value = []
-                with patch("rasbot.hardware.check_route", side_effect=ValueError("目标核验失败")):
+                client.observe_turn.return_value = ('succeeded', [
+                    {"type":"user","text":env.run["repair_prompt"]}, route, {"type":"idle","outcome":"succeeded"}])
+                with patch("rasbot.precision.hardware.atk_queue.check_route", side_effect=ValueError("目标核验失败")):
                     env.tick()
                 self.assertEqual(env.run["state"], "failed")
                 runtime.create.assert_not_called()
-                client.session_context.return_value = completed
-                client.permissions_for.return_value = [{"id":"config-request"}]
+                client.observe_turn.return_value = ('pending', [])
                 env.configure()
                 client.close_session.assert_any_call("config")
-                with patch("rasbot.hardware.check_route"):
+                env.tick()
+                client.observe_turn.return_value = ('succeeded', completed)
+                with patch("rasbot.precision.hardware.atk_queue.check_route"):
                     env.tick()
                 self.assertEqual(env.run["state"], "configured")
                 runtime.create.assert_not_called()
-                with patch("rasbot.hardware.check_route", return_value="pt-expm1-npu"):
+                with patch("rasbot.precision.hardware.atk_queue.check_route", return_value="pt-expm1-npu"):
                     config = require_config(runtime.store)
                 self.assertEqual(config["queue_role"], "jump")
                 self.assertEqual(config["server"], "pt-expm1-npu")
-                with patch("rasbot.environment.remote_call", return_value=b"ok") as execute:
+                with patch("rasbot.precision.hardware.environment.remote_call", return_value=b"ok") as execute:
                     Queue(config).read_remote("pwd")
                     self.assertEqual(execute.call_args.args[1:3], ("jump","cd /srv/precision && pwd"))
                 env.start_smoke()
@@ -118,11 +119,9 @@ class EnvironmentTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     env.start_smoke()
                 runtime.create.assert_called_once_with("precision", SMOKE, request_id=ANY)
-                client.reply_permission.assert_called_with("config2", "config-request", "once")
-                runtime.store.get.return_value = {"state":"engine_running", "result":{"engine_id":"opencode", "engine_url":"fixture","session_id":"smoke-session"}}
-                client.permissions_for.return_value = [{"id":"smoke-request"}]
+                runtime.store.get.return_value = {"state":"engine_running", "result":{}}
                 env.tick()
-                client.reply_permission.assert_called_with("smoke-session", "smoke-request", "once")
+                self.assertEqual(env.run["state"], "smoke")
                 runtime.store.get.return_value = {"state":"task_succeeded","result":{}}
                 env.tick()
                 self.assertEqual(env.run["state"], "failed")
@@ -131,13 +130,14 @@ class EnvironmentTests(unittest.TestCase):
                     "delivery_status":"verified", "report_verdict":{"status":"fault"}}}
                 env.tick()
                 self.assertEqual(env.run["state"], "ready")
-                client.session_context.return_value = [{"type":"idle"}]
+                client.observe_turn.return_value = ('pending', [])
                 env.configure()
                 with self.assertRaisesRegex(ValueError, "进行中"):
                     env.disconnect(user_requested=True)
                 env.cancel_configuration()
                 self.assertTrue(all(env.public()["connected"].values()))
                 client.interrupt_session.assert_called_with("config3")
+                client.observe_turn.return_value = ('interrupted', [])
                 env.tick()
                 self.assertEqual(env.run["state"], "cancelled")
             finally:
@@ -150,11 +150,11 @@ class EnvironmentTests(unittest.TestCase):
 
 class RouteCheckTests(unittest.TestCase):
     def test_target_mismatch_blocks_the_route(self):
-        from rasbot.hardware import check_route
+        from rasbot.precision.hardware.atk_queue import check_route
         config = dict(root="/repo", bridge="bridge", server="target", queue_role="jump")
         response = b'{"server":"target","npu":"boot-a","gpu":"boot-b"}'
         with patch.object(Queue, "execute", return_value=response), patch(
-            "rasbot.environment.remote_call", side_effect=[b"boot-a", b"wrong-device"]
+            "rasbot.precision.hardware.environment.remote_call", side_effect=[b"boot-a", b"wrong-device"]
         ):
             with self.assertRaisesRegex(ValueError, "GPU"):
                 check_route(config)
@@ -166,8 +166,8 @@ class RouteCheckTests(unittest.TestCase):
             env.nodes = {role: dict(host="127.0.0.1", port=22, user="fixture") for role in ROLES}
             env.clients = dict.fromkeys(ROLES)
             results = [dict(server="npu", proven=True), dict(server="local", proven=True)]
-            with patch("rasbot.environment.remote_call", side_effect=[b'["/one"]', b'["/two"]', b'[]'] * 2), patch(
-                "rasbot.hardware.check_route", side_effect=results + [results[0], dict(server="local", proven=False)]
+            with patch("rasbot.precision.hardware.environment.remote_call", side_effect=[b'["/one"]', b'["/two"]', b'[]'] * 2), patch(
+                "rasbot.precision.hardware.atk_queue.check_route", side_effect=results + [results[0], dict(server="local", proven=False)]
             ):
                 with self.assertRaisesRegex(ValueError, "多条"):
                     env.discover_route()

@@ -4,7 +4,7 @@ from pathlib import Path
 from rasbot.core import Store
 from rasbot.agents import DemoAgent
 from rasbot.runtime import Runtime
-from rasbot.evolution_selection import Selection
+from rasbot.evolution.selection import Selection
 
 
 class SelectionTests(unittest.TestCase):
@@ -92,15 +92,21 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(second['alternative_count'], 0)
         self.assertEqual(first, self.selection.recommend(['missing'], ['missing']))
 
-    def test_precision_recommendation_uses_only_native_operators(self):
+    def test_precision_catalog_does_not_require_ssh_session(self):
         precision = Selection(self.runtime)
-        missing = precision.recommend()
-        self.assertEqual(missing['policy'], 'full-cycle')
-        self.assertEqual(missing['pool'], [])
-        self.assertIn('硬件', missing['reason'])
-        (self.runtime.store.root / 'ssh-session.json').touch()
+        self.assertFalse((self.runtime.store.root / 'ssh-session.json').exists())
+        result = precision.recommend()
+        self.assertEqual(result['policy'], 'full-cycle')
+        self.assertEqual(result['pool'], ['a', 'b'])
+        self.assertNotIn('硬件', result['reason'])
         (self.runtime.repo / 'tasks/aclnnExpm1').mkdir()
-        configured = precision.recommend()
-        self.assertIn('a', configured['pool'])
-        self.assertIn('aclnnExpm1', configured['pool'])
+        self.assertIn('aclnnExpm1', precision.recommend()['pool'])
         self.assertFalse(precision.path.exists())
+
+    def test_precision_empty_catalog_reports_missing_tasks(self):
+        from unittest.mock import patch
+        precision = Selection(self.runtime)
+        with patch.object(precision.agent, 'catalog', return_value=[]):
+            result = precision.recommend()
+        self.assertEqual(result['pool'], [])
+        self.assertEqual(result['reason'], '未找到算子任务，请检查任务目录')

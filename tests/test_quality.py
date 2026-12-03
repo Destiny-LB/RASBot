@@ -1,6 +1,6 @@
 import copy
 import unittest
-from rasbot.quality import diversity
+from rasbot.precision.quality import diversity
 
 
 class DiversityCalibration(unittest.TestCase):

@@ -1,4 +1,4 @@
-from rasbot.precision_workflow import create_workflow
+from rasbot.precision.execution.workflow import create_workflow
 import http.client
 import json
 import re
@@ -89,7 +89,7 @@ class WebAccessTests(unittest.TestCase):
         (reports / "precision_fault_report.md").unlink()
         self.assertIsNone(links())
 
-    def test_native_task_cannot_enter_generation_only_routes(self):
+    def test_precision_task_uses_workflow_stop_and_rejects_manual_execution(self):
         import json
         host = f'localhost:{self.port}'
         _, page = self.request(headers=[('Host', host)])
@@ -101,13 +101,12 @@ class WebAccessTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '端到端工作流'):
             self.runtime.advance(orphan)
         self.assertEqual(self.runtime.store.get(orphan)['state'], 'queued')
-        for route in ('advance', 'plan', 'engine/start', 'engine/repair', 'engine/sync'):
+        for route in ('plan', 'engine/start', 'engine/sync', 'engine/cancel'):
             status, response = self.request('POST', '/api/' + route,
                 [('Host', host), ('X-RASBot-Token', token)], json.dumps({'id':task}).encode())
-            self.assertEqual(status, 400)
-            self.assertIn('端到端工作流', json.loads(response)['error'])
+            self.assertEqual(status, 404)
         self.assertEqual(self.runtime.store.get(task)['state'], 'queued')
-        status, response = self.request('POST', '/api/engine/cancel',
+        status, response = self.request('POST', '/api/tasks/stop',
             [('Host', host), ('X-RASBot-Token', token)], json.dumps({'id':task}).encode())
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(response)['state'], 'cancelled')
@@ -116,10 +115,9 @@ class WebAccessTests(unittest.TestCase):
     def test_public_task_states_match_in_list_detail_and_timeline(self):
         headers = [('Host', f'localhost:{self.port}')]
         pairs = {
-            'queued': 'pending', 'preparing': 'pending', 'prepared': 'pending',
-            'engine_starting': 'running', 'panel_ready': 'pending',
-            'engine_running': 'running', 'waiting_permission': 'running',
-            'engine_unknown': 'running', 'validating': 'running',
+            'queued': 'pending', 'preparing': 'pending',
+            'engine_running': 'running',
+            'validating': 'running',
             'stopping': 'cancelling', 'cancelled': 'cancelled', 'task_succeeded': 'succeeded',
             'execution_failed': 'failed', 'preparation_failed': 'failed', 'validation_failed': 'failed',
         }

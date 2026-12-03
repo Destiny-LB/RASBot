@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from rasbot.precision_replay import replay
+from rasbot.precision.hardware.replay import replay
 
 
 class ReplayTests(unittest.TestCase):

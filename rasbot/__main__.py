@@ -5,10 +5,9 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
-from .engines.contract import owns_session
 from .core import Store
 from .runtime import Runtime
-from .task_states import public_run, public_task_record, public_trial
+from .task_management.states import public_run, public_task_record, public_trial
 
 
 def serve(runtime, port):
@@ -17,17 +16,17 @@ def serve(runtime, port):
             if hasattr(adapter, 'initial_version'):
                 runtime.baseline_for(adapter.id)
     token = secrets.token_urlsafe(32)
-    from .engine_service import Service
+    from .task_management.sessions import Service
     from .settings import Settings
     settings = Settings(runtime.store)
     engine = Service(runtime)
-    from .evolution import Evolution
+    from .evolution.runner import Evolution
     workflows = {a.id: a.workflow_driver(runtime, engine) for a in runtime.registry.adapters.values()
                  if hasattr(a, 'workflow_driver')}
     evolution = Evolution(runtime, engine)
-    from .experience import Experience
+    from .evolution.experience import Experience
     experience = Experience(runtime.store)
-    from .evolution_selection import Selection
+    from .evolution.selection import Selection
     try:
         settings.start(engine)
     except Exception:
@@ -45,6 +44,12 @@ def serve(runtime, port):
                     if hasattr(a, 'environment_service')}
     hardware_env = environments.get('precision')  # Precision settings page.
     stopping = threading.Event()
+    def clean_sessions():
+        while not stopping.wait(5):
+            settings.retry_session_releases()
+    cleanup_worker = threading.Thread(target=clean_sessions, daemon=True)
+    cleanup_worker.start()
+
     def evolve():
         while not stopping.wait(5):
             with settings.lock:
@@ -60,7 +65,7 @@ def serve(runtime, port):
                     with settings.lock:
                         evolution.tick(item['id'])
                 except Exception as error:
-                    from .evolution import LOCK
+                    from .evolution.runner import LOCK
                     with LOCK:
                         current = evolution.get(item['id'])
                         current['last_error'] = str(error)
@@ -162,13 +167,6 @@ def serve(runtime, port):
             elif path == '/api/experiences':
                 agent_id = parse_qs(urlparse(self.path).query).get('agent_id', ['precision'])[0]
                 self.reply({'experiences': experience.list(agent_id)})
-            elif path == '/api/settings/hardware/context':
-                try:
-                    ctx = hardware_env.session_context()
-                    self.reply([dict(role=m["type"], text="\n".join(p.get("text", "") for p in m.get("content", [])
-                                    if p.get("type") == "text")) for m in ctx if m.get("type") in ("user", "assistant")])
-                except (ValueError, RuntimeError, OSError) as exc:
-                    self.reply({"error": str(exc)}, 400)
             elif path == '/api/settings/hardware':
                 self.reply(hardware_env.public())
             elif path == '/api/settings':
@@ -180,7 +178,7 @@ def serve(runtime, port):
                     result = evolution.page(int(query.get('page', ['1'])[0]), int(query.get('page_size', ['5'])[0]))
                 except ValueError as e:
                     return self.reply({'error': str(e)}, 400)
-                from .meta_promotion import paired_evidence_issue
+                from .precision.promotion_evidence import paired_evidence_issue
                 runs = result['runs']
                 for run in runs:
                     adapter = runtime.registry.get(run['agent_id'])
@@ -200,18 +198,19 @@ def serve(runtime, port):
                 except ValueError as e:
                     self.reply({'error': str(e)}, 400)
             elif path == '/api/analysis':
-                from .analysis import analyze_task
+                from .task_management.analysis import analyze_task
                 try:
                     identity = parse_qs(urlparse(self.path).query).get('task_id', [''])[0]
-                    report=analyze_task(runtime.store.get(identity), runtime.repo, runtime.store.root / 'tool-deps')
+                    report=analyze_task(runtime.store.get(identity), runtime.repo, runtime.store.root / 'tool-deps',
+                                        registry=runtime.registry)
                     report['formal_evaluations']=[{'run_id':r['id'],'role':t['role'],'evaluation':t['meta_evaluation'],'decision':r.get('decision')} for r in evolution.list() for t in r['trials'] if t['task_id']==identity and t.get('meta_evaluation')]
                     self.reply(report)
                 except ValueError as e:
                     self.reply({'error': str(e)}, 400)
             elif path == '/api/versions':
-                from .version_audit import audit_versions
+                from .evolution.version_history import version_history
                 adopted = {a.id: runtime.adopted(a.id) for a in runtime.registry.adapters.values()}
-                versions = audit_versions(runtime.store, adopted, evolution.list())
+                versions = version_history(runtime.store, adopted, evolution.list())
                 versions = [v for v in versions if v['agent_id'] in runtime.registry.adapters]
                 for version in versions:
                     adapter = runtime.registry.get(version['agent_id'])
@@ -221,12 +220,6 @@ def serve(runtime, port):
                         for trial in evaluation['trials']:
                             trial['title'] = adapter.title(trial['slug'])
                 self.reply({'versions': versions})
-            elif path == '/api/settings/models':
-                from .preferences import models
-                try:
-                    self.reply({'models': models(engine.client)})
-                except Exception as e:
-                    self.reply({'error': str(e)}, 400)
             elif path == '/api/engine':
                 try:
                     info = engine.client.info()
@@ -264,17 +257,9 @@ def serve(runtime, port):
                     if not isinstance(data.get('task_key'), str) or not data['task_key'].strip():
                         raise ValueError('task_key is required')
                 if path == '/api/evolution/start':
-                    allowed = {'agent_id', 'model', 'source_ids', 'slugs', 'development'}
+                    allowed = {'agent_id', 'model', 'source_ids', 'slugs', 'development', 'evolution_goal'}
                     if data.keys() - allowed:
                         raise ValueError('Unsupported evolution settings')
-                if path in ('/api/advance', '/api/plan', '/api/engine/start', '/api/engine/repair',
-                            '/api/engine/sync', '/api/panel/open', '/api/panel/send'):
-                    task = runtime.store.get(data['id'])
-                    if task['domain'] in workflows:
-                        if path not in ('/api/panel/open', '/api/panel/send'):
-                            raise ValueError('任务由 Agent 端到端工作流自动执行和同步')
-                        if not workflows[task['domain']].panel_ready(task):
-                            raise ValueError('任务尚无可用的执行会话')
                 if path in ('/api/evolution/start','/api/settings/hardware/configure','/api/settings/hardware/smoke') or (
                         path == '/api/tasks' and agent in workflows):
                     if settings.selected not in settings.catalogs:
@@ -303,26 +288,14 @@ def serve(runtime, port):
                     if any(s not in proposed['pool'] for s in slugs):
                         raise ValueError('Evaluation task is outside the fixed pool')
                     result = evolution.create(sources, slugs, data.get('model'), agent_id,
-                                                  development=data.get('development', getattr(runtime.registry.get(agent_id), 'file_evolution', False)))
+                                                  development=data.get('development', getattr(runtime.registry.get(agent_id), 'file_evolution', False)),
+                                                  evolution_goal=data.get('evolution_goal', ''))
                     result['selection'] = {'policy': proposed['policy'],
                                            'pool': proposed['pool'], 'reason': proposed['reason'],
                                            'adjusted': sources != proposed['source_ids'] or slugs != proposed['slugs']}
                     evolution.save(result)
-                elif path in ('/api/evolution/permissions','/api/evolution/permission'):
-                    run = evolution.get(data['id'])
-                    sid = run.get('development', {}).get('session_id')
-                    if (run['state'] != 'developing' or not sid or run.get('session_id') != sid
-                            or not owns_session(engine.client, run)):
-                        raise ValueError('候选开发会话未在当前引擎运行')
-                    pending = engine.client.permissions_for(sid)
-                    if path.endswith('/permissions'):
-                        result = pending
-                    else:
-                        key, reply = data['request_id'], data['reply']
-                        if reply not in ('once','reject') or not any(p['id']==key for p in pending):
-                            raise ValueError('无效的会话权限请求')
-                        engine.client.reply_permission(sid,key,reply)
-                        result = {'accepted':True}
+                elif path == '/api/evolution/resume':
+                    result = evolution.resume(data['id'])
                 elif path == '/api/evolution/tick':
                     result = evolution.tick(data['id'])
                 elif path == '/api/evolution/cancel':
@@ -330,44 +303,27 @@ def serve(runtime, port):
                 elif path == '/api/evolution/rollback':
                     result = evolution.rollback(data['id'])
                 elif path == '/api/settings/model':
-                    from .preferences import save_model
+                    from .engines.models import save_model
                     result = save_model(runtime.store, engine.client, data['model'])
                 elif path == '/api/tasks':
                     result = {'id': runtime.create(agent, data['task_key'], data.get('version'), request_id=data.get('request_id'))}
-                elif path in ('/api/tasks/stop', '/api/engine/cancel'):
+                elif path == '/api/tasks/stop':
                     driver = workflows.get(runtime.store.get(data['id'])['domain'])
                     if driver:
                         result = driver.stop(data['id'])
-                    elif path == '/api/engine/cancel':
-                        result = engine.cancel(data['id'])
                     else:
                         raise ValueError('Agent does not provide a stoppable workflow')
                 elif path == '/api/tasks/delete':
-                    with settings.lock:
-                        result = runtime.store.delete_task(data['id'], engine.client, resolve_client=settings.client_for_session)
+                    result = runtime.store.delete_task(data['id'], engine.client, resolve_client=settings.client_for_session)
                 elif path == '/api/advance':
                     result = runtime.advance(data['id'])
-                elif path == '/api/plan':
-                    result = engine.start(data['id'], planning=True)
-                elif path == '/api/engine/start':
-                    result = engine.start(data['id'])
-                elif path == '/api/panel/open':
-                    result = engine.panel_open(data['id'])
                 elif path == '/api/panel/view':
                     result = engine.panel_view(data['id'])
                 elif path == '/api/panel/send':
                     result = engine.panel_send(data['id'], data['text'])
-                elif path == '/api/panel/permission':
-                    result = engine.panel_permission(data['id'], data['request_id'], data['reply'])
-                elif path == '/api/engine/sync':
-                    result = engine.sync(data['id'])
-                elif path == '/api/engine/repair':
-                    result = engine.repair_generation(data['id'])
                 else:
                     return self.reply({'error': 'Not found'}, 404)
-                if path in ('/api/tasks/stop', '/api/engine/cancel', '/api/advance', '/api/plan',
-                            '/api/engine/start', '/api/engine/sync', '/api/engine/repair',
-                            '/api/panel/open', '/api/panel/view') and isinstance(result, dict) and 'state' in result:
+                if path in ('/api/tasks/stop', '/api/advance', '/api/panel/view'):
                     result = public_task_record(result)
                 elif path in ('/api/evolution/start', '/api/evolution/tick', '/api/evolution/cancel', '/api/evolution/rollback'):
                     result = public_run(result)
@@ -387,6 +343,7 @@ def serve(runtime, port):
         pass
     finally:
         stopping.set()
+        cleanup_worker.join()
         settings.stop()
         for environment in environments.values():
             environment.disconnect()

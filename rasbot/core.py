@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .task_states import TASK_STATES
+from .task_management.states import TASK_STATES
 
 
 def now():
@@ -27,6 +27,21 @@ def _io_path(path):
     if name.startswith("\\\\"):
         return Path("\\\\?\\UNC\\" + name[2:])
     return Path("\\\\?\\" + name)
+
+
+def read_task(c, task):
+    """Read a task and decode its events within the caller's SQLite transaction."""
+    row = c.execute("SELECT t.*, json_extract(w.body,'$.state') AS workflow_state "
+                    "FROM tasks t LEFT JOIN task_workflows w ON w.task_id=t.id WHERE t.id=?",
+                    (task,)).fetchone()
+    if not row:
+        raise ValueError('Unknown task')
+    result = dict(row)
+    result['result'] = json.loads(result['result'])
+    result['events'] = [dict(r) for r in c.execute('SELECT * FROM events WHERE task_id=? ORDER BY seq', (task,))]
+    for event in result['events']:
+        event['payload'] = json.loads(event['payload'])
+    return result
 
 
 class Store:
@@ -99,6 +114,16 @@ class Store:
             self.event(c, identity, 'task.created', {'version': version})
         return identity
 
+    def remember_task_session(self, identity, engine, endpoint, sid):
+        """Keep session ownership even when creation finishes after the task."""
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            if not c.execute("SELECT 1 FROM tasks WHERE id=?", (identity,)).fetchone():
+                return False
+            self.event(c, identity, 'session.created',
+                       dict(engine_id=engine, engine_url=endpoint, session_id=sid))
+        return True
+
     def delete_task(self, identity, client=None, *, resolve_client=None):
         if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{32}", identity):
             raise ValueError("无效的任务 ID")
@@ -111,7 +136,7 @@ class Store:
             if row["state"] not in {"task_succeeded", "cancelled", "preparation_failed", "execution_failed", "validation_failed"} or (flow and flow["active"]):
                 raise ValueError("任务仍在执行，请在任务结束后删除")
             if flow and json.loads(flow["body"]).get("evolution_trial"):
-                raise ValueError("该任务是演进试验记录，仍属于对应的演进轮次")
+                raise ValueError("该任务是演进试验记录，仍属于对应的演进任务")
             for table in ("evolution_runs", "experiences"):
                 if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                     if c.execute(f"SELECT 1 FROM {table} WHERE instr(body, ?) LIMIT 1", (json.dumps(identity),)).fetchone():
@@ -121,7 +146,10 @@ class Store:
                 raise ValueError("任务目录指向了其他位置")
             path = _io_path(directory)
             result = json.loads(row["result"])
-            sessions = set()
+            sessions = {tuple(row) for row in c.execute(
+                "SELECT json_extract(payload,'$.engine_id'), json_extract(payload,'$.engine_url'), "
+                "json_extract(payload,'$.session_id') FROM events WHERE task_id=? AND kind='session.created'",
+                (identity,))}
             if result.get("session_id"):
                 sessions.add((result.get("engine_id"), result.get("engine_url"), result["session_id"]))
             if flow:
@@ -166,17 +194,7 @@ class Store:
 
     def get(self, task):
         with self.connect() as c:
-            row = c.execute("SELECT t.*, json_extract(w.body,'$.state') AS workflow_state "
-                            "FROM tasks t LEFT JOIN task_workflows w ON w.task_id=t.id WHERE t.id=?",
-                            (task,)).fetchone()
-            if not row:
-                raise ValueError('Unknown task')
-            result = dict(row)
-            result['result'] = json.loads(result['result'])
-            result['events'] = [dict(r) for r in c.execute('SELECT * FROM events WHERE task_id=? ORDER BY seq', (task,))]
-            for event in result['events']:
-                event['payload'] = json.loads(event['payload'])
-            return result
+            return read_task(c, task)
 
     def snapshot(self):
         with self.connect() as c:

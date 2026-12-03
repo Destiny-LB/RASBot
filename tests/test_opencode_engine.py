@@ -16,7 +16,6 @@ class OpenCodeAcpTests(unittest.TestCase):
                 client = engine.start()
                 self.assertIs(engine.start(), client)
                 launch.assert_called_once_with(['opencode', 'acp'], client.notification)
-                self.assertEqual(client.transport_name, 'acp')
                 self.assertEqual(OpenCodeEngine(Path(tmp)).client().url, client.url)
                 engine.stop()
                 launch.return_value.close.assert_called_once()
@@ -29,7 +28,7 @@ class OpenCodeAcpTests(unittest.TestCase):
             client.transport.call.return_value = {
                 'sessionId':'s', 'configOptions':[{'id':'model', 'currentValue':'p/a/b',
                     'options':[{'value':'p/a/b','name':'A','settings':{'secret':'private'}}]}]}
-            sid = client.open_session(tmp, 'test')
+            sid = client.open_session(tmp)
             self.assertEqual(client.models(), [{'providerID':'p','id':'a/b','name':'A'}])
             self.assertEqual(client.current_model(), {'providerID':'p','id':'a/b'})
             client.set_model(sid, client.current_model())

@@ -4,6 +4,7 @@ import base64
 import ctypes
 import os
 import json
+import sqlite3
 from .engines.catalog import DEFAULT_ENGINE, ENGINES, installed
 import threading
 
@@ -44,8 +45,8 @@ class Settings:
         self.store.selected_engine = ''
 
     def blocker(self):
-        from .task_states import TASK_STATES
-        from .evolution import TERMINAL
+        from .task_management.states import TASK_STATES
+        from .evolution.runner import TERMINAL
         with self.store.connect() as c:
             for row in c.execute('SELECT id,state FROM tasks'):
                 if TASK_STATES.get(row['state']) not in ('succeeded','failed','cancelled'):
@@ -54,7 +55,7 @@ class Settings:
                 for row in c.execute('SELECT body FROM evolution_runs'):
                     run = json.loads(row[0])
                     if run['state'] not in TERMINAL:
-                        return '演进轮次 '+run['id']+' 尚未结束'
+                        return '演进任务 '+run['id']+' 尚未结束'
         path = self.store.root / 'environment-setup.json'
         if path.exists() and json.loads(path.read_bytes()).get('state') in ('configuring','cancelling','smoke'):
             return '精度测试环境会话尚未结束'
@@ -152,6 +153,15 @@ class Settings:
     def client(self):
         return self.backend(self.selected).client()
 
+    def retry_session_releases(self):
+        with self.lock:
+            backends = list(self.backends.values())
+        for backend in backends:
+            try:
+                backend.client().retry_releases()
+            except (RuntimeError, OSError, ValueError, sqlite3.Error) as exc:
+                logger.warning('执行引擎会话清理将在下次重试：%s', exc)
+
     def stop(self):
         for backend in self.backends.values():
             backend.stop()
@@ -161,7 +171,7 @@ class Settings:
         return ENGINES[self.selected].label if self.selected else ''
 
     def public(self, *, refresh=False, include_models=False):
-        from .preferences import model_selection
+        from .engines.models import model_selection
         with self.lock:
             if refresh:
                 self.discover()
