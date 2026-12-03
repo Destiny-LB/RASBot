@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 from rasbot.core import Store
-from rasbot.preferences import models, save_model, model_selection
+from rasbot.engines.models import save_model, model_selection
 
 
 class PreferencesTests(unittest.TestCase):
@@ -14,7 +14,7 @@ class PreferencesTests(unittest.TestCase):
             client.require_connection = Mock()
             client.model_options = {'id':'model','currentValue':'p/a','options':[
                 {'value':'p/a', 'name':'A', 'settings':{'apiKey':'must-not-leak'}}]}
-            self.assertEqual(models(client), [{'id': 'a', 'providerID': 'p', 'name': 'A'}])
+            self.assertEqual(client.models(), [{'id': 'a', 'providerID': 'p', 'name': 'A'}])
             choice = {'id': 'a', 'providerID': 'p'}
             save_model(store, client, choice)
             self.assertEqual(model_selection(Store(directory), client.engine_id), choice)
@@ -29,7 +29,7 @@ class PreferencesTests(unittest.TestCase):
 
 class EvolutionModelTests(unittest.TestCase):
     def resolve(self, selected, available=True, requested=None):
-        from rasbot.preferences import evolution_model
+        from rasbot.engines.models import evolution_model
         with tempfile.TemporaryDirectory() as directory:
             store = Store(directory)
             client = OpenCodeClient(store.root)
@@ -53,7 +53,7 @@ class EvolutionModelTests(unittest.TestCase):
             self.resolve('p/m', available=False)
 
     def test_connection_failure_is_chinese(self):
-        from rasbot.preferences import evolution_model
+        from rasbot.engines.models import evolution_model
         from unittest.mock import Mock
         with tempfile.TemporaryDirectory() as directory:
             client = OpenCodeClient(Store(directory).root)

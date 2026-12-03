@@ -21,12 +21,12 @@ class EngineSpec:
 DEFAULT_ENGINE = 'dsh'
 
 ENGINES = {
-    'opencode': EngineSpec('OpenCode', executable, OpenCodeEngine,
-                           ('opencode.py','acp_client.py','acp_transport.py'), 'preferences.json',
-                           lambda root,sid: OpenCodeClient(root).context(sid)),
     'dsh': EngineSpec('DSH', dsh_launcher, DshEngine,
                       ('dsh.py','acp_client.py','acp_transport.py','dsh_profile.py'), 'preferences-dsh.json',
                       lambda root,sid: DshClient(root).context(sid)),
+    'opencode': EngineSpec('OpenCode', executable, OpenCodeEngine,
+                           ('opencode.py','acp_client.py','acp_transport.py'), 'preferences.json',
+                           lambda root,sid: OpenCodeClient(root).context(sid)),
     'claude': EngineSpec('Claude Code', claude_launcher, ClaudeEngine,
                         ('claude.py','adapter_launcher.py','acp_client.py','acp_transport.py'),
                         'preferences-claude.json', lambda root,sid: ClaudeClient(root).context(sid)),

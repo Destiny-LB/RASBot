@@ -13,7 +13,7 @@ def configure_queue(root):
 
 
 def mock_queue_probe(test):
-    probe = patch("rasbot.hardware.check_route")
+    probe = patch("rasbot.precision.hardware.atk_queue.check_route")
     result = probe.start()
     test.addCleanup(probe.stop)
     return result

@@ -1,6 +1,7 @@
 import copy
 import unittest
-from rasbot.analysis import traceability, diagnose, analyze_task
+from rasbot.task_management.analysis import diagnose, analyze_task
+from rasbot.precision.development.traceability import traceability
 
 
 class AnalysisTests(unittest.TestCase):
@@ -60,3 +61,8 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(result['context_status'], 'unavailable')
         self.assertEqual(result['category'], 'execution_failure')
         self.assertEqual(analyze_task(task)['quality']['status'], 'unsupported')
+
+    def test_generic_agent_uses_its_validator_reason(self):
+        task = {'id': 'test', 'domain': 'demo', 'state': 'validation_failed', 'events': [],
+                'result': {'validation': {'reason': 'fixture validation failed'}, 'error': 'other error'}}
+        self.assertEqual(analyze_task(task)['diagnosis']['validation_reason'], 'fixture validation failed')

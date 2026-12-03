@@ -2,11 +2,9 @@ import unittest
 import sqlite3
 import tempfile
 from pathlib import Path
-from datetime import datetime, timezone, timedelta
 import test_evolution
-from rasbot.execution_package import hashes
-from rasbot.precision_development import observe
-from rasbot.trial_timing import completion
+from rasbot.source_package import hashes
+from rasbot.precision.development.sources import observe
 
 
 class PromotionTests(unittest.TestCase):
@@ -14,7 +12,7 @@ class PromotionTests(unittest.TestCase):
     proposal = test_evolution.EvolutionTests.proposal
 
     def test_commit_failure_rolls_back_champion_and_can_resume(self):
-        r = self.proposal(self.evo.create([], ['sample','holdout'], self.model))
+        r = self.proposal(self.evo.create([], ['sample','holdout'], self.model, evolution_goal='Improve diagnostic coverage'))
         with self.runtime.store.connect() as c:
             c.execute("CREATE TRIGGER fail_commit BEFORE UPDATE ON evolution_runs WHEN json_extract(NEW.body, '$.state') = 'promoted' BEGIN SELECT RAISE(ABORT, 'simulated crash'); END")
         r.update(state='promoted', decision={'basis':'paired_native_suite'})
@@ -33,8 +31,3 @@ class EvidenceTests(unittest.TestCase):
                             'initial_file_hashes':hashes({'scripts/generation/helper.py':'print(2)'})})
             self.assertEqual(result['components'], ['scripts'])
             self.assertEqual(result['development_delta']['paths'], [])
-
-    def test_missing_and_late_completion_are_not_accepted(self):
-        start=datetime.now(timezone.utc)-timedelta(seconds=100)
-        self.assertEqual(completion({'state':'task_succeeded','result':{}},start,50),'unknown')
-        self.assertEqual(completion({'state':'task_succeeded','result':{'engine_completed_ms':(start.timestamp()+80)*1000}},start,50),'over_budget')

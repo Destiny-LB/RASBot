@@ -27,7 +27,7 @@ class SessionContractTests(unittest.TestCase):
             t.process.poll.return_value = None
             default = {'configOptions':[{'id':'mode','currentValue':'default'}]}
             t.call.side_effect = [{'sessionId':'s'}, default, {}, default]
-            self.assertEqual(client.open_session(directory, ''), 's')
+            self.assertEqual(client.open_session(directory), 's')
             client.active.clear()
             client.resume('s')
             expected = {'sessionId':'s','configId':'mode','value':'default'}
@@ -42,7 +42,7 @@ class SessionContractTests(unittest.TestCase):
             t.process.poll.return_value = None
             t.call.side_effect = [{'sessionId':'s'}, {'configOptions':[]}, {}]
             with self.assertRaisesRegex(RuntimeError,'未确认'):
-                client.open_session(directory, '')
+                client.open_session(directory)
             t.call.assert_called_with('session/close', {'sessionId':'s'})
             self.assertTrue(client.session('s')[1])
             t.submit.assert_not_called()
@@ -54,7 +54,7 @@ class SessionContractTests(unittest.TestCase):
         transport.call.return_value = {'sessionId':'sid', 'configOptions':[{'id':'mode','currentValue':'default'}]}
         turn = Future()
         transport.submit.return_value = turn
-        sid = acp.open_session(root, 'test')
+        sid = acp.open_session(root)
         acp.send_prompt(sid, 'inspect')
         updates = [
             {'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'res'}},
@@ -86,3 +86,23 @@ class SessionContractTests(unittest.TestCase):
             self.assertEqual(context[-2]['tokens'], {'totalTokens':12})
             last = context[-1]
             self.assertEqual((last['type'], last['outcome']), ('idle', outcome))
+
+
+class ReadOnlyPolicyTests(unittest.TestCase):
+    def test_policy_survives_restart_and_rejects_write_or_unknown_paths(self):
+        from rasbot.engines.acp_client import AcpClient
+        class Client(AcpClient):
+            engine_id = 'test-readonly'
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            client = Client(root, root)
+            client.set_tool_policy('planner', {'mode':'read_only','roots':[str(root)]})
+            restarted = Client(root, root)
+            read = {'kind':'read','locations':[{'path':str(root/'evidence.json')}]}
+            self.assertTrue(restarted.tool_permitted('planner', read))
+            self.assertFalse(restarted.tool_permitted('planner', dict(read, kind='execute')))
+            self.assertFalse(restarted.tool_permitted('planner', {'kind':'read'}))
+            self.assertFalse(restarted.tool_permitted('planner', {'kind':'read','locations':[{'path':str(root.parent/'secret')}]}))
+            self.assertTrue(restarted.tool_permitted('ordinary-task', {'kind':'execute'}))
+            restarted.set_tool_policy('planner', None)
+            self.assertTrue(Client(root, root).tool_permitted('planner', {'kind':'execute'}))

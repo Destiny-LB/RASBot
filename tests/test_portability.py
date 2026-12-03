@@ -1,4 +1,6 @@
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,3 +29,12 @@ class ExecutableDiscoveryTests(unittest.TestCase):
             os.environ['HTTPS_PROXY'] = 'http://explicit.example'
             self.assertEqual(process_environment()['HTTPS_PROXY'], 'http://explicit.example')
             registry.assert_called_once()
+
+
+class PrecisionEntryPointTests(unittest.TestCase):
+    def test_ssh_bridge_runs_as_script_outside_checkout(self):
+        from rasbot.precision.hardware import ssh_command
+        with tempfile.TemporaryDirectory() as workdir:
+            result = subprocess.run([sys.executable, ssh_command.__file__, '--help'], cwd=workdir,
+                                    capture_output=True, text=True, check=True)
+            self.assertIn('--stdin', result.stdout)

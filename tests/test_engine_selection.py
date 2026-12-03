@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 from rasbot.core import Store
 from rasbot.engines.opencode import OpenCodeClient
 from rasbot.engines.dsh import DshClient
-from rasbot.engine_service import Service
+from rasbot.task_management.sessions import Service
 from rasbot.settings import Settings
 
 
@@ -72,7 +72,9 @@ class EngineSelectionTests(unittest.TestCase):
         self.clients['opencode'].models.return_value = []
         self.settings.start(self.engine)
         self.assertEqual(self.settings.selected, 'dsh')
-        self.assertEqual([e['available'] for e in self.settings.public()['engines']], [False,True,False,False])
+        engines = self.settings.public()['engines']
+        self.assertEqual([(e['id'], e['available']) for e in engines],
+                         [('dsh', True), ('opencode', False), ('claude', False), ('codex', False)])
         self.store.create('demo','running',self.store.version({'name':'test'}))
         self.clients['opencode'].models.return_value = [{'id':'chat'}]
         self.clients['dsh'].info.side_effect = RuntimeError('offline')
@@ -80,11 +82,11 @@ class EngineSelectionTests(unittest.TestCase):
             self.settings.start(self.engine)
         self.assertEqual(self.settings.selected, 'dsh')
 
-    def test_active_round_blocks_switch_between_tasks(self):
+    def test_active_evolution_task_blocks_switch_between_tasks(self):
         with self.store.connect() as c:
             c.execute('CREATE TABLE evolution_runs(body TEXT)')
-            c.execute('INSERT INTO evolution_runs VALUES(?)',(json.dumps({'id':'round','state':'planned'}),))
-        with self.assertRaisesRegex(ValueError,'round'):
+            c.execute('INSERT INTO evolution_runs VALUES(?)',(json.dumps({'id':'evolution-task','state':'planned'}),))
+        with self.assertRaisesRegex(ValueError,'evolution-task'):
             self.settings.select(self.engine,'opencode')
         self.assertEqual(self.settings.selected,'dsh')
 
@@ -99,7 +101,7 @@ class EngineSelectionTests(unittest.TestCase):
         transport.call.return_value = {'sessionId':'owned'}
         with patch.object(client, 'require_connection'):
             client.transport = transport
-            client.new(self.store.root)
+            client.open_session(self.store.root)
         both = [{'optionId':'deny','kind':'reject_once'},
                 {'optionId':'permanent','kind':'allow_always'}, {'optionId':'yes','kind':'allow_once'}]
         for sid, options, expected in [
@@ -125,7 +127,7 @@ class EngineSelectionTests(unittest.TestCase):
         dsh.journal('sid','idle',{'outcome':'succeeded'})
         self.store.transition(task,'queued','task_succeeded',{'engine_id':'dsh','engine_url':dsh.url,'session_id':'sid'})
         service=Service(SimpleNamespace(store=self.store),SimpleNamespace(url='opencode:test',engine_id='opencode'))
-        panel=service.panel_open(task)
+        panel=service.panel_view(task)
         self.assertFalse(panel['can_send'])
         self.assertFalse(panel['can_interrupt'])
         self.assertEqual(panel['engine_id'],'dsh')

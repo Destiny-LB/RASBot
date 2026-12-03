@@ -1,11 +1,12 @@
 from engine_fixture import mock_client
-from rasbot.precision_workflow import PrecisionWorkflows, create_workflow
+from rasbot.precision.execution.workflow import PrecisionWorkflows
+from rasbot.precision.execution.workflow import create_workflow
 import tempfile
 import unittest
 from pathlib import Path
 from rasbot.core import Store
 from rasbot.runtime import Runtime
-from rasbot.task_states import public_run
+from rasbot.task_management.states import public_run
 
 
 class CoreTests(unittest.TestCase):
@@ -71,7 +72,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(trajectory['transitions'][0]['kind'], 'state.engine_running')
 
     def test_missing_checkout_does_not_register_placeholder(self):
-        self.assertIsNone(self.runtime.baseline)
+        self.assertIsNone(self.runtime.baseline_for('precision'))
         with self.store.connect() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM versions").fetchone()[0], 0)
 

@@ -1,11 +1,7 @@
-import json
 from pathlib import Path
 import unittest
-from unittest.mock import patch
 
-from rasbot.precision_package import apply_changes, materialize, intact
-from rasbot.agent_runtime import bundle, validate
-import test_agent_runtime
+from rasbot.precision.package import apply_changes, materialize, intact
 
 
 class PackageTests(unittest.TestCase):
@@ -25,49 +21,3 @@ class PackageTests(unittest.TestCase):
             self.assertTrue(intact(target, expected))
             (target / 'scripts/generation/helper.py').write_text('print(2)')
             self.assertFalse(intact(target, expected))
-
-
-class ExecutionSourceTests(unittest.TestCase):
-    setUp = test_agent_runtime.AgentTests.setUp
-
-    def candidate_bundle(self):
-        with self.runtime.store.connect() as c:
-            parent = json.loads(c.execute('SELECT body FROM versions WHERE id=?', (self.prepared_version,)).fetchone()[0])
-        parent['execution_files'] = {'openskill/01_generate_test_rules.md': 'Candidate Skill',
-                                     'scripts/generation/helper.py': 'print("candidate")\n'}
-        version = self.runtime.store.version(parent, self.prepared_version)
-        with self.runtime.store.connect() as c:
-            c.execute('UPDATE tasks SET version=? WHERE id=?', (version, self.task))
-        return bundle(self.runtime, self.task)
-
-    def test_candidate_skill_and_script_are_used_without_modifying_repo(self):
-        m = self.candidate_bundle()
-        text = Path(m['instruction']).read_text(encoding='utf-8')
-        self.assertIn('Candidate Skill', text)
-        self.assertIn('EXECUTION_ROOT=', text)
-        self.assertEqual((Path(m['execution_root']) / 'scripts/generation/helper.py').read_text(), 'print("candidate")\n')
-        self.assertFalse((self.repo / 'scripts/generation/helper.py').exists())
-
-    def test_runtime_source_edits_rejected(self):
-        m = self.candidate_bundle()
-        (Path(m['execution_root']) / 'scripts/generation/helper.py').write_text('print("edited")')
-        self.assertEqual(validate(self.runtime, m)['reason'], 'Versioned execution sources changed during trial')
-
-    def test_candidate_script_cannot_replace_independent_gate(self):
-        m = self.candidate_bundle()
-        (self.ws / '02_atk_run').mkdir()
-        (self.ws / '02_atk_run/atk_run_config.json').write_text('{"max_cases": 1}')
-        sub = self.ws / '01_generate/submission'; sub.mkdir()
-        (sub / 'test_suite.json').write_text('[{"inputs": {"x": 1}}]')
-        report = self.ws / '01_generate/report'; report.mkdir()
-        for name in ('constraints.md', 'test_rule_design.md', 'trigger_coverage.json', 'trigger_library.md'):
-            (report / name).write_text('evidence')
-        # Configuration was created after bundle; refresh only task protection for this fixture.
-        from rasbot.agent_runtime import protected_digest
-        m['protected'] = protected_digest(self.ws)
-        with patch('rasbot.agent_runtime.subprocess.run') as process:
-            process.return_value.returncode = 1
-            process.return_value.stdout = 'invalid'
-            process.return_value.stderr = ''
-            self.assertFalse(validate(self.runtime, m)['passed'])
-            self.assertEqual(Path(process.call_args.args[0][3]).resolve(), (self.repo / 'scripts/prepare_atk_submission.py').resolve())

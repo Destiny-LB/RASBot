@@ -1,8 +1,8 @@
 import tempfile
 import unittest
 from pathlib import Path
-from rasbot import execution_package as generic
-from rasbot import precision_package as precision
+from rasbot import source_package as generic
+from rasbot.precision import package as precision
 
 
 class GenericPackageTests(unittest.TestCase):

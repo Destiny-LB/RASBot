@@ -2,9 +2,9 @@ import hashlib
 import tempfile
 import unittest
 from pathlib import Path
-from rasbot.evidence import generation_integrity
-from rasbot.analysis import analyze_task
-from rasbot.agents import PrecisionAgent
+from rasbot.precision.execution.evidence import generation_integrity
+from rasbot.task_management.analysis import analyze_task
+from rasbot.precision.agent import PrecisionAgent
 
 
 class IntegrityTests(unittest.TestCase):
@@ -37,7 +37,7 @@ class IntegrityTests(unittest.TestCase):
         self.assertEqual(generation_integrity({'validation': {'passed': True}})['status'], 'not_recorded')
 
     def test_verified_workflow_completion_is_visible_in_analysis(self):
-        from rasbot.evidence import task_evidence
+        from rasbot.precision.execution.evidence import task_evidence
         self.task['workflow_state'] = 'task_succeeded'
         self.assertEqual(task_evidence(self.task)['hardware_status'], 'not_evaluated')
         self.task['result']['delivery_status'] = 'verified'

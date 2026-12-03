@@ -1,5 +1,5 @@
 import unittest
-from rasbot.risk_profile import evaluate,consistency,diversity
+from rasbot.precision.development.risk_profile import evaluate,consistency,diversity
 
 class RiskTests(unittest.TestCase):
  def case(self,values,**extra):
