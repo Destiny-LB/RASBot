@@ -75,14 +75,16 @@ class Store:
             c.close()
 
     def version(self, body, parent=None):
-        if 'execution_files' in body and 'agent_instructions' in body:
-            raise ValueError('File-based Harness versions cannot contain agent_instructions')
+        with self.connect() as c:
+            return self.insert_version(c, body, parent)
+
+    @staticmethod
+    def insert_version(c, body, parent):
         raw = json.dumps(body, ensure_ascii=False, sort_keys=True)
         identity = hashlib.sha256((str(parent) + raw).encode()).hexdigest()[:20]
-        with self.connect() as c:
-            if parent and not c.execute('SELECT 1 FROM versions WHERE id=?', (parent,)).fetchone():
-                raise ValueError('Unknown parent version')
-            c.execute('INSERT OR IGNORE INTO versions VALUES(?,?,?,?)', (identity, parent, raw, now()))
+        if parent and not c.execute('SELECT 1 FROM versions WHERE id=?', (parent,)).fetchone():
+            raise ValueError('Unknown parent version')
+        c.execute('INSERT OR IGNORE INTO versions VALUES(?,?,?,?)', (identity, parent, raw, now()))
         return identity
 
     def create(self, domain, slug, version, request_id=None, *, workflow_record=None, check_binding=None):

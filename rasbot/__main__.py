@@ -18,8 +18,12 @@ def serve(runtime, port):
     token = secrets.token_urlsafe(32)
     from .task_management.sessions import Service
     from .settings import Settings
-    settings = Settings(runtime.store)
     engine = Service(runtime)
+    environments = {a.id: a.environment_service(runtime, engine) for a in runtime.registry.adapters.values()
+                    if hasattr(a, 'environment_service')}
+    settings = Settings(runtime.store, environment_blockers=[
+        env.engine_switch_blocker for env in environments.values() if hasattr(env, 'engine_switch_blocker')
+    ])
     from .evolution.runner import Evolution
     workflows = {a.id: a.workflow_driver(runtime, engine) for a in runtime.registry.adapters.values()
                  if hasattr(a, 'workflow_driver')}
@@ -40,8 +44,6 @@ def serve(runtime, port):
                     raise RuntimeError('无法加载执行引擎，请在平台设置中重新配置。')
             engine.client = Unavailable()
 
-    environments = {a.id: a.environment_service(runtime, engine) for a in runtime.registry.adapters.values()
-                    if hasattr(a, 'environment_service')}
     hardware_env = environments.get('precision')  # Precision settings page.
     stopping = threading.Event()
     def clean_sessions():
@@ -190,10 +192,7 @@ def serve(runtime, port):
             elif path == '/api/evolution/recommendation':
                 try:
                     agent_id = parse_qs(urlparse(self.path).query).get('agent_id', ['precision'])[0]
-                    query = parse_qs(urlparse(self.path).query, keep_blank_values=True)
-                    previous_sources = query.get('source_id', []) if query.get('rotate') == ['1'] else None
-                    previous_slugs = query.get('slug', []) if previous_sources is not None else None
-                    selection = Selection(runtime, agent_id).recommend(previous_sources, previous_slugs)
+                    selection = Selection(runtime, agent_id).recommend()
                     self.reply(dict(selection, source_choices=[public_task_record(t) for t in selection['source_choices']]))
                 except ValueError as e:
                     self.reply({'error': str(e)}, 400)
@@ -257,7 +256,7 @@ def serve(runtime, port):
                     if not isinstance(data.get('task_key'), str) or not data['task_key'].strip():
                         raise ValueError('task_key is required')
                 if path == '/api/evolution/start':
-                    allowed = {'agent_id', 'model', 'source_ids', 'slugs', 'development', 'evolution_goal'}
+                    allowed = {'agent_id', 'model', 'source_ids', 'slugs', 'evolution_goal'}
                     if data.keys() - allowed:
                         raise ValueError('Unsupported evolution settings')
                 if path in ('/api/evolution/start','/api/settings/hardware/configure','/api/settings/hardware/smoke') or (
@@ -282,20 +281,9 @@ def serve(runtime, port):
                     result = settings.select(engine, data.get('engine_id'))
                 elif path == '/api/evolution/start':
                     agent_id = data.get('agent_id', 'precision')
-                    proposed = Selection(runtime, agent_id).recommend()
-                    sources = data.get('source_ids', proposed['source_ids'])
-                    slugs = data.get('slugs', proposed['slugs'])
-                    if any(s not in proposed['pool'] for s in slugs):
-                        raise ValueError('Evaluation task is outside the fixed pool')
+                    sources, slugs = Selection(runtime, agent_id).start_inputs(data)
                     result = evolution.create(sources, slugs, data.get('model'), agent_id,
-                                                  development=data.get('development', getattr(runtime.registry.get(agent_id), 'file_evolution', False)),
-                                                  evolution_goal=data.get('evolution_goal', ''))
-                    result['selection'] = {'policy': proposed['policy'],
-                                           'pool': proposed['pool'], 'reason': proposed['reason'],
-                                           'adjusted': sources != proposed['source_ids'] or slugs != proposed['slugs']}
-                    evolution.save(result)
-                elif path == '/api/evolution/resume':
-                    result = evolution.resume(data['id'])
+                                              evolution_goal=data.get('evolution_goal', ''))
                 elif path == '/api/evolution/tick':
                     result = evolution.tick(data['id'])
                 elif path == '/api/evolution/cancel':

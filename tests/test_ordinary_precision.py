@@ -181,6 +181,51 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             self.assertIn("真机作业开始执行", labels)
             self.assertNotIn("聚焦诊断作业提交", labels)
 
+    def test_delivery_checks_each_reported_round_independent_of_its_name(self):
+        from rasbot.precision.execution.driver import assess_delivery, observe
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            ws = root / "workspace/sample"
+            report = ws / "03_report"
+            report.mkdir(parents=True)
+            (report / "precision_fault_report.md").write_text("fault")
+            (report / "job.json").write_text('{"job_id":"official","status":"completed"}')
+            run = dict(root=str(root), workspace=str(ws), trials=[{}])
+            counts = dict(accuracy_pass=0, accuracy_false=3, total_cases=3,
+                          execution_success=3, execution_error=0, accuracy_unavailable=0)
+            def evaluate(rounds, **extra):
+                data = dict(atk_observed=counts, verdict={"status":"fault"}, rounds=rounds, **extra)
+                (report / "analysis.json").write_text(json.dumps(data))
+                result = observe(run)
+                assess_delivery(run, result)
+                return result
+
+            for round_record, state in (
+                ({"status":"failed"}, "failed"),
+                ({"status":"running"}, "incomplete"),
+                ({"planned":5, "atk_observed":counts}, "incomplete"),
+                ({"queue_job_id":"unconfirmed"}, "unknown"),
+                ({"planned":3}, "unknown"),
+            ):
+                with self.subTest(round_record=round_record):
+                    result = evaluate({"first":{"atk_observed":counts}, "arbitrary":round_record,
+                                       "retry":{"status":"completed"}})
+                    self.assertEqual(result["delivery_status"], "insufficient")
+                    self.assertEqual(result["execution_rounds"][1]["state"], state)
+                    self.assertIn("arbitrary", result["delivery_reason"])
+            recheck = {"total":3, "success":3, "pass":0, "fail":3}
+            self.assertEqual(evaluate({"third":{"queue_job_id":"official","queue_status":"running"},
+                                       "optional":{"status":"not_started"}},
+                                      focused_recheck=recheck)["delivery_status"], "verified")
+            recheck["success"] = 2
+            self.assertIn("focused_recheck", evaluate({}, focused_recheck=recheck)["delivery_reason"])
+            (report / "receipts").mkdir()
+            (report / "receipts/failure.json").write_text('{"job_id":"third-job","status":"failed"}')
+            result = evaluate({"third":{"queue_job_id":"third-job","status":"completed"}})
+            self.assertIn("third-job", result["jobs"])
+            self.assertIn("third", result["delivery_reason"])
+            self.assertEqual(result["execution_rounds"][0]["state"], "failed")
+
     def test_hardware_milestones_are_independent_of_job_purpose_and_count(self):
         from rasbot.precision.execution.workflow import workspace_trace
         with tempfile.TemporaryDirectory() as tmp:
@@ -356,7 +401,7 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             source = repo / relative
             _io_path(source.parent).mkdir(parents=True)
             _io_path(source).write_bytes(b"original")
-            sibling = repo / "tasks/other-operator-v2"
+            sibling = repo / "tasks/other-operator-extra"
             sibling.mkdir()
             (sibling / "input.json").touch()
             (repo / "tasks/requirements.md").touch()
@@ -364,7 +409,7 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             self.assertGreater(len(str(tree / relative)), 260)
             try:
                 self.assertEqual(adopted_execution_tree(repo, tree, dict.fromkeys(CORE, "# snapshot"), "other-operator"), tree)
-                self.assertFalse((tree / "tasks/other-operator-v2").exists())
+                self.assertFalse((tree / "tasks/other-operator-extra").exists())
                 self.assertTrue((tree / "tasks/requirements.md").is_file())
                 target = _io_path(tree / relative)
                 self.assertEqual(target.read_bytes(), b"original")
@@ -458,7 +503,7 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                 self.assertEqual([c[0] for c in client.method_calls], ["open_session", "send_prompt", "session_context"])
                 self.assertEqual("report_url" in driver.detail(tid), has_report)
                 if has_report:
-                    self.assertEqual(task["result"]["report_verdict"], {"status": "fault"})
+                    self.assertNotIn("report_verdict", task["result"])
                     self.assertNotIn("observed", store.get(tid)["result"])
                     self.assertEqual(json.loads((report / "analysis.json").read_bytes())["verdict"]["status"], "fault")
                     self.assertFalse((store.root / "runs" / tid / "report").exists())
@@ -489,22 +534,22 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             engine.client.open_session.return_value = "example"
             configure_queue(store.root)
             original = runtime.create("precision", "sample")
-            overlay = {name: "# candidate" for name in CORE}
-            overlay["scripts/common/new.py"] = "# added"
-            overlay["scripts/create_workspace.py"] = (
+            candidate_files = {name: "# candidate" for name in CORE}
+            candidate_files["scripts/common/new.py"] = "# added"
+            candidate_files["scripts/create_workspace.py"] = (
                 "from pathlib import Path\nimport sys\n"
                 "p=Path(sys.argv[sys.argv.index('--workspace-root')+1])/'candidate-ws'\n"
                 "p.mkdir(); print(p)\n")
             base = runtime.baseline_for('precision')
-            candidate = store.version({"agent_id": "precision", "execution_files": overlay}, base)
+            candidate = store.version({"agent_id": "precision", "execution_files": candidate_files}, base)
             self.assertEqual(store.get(runtime.create("precision","sample"))["version"], store.get(original)["version"])
             evolution = Evolution(runtime, engine)
             with store.connect() as c:
                 c.execute("INSERT INTO evolution_runs VALUES(?,?,?)", ('evolution-task', '{}', 'now'))
             evolution.save(dict(id="evolution-task", agent_id="precision", state="promoted", baseline=base,
                                 candidate=candidate, timeline=[], trials=[], evaluator_id="test", created="now",
-                                policy={"promotion_policy":"precision-suite","hardware":{"protocol":"native-cycle"}},
-                                decision={"basis":"paired_native_suite"}), adopt=True)
+                                policy={"promotion_policy":"precision-qeg","hardware":{"protocol":"native-cycle"}},
+                                decision={"basis":"native-dfj-redlines"}), adopt=True)
             tid = runtime.create("precision", "sample")
             self.assertEqual(store.get(tid)["version"], candidate)
             evolution.rollback("evolution-task")

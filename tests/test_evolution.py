@@ -1,3 +1,4 @@
+from rasbot.evolution.engine_development import source_version
 from hardware_fixture import configure_queue, mock_queue_probe
 import json
 import shutil
@@ -32,127 +33,170 @@ class EvolutionTests(unittest.TestCase):
         (self.repo / 'openskill/01_generate_test_rules.md').write_text('Write report/constraints.md')
         (self.repo / 'scripts/generation').mkdir(parents=True)
         (self.repo / 'scripts/generation/helper.py').write_text('print(1)\n')
-        (self.repo / 'scripts/verify_precision_report.py').write_text('# test verifier')
         store = Store(root / 'state')
         configure_queue(store.root)
+        for slug in ('ops-math-v910-aclnnLog1p', 'ops-nn-v910-aclnnScatterAdd'):
+            (self.repo / 'tasks' / slug).mkdir()
+        tasks = [dict(slug='ops-math-v910-aclnnLog1p', kind='normal', atol=.001, reference='fixture'),
+                 dict(slug='ops-nn-v910-aclnnScatterAdd', kind='known_defect', reference='fixture')]
+        (store.root / 'precision-benchmark.json').write_text(json.dumps(dict(
+            schema='precision-benchmark', tasks=tasks,
+            fixed=dict(normal=['ops-math-v910-aclnnLog1p'], known_defect=['ops-nn-v910-aclnnScatterAdd']))))
         self.runtime = Runtime(store, self.repo)
         self.task = store.create('precision', 'sample', self.runtime.baseline_for('precision'))
-        store.transition(self.task, 'queued', 'task_succeeded', {'validation': {'passed': True}})
+        store.transition(self.task, 'queued', 'task_succeeded', {'session_id':'historical-session','validation': {'passed': True}})
         self.evo = Evolution(self.runtime, Service(self.runtime, self.client))
         self.model = {'id': 'fixed', 'providerID': 'test'}
 
     def test_tick_and_cancel_reject_another_engine_at_same_address(self):
-        run = self.evo.create([], ['sample', 'holdout'], self.model, evolution_goal='Improve diagnostic coverage')
+        run = self.evo.create([self.task], ['holdout'], self.model, evolution_goal='Improve diagnostic coverage')
         self.client.engine_id = 'dsh'
         for action in (self.evo.tick, self.evo.cancel):
             with self.subTest(action=action.__name__), self.assertRaisesRegex(ValueError, 'different engine'):
                 action(run['id'])
         self.assertEqual(self.evo.get(run['id'])['state'], run['state'])
 
-    def test_formal_run_starts_with_current_precision_benchmark(self):
-        run = self.evo.create([], ["sample", "holdout"], self.model, evolution_goal='Improve diagnostic coverage')
-        self.assertEqual(run["state"], "diagnosis_pending")
-        self.assertEqual(run["policy"]["promotion_policy"], "precision-suite")
+    def test_run_starts_from_selected_history_without_new_execution(self):
+        run = self.evo.create([self.task], ["holdout"], self.model, evolution_goal='Improve diagnostic coverage')
+        self.assertEqual(run["state"], "planned")
+        self.assertEqual(run["trials"], [])
+        self.assertEqual(run["evidence"][0]["version"], self.runtime.store.get(self.task)["version"])
+        self.assertEqual(run["policy"]["promotion_policy"], "precision-qeg")
 
-    def test_archived_failure_distinguishes_diagnosis_and_paired_evaluation(self):
+    def test_archived_evaluation_failure_keeps_historical_diagnosis(self):
         from rasbot.evolution.experience import Experience
         from rasbot.precision.execution.workflow import PrecisionWorkflows
+        run=self.create()
+        evidence=run['evidence']
+        run=self.deliver_candidate(run)
+        self.assertEqual(run['trials'][-1]['role'],'baseline')
+        PrecisionWorkflows(self.runtime,self.evo.engine).stop(run['trials'][-1]['task_id'],from_evolution=True)
+        failed=self.evo.tick(run['id'])
+        self.assertEqual(failed['state'],'inconclusive')
+        self.assertEqual(Experience(self.runtime.store).list('precision')[0]['failure_stage'],'evaluation')
 
-        workflow = PrecisionWorkflows(self.runtime, self.evo.engine)
-        for stage in ('diagnosis', 'evaluation'):
-            with self.subTest(stage=stage):
-                run = self.evo.create([], ['sample', 'holdout'], self.model, evolution_goal='Improve diagnostic coverage')
-                run = self.evo.tick(run['id'])
-                if stage == 'evaluation':
-                    # Enter proposal processing with the baseline trial retained.
-                    run = self.proposal(run)
-                    self.assertEqual(run['trials'][-1]['role'], 'candidate')
-                workflow.stop(run['trials'][-1]['task_id'], from_evolution=True)
-                failed = self.evo.tick(run['id'])
-                self.assertEqual(failed['state'], 'inconclusive')
-                archived = Experience(self.runtime.store).list('precision')[0]
-                self.assertEqual(archived['run_id'], run['id'])
-                self.assertEqual(archived['failure_stage'], stage)
-                self.assertEqual(archived['diagnostic']['stage'], stage)
+    def test_independent_evaluation_count_is_one_or_two(self):
+        for slug in ('other','another'):
+            (self.repo/'tasks'/slug).mkdir()
+            (self.repo/'prompts'/(slug+'.md')).write_text('Evaluation task')
+        with self.assertRaisesRegex(ValueError,'1～2'):
+            self.evo.create([self.task],['holdout','other','another'],self.model,evolution_goal='coverage')
+        run=self.evo.create([self.task],['holdout','other'],self.model,evolution_goal='coverage')
+        self.assertEqual(len(run['benchmark']['tasks']), 4)
 
-    def test_precision_accepts_four_independent_evaluation_tasks(self):
-        slugs = ['sample', 'holdout', 'other', 'another', 'fourth']
-        for slug in slugs[2:]:
+
+    def test_missing_fixed_task_blocks_selection_and_start(self):
+        from rasbot.evolution.selection import Selection
+        selection = Selection(self.runtime)
+        missing = 'ops-nn-v910-aclnnScatterAdd'
+        available = [s for s in selection.agent.catalog() if s != missing]
+        request = {'source_ids': [self.task], 'slugs': ['holdout']}
+        with patch.object(selection.agent, 'catalog', return_value=available):
+            choices = selection.recommend()
+            self.assertFalse(choices['benchmark_ready'])
+            self.assertFalse(choices['ready'])
+            self.assertIn(missing, choices['reason'])
+            for inputs in (request, {'source_ids': [self.task]}):
+                with self.assertRaisesRegex(ValueError, missing):
+                    selection.start_inputs(inputs)
+            with self.assertRaisesRegex(ValueError, missing):
+                self.evo.create([self.task], ['holdout'], self.model, evolution_goal='coverage')
+        self.assertEqual(self.evo.list(), [])
+
+    def test_unreadable_benchmark_reports_same_reason_for_all_start_paths(self):
+        from rasbot.evolution.selection import Selection
+        selection = Selection(self.runtime)
+        with patch('pathlib.Path.read_text', side_effect=PermissionError('read denied')):
+            choices = selection.recommend()
+            self.assertFalse(choices['ready'])
+            self.assertIn('无法读取 benchmark', choices['reason'])
+            for inputs in ({'source_ids': [self.task], 'slugs': ['holdout']}, {'source_ids': [self.task]}):
+                with self.assertRaises(ValueError) as error:
+                    selection.start_inputs(inputs)
+                self.assertEqual(str(error.exception), choices['reason'])
+
+    def test_fixed_operator_history_can_start_precision_evolution(self):
+        from rasbot.evolution.selection import Selection
+        slug = 'ops-math-v910-aclnnLog1p'
+        store = self.runtime.store
+        task = store.create('precision', slug, store.get(self.task)['version'])
+        store.transition(task, 'queued', 'task_succeeded', {'session_id': 'log1p-history'})
+        choices = Selection(self.runtime).recommend()
+        self.assertNotIn(slug, choices['pool'])
+        selection = Selection(self.runtime)
+        with patch('rasbot.precision.selection.choice', side_effect=AssertionError('unexpected draw')):
+            sources, slugs = selection.start_inputs({'source_ids': [task], 'slugs': ['holdout']})
+            with self.assertRaisesRegex(ValueError, '可用范围'):
+                selection.start_inputs({'source_ids': [task], 'slugs': [slug]})
+        run = self.evo.create(sources, slugs, self.model, evolution_goal='coverage')
+        self.assertEqual(run['slugs'], [slug, 'ops-nn-v910-aclnnScatterAdd', 'holdout'])
+
+    def test_precision_requires_selected_history(self):
+        with self.assertRaisesRegex(ValueError, '已结束'):
+            self.evo.create([], ['holdout'], self.model, evolution_goal='Improve diagnostic coverage')
+
+    def test_independent_selection_rejects_conflicts_and_preserves_order(self):
+        from rasbot.precision.evaluation import protocol
+
+        for slug in ('second-diagnosis', 'second-holdout'):
             (self.repo / 'tasks' / slug).mkdir()
-            (self.repo / 'prompts' / (slug + '.md')).write_text('Evaluation task')
-        run = self.evo.create([], slugs, self.model, evolution_goal='Improve diagnostic coverage')
-        self.assertEqual(run['slugs'], slugs)
-        self.assertEqual(run['policy']['max_trials'], 10)
-        self.assertNotIn('trial_seconds', run['policy'])
-
-    def test_precision_rejects_historical_task_injection(self):
-        with self.assertRaisesRegex(ValueError, 'current baseline'):
-            self.evo.create([self.task], ['sample', 'holdout'], self.model, evolution_goal='Improve diagnostic coverage')
+            (self.repo / 'prompts' / (slug + '.md')).write_text(slug)
+        store = self.runtime.store
+        second = store.create('precision', 'second-diagnosis', store.get(self.task)['version'])
+        store.transition(second, 'queued', 'task_succeeded', {'session_id': 'second-session'})
+        selected = ['second-holdout', 'holdout']
+        with self.assertRaisesRegex(ValueError, '不能与所选历史任务'):
+            self.evo.create([self.task, second], ['second-diagnosis', 'holdout'], self.model, evolution_goal='coverage')
+        self.assertEqual(self.evo.list(), [])
+        created = self.evo.create([self.task, second], selected, self.model, evolution_goal='coverage')
+        run = self.evo.get(created['id'])
+        self.assertEqual(run['slugs'], ['ops-math-v910-aclnnLog1p', 'ops-nn-v910-aclnnScatterAdd', 'second-holdout', 'holdout'])
+        self.assertEqual(run['independent_slugs'], ['second-holdout', 'holdout'])
+        from rasbot.precision.benchmark import scoring
+        with patch.object(scoring, 'evaluate') as score:
+            protocol.score(run)
+            score.assert_called_once_with(run['trials'], run['benchmark'])
 
     def create(self):
-        run = self.evo.create([], ['sample', 'holdout'], self.model, evolution_goal='Improve diagnostic coverage')
-        run.update(state='planned', stage='proposal')
+        run = self.evo.create([self.task], ['holdout'], self.model, evolution_goal='Improve diagnostic coverage')
+        run.update(state='planned', stage='development')
         return self.evo.save(run)
 
-    def test_missing_mode_stops_before_proposal_session(self):
-        for field in ('file_evolution', 'development_enabled'):
-            with self.subTest(field=field):
-                run = self.create()
-                del run[field]
-                self.evo.save(run)
-                calls = len(self.client.method_calls)
-                result = self.evo.tick(run['id'])
-                self.assertEqual(result['state'], 'inconclusive')
-                self.assertIn(field, result['reason'])
-                self.assertEqual(len(self.client.method_calls), calls)
 
-    def proposal(self, run, extra=None):
-        # Begin this proposal unit test at the persisted post-diagnosis boundary.
-        run.update(state='planned', stage='proposal', evidence=[{'task_id': self.task, 'slug': 'sample', 'source': 'current_baseline'}])
+    def deliver_candidate(self, run):
+        from rasbot.source_package import hashes
+        run.update(state='planned', stage='development', evidence=[{'task_id':self.task,'slug':'sample'}])
         self.evo.save(run)
-        self.evo.tick(run['id'])
-        proposal = {'diagnosis': 'tool failures', 'meta_evaluation': 'Coverage is not validated by counts.'}
-        if not run['development_enabled']:
-            proposal['file_changes'] = {'prompts/fragments/diagnosis.md': 'Check the native task evidence.'}
-        if extra:
-            proposal.update(extra)
-        self.client.session_context.return_value = [{'type': 'assistant', 'content': [{'type': 'text', 'text': json.dumps(proposal)}]}, {'type': 'idle', 'outcome': 'succeeded'}]
+        run=self.evo.tick(run['id'])
+        run=self.evo.tick(run['id'])
+        dev=run['development']
+        (Path(dev['package'])/'scripts/generation/helper.py').write_text('print(2)')
+        files=self.runtime.registry.get('precision').collect_development(dev)
+        result={'status':'completed','developer_id':'dev','checker_id':'check','review':{'status':'passed','findings':'checked','version':source_version(files)},'delegation_tool_ids':['task-1']}
+        self.client.session_context.return_value=[{'type':'assistant','content':[{'type':'tool','name':'Task','toolCallId':'task-1','state':{'status':'completed'}},{'type':'text','text':json.dumps(result)}]}, {'type':'idle','outcome':'succeeded'}]
+        frozen = self.evo.tick(run['id'])
+        self.assertEqual(frozen['state'], 'evaluating')
+        self.assertEqual(frozen['trials'], [])
         return self.evo.tick(run['id'])
 
-    def test_source_proposal_preserves_verbatim_execution_evidence(self):
-        run = self.create()
-        evidence = 'Only propose an overlay.'
-        run['evidence'] = [{'observation': evidence}]
-        self.evo.save(run)
-        self.evo.tick(run['id'])
-        prompt = self.client.send_prompt.call_args.args[1]
-        self.assertIn(json.dumps({'observation': evidence}), prompt)
-        self.assertIn('scripts/verify_schema.py', prompt)
-
     def test_candidate_is_immutable_child_and_meta_advisory(self):
-        r = self.proposal(self.create())
+        r = self.deliver_candidate(self.create())
         self.assertEqual(len(r['trials']), 1)
         with self.runtime.store.connect() as c:
             child = c.execute('SELECT parent,body FROM versions WHERE id=?', (r['candidate'],)).fetchone()
+            baseline = json.loads(c.execute('SELECT body FROM versions WHERE id=?', (r['baseline'],)).fetchone()[0])
         self.assertEqual(child[0], r['baseline'])
+        candidate = json.loads(child[1])
+        self.assertNotEqual(candidate['execution_files'], baseline['execution_files'])
+        self.assertEqual(dict(candidate, execution_files=baseline['execution_files']), baseline)
         self.assertNotIn('meta_evaluation', json.loads(child[1]))
-        self.assertEqual(r['policy']['max_trials'], 2 * len(r['slugs']))
         prompt = self.client.send_prompt.call_args.args[1]
-        self.assertNotIn('parent_execution_overlay', prompt)
-        self.assertNotIn('agent_instructions', prompt)
-        self.assertNotIn('agent_instructions', json.loads(child[1]))
+        self.assertTrue(json.loads(child[1])['execution_files'])
         self.assertNotIn('You plan AI reliability experiments.', prompt)
 
 
 
 
-    def test_file_proposal_rejects_external_instructions_and_empty_patch(self):
-        for extra in ({'agent_instructions': 'external'}, {'file_changes': {}}):
-            run = self.proposal(self.create(), extra=extra)
-            self.assertIn('proposal_errors', run)
-            self.assertNotIn('candidate', run)
-            run.update(state='failed')
-            self.evo.save(run)
 
     def test_changed_inputs_invalidate_experiment(self):
         (self.repo / 'tasks/sample/config').write_text('old')
@@ -183,7 +227,7 @@ class EvolutionTests(unittest.TestCase):
         for relative in ('evolution/runner.py', 'evolution/trials.py', 'task_management/service.py',
                          'task_management/lifecycle.py', 'precision/execution/driver.py', 'precision/execution/workflow.py',
                          'task_management/sessions.py', 'task_management/analysis.py',
-                         'engines/contract.py', 'engines/acp_client.py', 'engines/models.py', 'precision/development/check_budget.py',
+                         'engines/contract.py', 'engines/acp_client.py', 'engines/models.py', 'precision/development/command_timeouts.py',
                          f"engines/{r['engine_id']}.py"):
             self.assertTrue((snapshot / relative).is_file(), relative)
 
@@ -191,18 +235,18 @@ class EvolutionTests(unittest.TestCase):
         import inspect
         from rasbot.evolution import runner
         from rasbot.evolution.experience import Experience
-        from rasbot.precision import trial_protocol
+        from rasbot.precision.evaluation import protocol
         source = Path(runner.__file__).resolve().parents[1]
         package = self.repo.parent / 'package'
         shutil.copytree(source, package,
                         ignore=shutil.ignore_patterns('__pycache__', '*.html'))
         with patch.object(runner, '__file__', str(package / 'evolution/runner.py')):
-            run = self.evo.create([], ['sample', 'holdout'], self.model, evolution_goal='Improve diagnostic coverage')
+            run = self.evo.create([self.task], ['holdout'], self.model, evolution_goal='Improve diagnostic coverage')
         (package / 'evolution/selection.py').write_text('# changed task recommendation')
         self.assertTrue(self.evo.unchanged(run))
-        started = self.evo.tick(run['id'])
+        started = self.deliver_candidate(run)
         self.assertEqual(len(started['trials']), 1)
-        for function in (Experience.list, trial_protocol.pool, trial_protocol.recommend):
+        for function in (Experience.list, protocol.pool, protocol.recommend):
             with self.subTest(function=function.__name__):
                 relative = Path(inspect.getfile(function)).resolve().relative_to(source)
                 with (package / relative).open('a', encoding='utf-8') as module:
@@ -210,23 +254,23 @@ class EvolutionTests(unittest.TestCase):
                 current = self.evo.tick(run['id'])
                 self.assertEqual(current['state'], 'native_cell')
                 self.assertEqual(current['trials'], started['trials'])
-        (package / 'precision/benchmark/scoring.py').write_text('# changed benchmark')
+        (package / 'precision/benchmark/observations.py').write_text('# changed benchmark')
         stopped = self.evo.tick(run['id'])
         self.assertEqual(stopped['state'], 'inconclusive')
         self.assertEqual(stopped['reason'], 'Pinned evaluator or task assets changed')
 
     def test_invalid_evaluator_declaration_creates_no_snapshot(self):
-        from rasbot.precision import trial_protocol
-        absolute = Path(trial_protocol.__file__).resolve().as_posix()
+        from rasbot.precision.evaluation import protocol
+        absolute = Path(protocol.__file__).resolve().as_posix()
         for name in ('precision/../agents.py', absolute):
-            with self.subTest(name=name), patch.object(trial_protocol, 'evaluator_modules', (name,)):
+            with self.subTest(name=name), patch.object(protocol, 'evaluator_modules', (name,)):
                 with self.assertRaisesRegex(ValueError, 'Invalid evaluator module path'):
-                    self.evo.create([], ['sample', 'holdout'], self.model, evolution_goal='Improve diagnostic coverage')
+                    self.evo.create([self.task], ['holdout'], self.model, evolution_goal='Improve diagnostic coverage')
         self.assertEqual(self.evo.list(), [])
         self.assertFalse(list((self.runtime.store.root / 'evolution').glob('*/evaluator-snapshot')))
 
     def test_integrity_failure_stops_active_trial(self):
-        r = self.proposal(self.create())
+        r = self.deliver_candidate(self.create())
         t = r['trials'][0]['task_id']
         self.runtime.store.transition(t, 'queued', 'engine_running', {})
         (self.repo / 'prompts/sample.md').write_text('changed')
@@ -239,37 +283,15 @@ class EvolutionTests(unittest.TestCase):
             stop.assert_called_once()
         self.assertEqual(self.evo.tick(r['id'])['state'], 'inconclusive')
 
-    def test_uncertain_prompt_is_not_replayed(self):
-        r = self.create(); self.client.send_prompt.side_effect = RuntimeError('response lost')
-        with self.assertRaises(RuntimeError): self.evo.tick(r['id'])
-        self.assertEqual(self.evo.tick(r['id'])['state'], 'proposal_unknown')
-        self.assertEqual(self.client.send_prompt.call_count, 1)
 
     def test_rejects_unresolved_model_and_duplicate_operators(self):
         self.client.current_model = Mock(side_effect=ValueError('无法确定执行引擎当前使用的模型'))
-        with self.assertRaises(ValueError): self.evo.create([], ['sample', 'holdout'], evolution_goal='Improve diagnostic coverage')
-        with self.assertRaisesRegex(ValueError, '不同的独立评测算子'):
-            self.evo.create([], ['sample', 'sample'], self.model, evolution_goal='Improve diagnostic coverage')
+        with self.assertRaises(ValueError): self.evo.create([self.task], ['holdout'], evolution_goal='Improve diagnostic coverage')
+        with self.assertRaisesRegex(ValueError, '独立验证算子'):
+            self.evo.create([self.task], ['sample', 'sample'], self.model, evolution_goal='Improve diagnostic coverage')
 
-    def test_planner_read_tool_is_allowed(self):
-        r = self.create(); self.evo.tick(r['id'])
-        self.client.session_context.return_value = [{'type':'assistant','content':[
-            {'type':'tool','name':'read','state':{'kind':'read','status':'completed'}}]}]
-        self.assertEqual(self.evo.tick(r['id'])['state'], 'proposing')
-        self.client.set_tool_policy.assert_called_once()
 
-    def test_proposer_tool_call_rejected(self):
-        r = self.create(); self.evo.tick(r['id'])
-        self.client.session_context.return_value = [{'type': 'assistant', 'content': [{'type': 'tool', 'name': 'shell'}]}]
-        self.assertEqual(self.evo.tick(r['id'])['state'], 'failed')
 
-    def test_proposal_has_no_elapsed_time_limit(self):
-        r = self.evo.tick(self.create()['id'])
-        r['started'] = '2000-01-01T00:00:00+00:00'
-        self.evo.save(r)
-        self.client.session_context.return_value = []
-        self.assertEqual(self.evo.tick(r['id'])['state'], 'proposing')
-        self.client.interrupt_session.assert_not_called()
 
     def test_restart_reads_persisted_state(self):
         r = self.create()
@@ -277,7 +299,7 @@ class EvolutionTests(unittest.TestCase):
         self.assertEqual(restarted.get(r['id'])['evaluator_id'], r['evaluator_id'])
 
     def test_cancel_waits_for_engine_terminal_state(self):
-        r = self.proposal(self.create())
+        r = self.deliver_candidate(self.create())
         identity = r['trials'][0]['task_id']
         self.runtime.store.transition(identity, 'queued', 'engine_running', {})
         self.assertEqual(self.evo.cancel(r['id'])['state'], 'cancelling')

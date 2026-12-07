@@ -1,4 +1,4 @@
-"""Dispatch paired tasks and commit the domain evaluation outcome."""
+"""Dispatch baseline and candidate tasks and commit the domain evaluation outcome."""
 from rasbot.core import now
 from .trials import next_paired_task
 
@@ -14,36 +14,41 @@ def launch_trial(evo, run, inputs_for):
     return trial
 
 
-def evidence_failure(evo, run, trial, error):
-    detail = {key: trial.get(key) for key in ("slug", "role", "task_id")}
-    reason = f"{detail['slug']} / {detail['role']}：{error}"
-    run.update(state="inconclusive", reason=reason, finished=now(),
-               decision=dict(state="inconclusive", reason=reason, evidence_failure=detail))
-    return evo.save(run, reason)
-
-
-def retry_read(evo, run, trial, error):
+def read_retry_event(run, error):
     attempts = run.get("evidence_read_retries", 0) + 1
     run["evidence_read_retries"] = attempts
-    if attempts >= 3:
-        return evidence_failure(evo, run, trial, error)
-    return evo.save(run, f"读取证据暂时失败，第 {attempts} 次：{error}")
+    if attempts < 3:
+        return f"读取证据暂时失败，第 {attempts} 次：{error}"
+    return None
 
 
 def finish(evo, run, *, verify, score, decide):
     for trial in run["trials"]:
+        if "verification_error" in trial:
+            continue
         try:
             verify(evo, run, trial)
-            if not trial.get("comparable"):
-                raise ValueError("缺少可信的端到端证据")
         except (ValueError, KeyError, TypeError, FileNotFoundError, NotADirectoryError) as exc:
-            return evidence_failure(evo, run, trial, exc)
+            trial["verification_error"] = str(exc)
         except OSError as exc:
-            return retry_read(evo, run, trial, exc)
-    try:
-        scorecard = score(run)
-        decision = decide(scorecard)
-    except OSError as exc:
-        return retry_read(evo, run, {"slug": "benchmark", "role": "evaluator"}, exc)
+            event = read_retry_event(run, exc)
+            if event:
+                return evo.save(run, event)
+            trial["verification_error"] = str(exc)
+
+    # An invalid trial contributes only its identity and the verification reason.
+    inputs = []
+    for trial in run["trials"]:
+        if "verification_error" in trial:
+            inputs.append({k: trial[k] for k in ("slug", "role", "task_id", "verification_error")})
+        else:
+            inputs.append(trial)
+    scorecard = score(dict(run, trials=inputs))
+    read_error = next((i for i in scorecard["issues"] if i.get("source") == "read"), None)
+    if read_error:
+        event = read_retry_event(run, read_error["reason"])
+        if event:
+            return evo.save(run, event)
+    decision = decide(scorecard)
     run.update(state=decision["state"], reason=decision["reason"], decision=decision, finished=now())
     return evo.save(run, decision["reason"], adopt=decision["state"] == "promoted")

@@ -21,7 +21,7 @@ def editable(name):
                not any(part.startswith('.') or part=='__pycache__' for part in p.parts)
                for folder,extensions in AUXILIARY.items())
 
-# These are Harness workspace defaults, not part of the paired evaluation contract.
+# These are Harness workspace defaults, not part of the comparative evaluation contract.
 WORKSPACE_DEFAULTS = (
     '01_generate/submission/test_suite.template.json',
     '02_atk_run/atk_input/test_suite.template.atk.json',
@@ -29,10 +29,10 @@ WORKSPACE_DEFAULTS = (
 )
 
 
-def protected_digest(workspace, *, include_defaults=False):
+def protected_digest(workspace):
     result = {}
     paths = ('01_generate/src', '01_generate/interfaces', '02_atk_run/atk_runnable')
-    for relative in paths + (WORKSPACE_DEFAULTS if include_defaults else ()):
+    for relative in paths:
         path = workspace / relative
         files = path.rglob('*') if path.is_dir() else [path]
         for file in files:
@@ -56,29 +56,14 @@ def snapshot(repo):
 def validate_files(files):
     package.validate_files(files)
     for name, content in files.items():
-        if not editable(name):
-            raise ValueError('Invalid Precision execution source: ' + name)
+        if PurePosixPath(name).parts[0] in ('tasks', '.git'):
+            raise ValueError('Reserved runtime/reference directory: ' + name)
         if name.endswith('.py'):
             try:
                 compile(content, name, 'exec')
             except (SyntaxError, ValueError) as error:
                 raise ValueError('Invalid Python source: ' + name) from error
     return files
-
-
-def apply_changes(parent, changes):
-    validate_files(parent)
-    if not isinstance(changes,dict):raise ValueError('Invalid source changes')
-    for name,value in changes.items():
-        if not editable(name):
-            raise ValueError('Outside current evolution scope: '+name)
-        if value is None and name in CORE:raise ValueError('Core entry cannot be deleted: '+name)
-    validate_files({k:v for k,v in changes.items() if v is not None})
-    result=dict(parent)
-    for name,value in changes.items():
-        if value is None:result.pop(name,None)
-        else:result[name]=value
-    return validate_files(result)
 
 
 hashes = package.hashes
@@ -104,7 +89,7 @@ def materialize_references(root, repo, slug=None):
             if file.is_file() and '__pycache__' not in file.parts and file.suffix != '.pyc':
                 name = file.relative_to(repo).as_posix()
                 references[name] = file.read_bytes()
-        # Supply the diagnostic task's fixed assets alongside the version's sources.
+        # Supply the selected operator's fixed assets alongside the version's sources.
         for name in (f'tasks/{slug}/02_atk_run/atk_run_config.json', f'prompts/{slug}.md'):
             path = Path(repo).resolve() / name
             if path.is_file() and not editable(name):
@@ -131,7 +116,7 @@ def references_intact(root, expected):
                 if package.linked(p):return False
                 if p.is_file():
                     name=p.relative_to(root).as_posix()
-                    if name in expected or not editable(name):actual[name]=hashlib.sha256(p.read_bytes()).hexdigest()
+                    if name in expected:actual[name]=hashlib.sha256(p.read_bytes()).hexdigest()
         return actual==expected
     except OSError:return False
 

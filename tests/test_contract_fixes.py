@@ -16,12 +16,11 @@ class ContractFixTests(unittest.TestCase):
             materialize(package, files)
             refs = materialize_references(package, repo, 'sample')
             self.assertTrue(references_intact(package, refs))
-            self.assertEqual(collect(package, list(files), refs), files)
+            self.assertIn(original.relative_to(repo).as_posix(), refs)
             copied = package/original.relative_to(repo)
             self.assertEqual(copied.read_bytes(), original.read_bytes())
             copied.write_text('tampered')
             self.assertFalse(references_intact(package, refs))
-            with self.assertRaises(ValueError): collect(package, list(files), refs)
 
     def test_unedited_skill_round_trips_through_candidate_development(self):
         from rasbot.precision.agent import PrecisionAgent
@@ -30,7 +29,7 @@ class ContractFixTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             package = Path(tmp) / 'package'
             written = materialize(package, files)
-            self.assertEqual(collect(package, list(files), {}), files)
+            self.assertEqual(collect(package, list(files)), files)
             dev = {}
             PrecisionAgent(Path(tmp)).bind_development_parent(dev, files)
             self.assertEqual(dev['parent_file_hashes'], written)

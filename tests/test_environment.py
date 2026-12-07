@@ -127,7 +127,7 @@ class EnvironmentTests(unittest.TestCase):
                 self.assertEqual(env.run["state"], "failed")
                 env.start_smoke()
                 runtime.store.get.return_value = {"state":"task_succeeded","result":{
-                    "delivery_status":"verified", "report_verdict":{"status":"fault"}}}
+                    "delivery_status":"verified"}}
                 env.tick()
                 self.assertEqual(env.run["state"], "ready")
                 client.observe_turn.return_value = ('pending', [])

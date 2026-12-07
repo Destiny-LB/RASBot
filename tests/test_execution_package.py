@@ -1,17 +1,17 @@
 from pathlib import Path
 import unittest
 
-from rasbot.precision.package import apply_changes, materialize, intact
+from rasbot.precision.package import validate_files, materialize, intact
 
 
 class PackageTests(unittest.TestCase):
     def test_invalid_paths_and_python_rejected(self):
         for name, code in [('scripts/../escape.py', 'x=1'), ('scripts\\escape.py', 'x=1'),
-                           ('C:/escape.py', 'x=1'), ('scripts/verify_precision_report.py', 'x=1'),
+                           ('C:/escape.py', 'x=1'), ('.git/config', 'x=1'),
                            ('tasks/a.py', 'x=1'), ('scripts/a.py', 'def broken('),
-                           ('openskill/02_atk_run.md', 'changed')]:
+                           ('../escape.md', 'changed')]:
             with self.subTest(name=name), self.assertRaises(ValueError):
-                apply_changes({}, {name: code})
+                validate_files({name: code})
 
     def test_materialization_and_tamper_detection(self):
         import tempfile

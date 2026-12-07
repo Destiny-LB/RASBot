@@ -211,7 +211,7 @@ class PrecisionSessionLifecycleTests(unittest.TestCase):
         self.transport.reader.is_alive.return_value = False
         env.tick()
         self.assertEqual(env.run['state'], 'inconclusive')
-        self.assertFalse(Settings(self.store).blocker())
+        self.assertFalse(env.engine_switch_blocker())
         self.assertFalse((self.store.root / 'hardware.json').exists())
         self.transport.submit.assert_called_once()
 
@@ -224,7 +224,7 @@ class PrecisionSessionLifecycleTests(unittest.TestCase):
         restarted = Environment(self.driver.runtime, Mock(client=ClaudeClient(self.store.root)))
         restarted.tick()
         self.assertEqual(restarted.run['state'], 'inconclusive')
-        self.assertFalse(Settings(self.store).blocker())
+        self.assertFalse(restarted.engine_switch_blocker())
 
     def test_cancel_waits_for_actual_interrupt_acknowledgement(self):
         env = self.configuration()
@@ -234,14 +234,14 @@ class PrecisionSessionLifecycleTests(unittest.TestCase):
         env.cancel_configuration()
         env.tick()
         self.assertEqual(env.run['state'], 'cancelling')
-        self.assertTrue(Settings(self.store).blocker())
+        self.assertTrue(env.engine_switch_blocker())
         self.transport.write.assert_called_once_with({'method':'session/cancel','params':{'sessionId':'s'}})
         turn.set_result({'stopReason':'cancelled'})
         self.client.journal('s', 'update', {'sessionUpdate':'agent_message_chunk',
                                            'content':{'type':'text','text':'late progress'}})
         env.tick()
         self.assertEqual(env.run['state'], 'cancelled')
-        self.assertFalse(Settings(self.store).blocker())
+        self.assertFalse(env.engine_switch_blocker())
 
     def test_cancel_racing_with_success_verifies_the_completed_configuration(self):
         env = self.configuration()
@@ -257,7 +257,7 @@ class PrecisionSessionLifecycleTests(unittest.TestCase):
             env.tick()
             check.assert_called_once()
         self.assertEqual(env.run['state'], 'configured')
-        self.assertFalse(Settings(self.store).blocker())
+        self.assertFalse(env.engine_switch_blocker())
         self.transport.submit.assert_called_once()
 
     def test_cancel_after_restart_waits_for_close_receipt(self):
@@ -269,7 +269,7 @@ class PrecisionSessionLifecycleTests(unittest.TestCase):
         restarted = Environment(self.driver.runtime, Mock(client=client))
         restarted.tick()
         self.assertEqual(restarted.run['state'], 'cancelling')
-        self.assertTrue(Settings(self.store).blocker())
+        self.assertTrue(restarted.engine_switch_blocker())
         client.transport = self.transport
         close = Future()
         self.transport.call.side_effect = [
@@ -280,5 +280,5 @@ class PrecisionSessionLifecycleTests(unittest.TestCase):
         close.set_result({})
         restarted.tick()
         self.assertEqual(restarted.run['state'], 'cancelled')
-        self.assertFalse(Settings(self.store).blocker())
+        self.assertFalse(restarted.engine_switch_blocker())
         self.transport.submit.assert_called_once()

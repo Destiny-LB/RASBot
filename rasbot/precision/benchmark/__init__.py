@@ -1,1 +1,1 @@
-"""Paired measurements of completed Precision tasks."""
+"""Versioned precision benchmark: catalog, capability and resource measurements."""

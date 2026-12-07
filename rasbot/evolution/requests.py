@@ -4,6 +4,7 @@ import uuid
 
 def submit(evo, run, prompt):
     text = prompt + '\n[RASBot request ' + uuid.uuid4().hex + ']'
+    run['state'] = 'development_unknown'
     run['pending_prompt'] = text
     run['pending_session_id'] = run['session_id']
     evo.save(run)

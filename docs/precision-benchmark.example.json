@@ -1,0 +1,24 @@
+{
+  "schema": "precision-benchmark",
+  "fixed": {
+    "normal": [
+      "ops-math-v910-aclnnLog1p"
+    ],
+    "known_defect": [
+      "ops-nn-v910-aclnnScatterAdd"
+    ]
+  },
+  "tasks": [
+    {
+      "slug": "ops-math-v910-aclnnLog1p",
+      "kind": "normal",
+      "reference": "d73a606bf2de49268d70b2518d878d63; math.log1p",
+      "atol": 1e-06
+    },
+    {
+      "slug": "ops-nn-v910-aclnnScatterAdd",
+      "kind": "known_defect",
+      "reference": "aae32b1ec38b4efea1693ef32c00bca9; formal ATK precision failures"
+    }
+  ]
+}
