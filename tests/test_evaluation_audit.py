@@ -99,7 +99,7 @@ class AuditTests(unittest.TestCase):
             evaluation = dict(workspace=str(ws), verified_input=str(executed), validation={
                 'suite_sha256': hashlib.sha256(suite.read_bytes()).hexdigest(),
                 'atk_input_sha256': hashlib.sha256(executed.read_bytes()).hexdigest()})
-            decision = {'state': 'rejected', 'promotion_policy': 'precision-suite'}
+            decision = {'state': 'rejected', 'promotion_policy': 'precision-qeg'}
             run = {'id': 'evolution-task', 'state': 'rejected', 'decision': decision,
                    'trials': [{'task_id': identity, 'evaluation_result': evaluation}]}
             Evolution(Runtime(store), None)

@@ -4,7 +4,6 @@ import unittest
 from pathlib import Path
 from rasbot.precision.execution.evidence import generation_integrity
 from rasbot.task_management.analysis import analyze_task
-from rasbot.precision.agent import PrecisionAgent
 
 
 class IntegrityTests(unittest.TestCase):
@@ -22,12 +21,6 @@ class IntegrityTests(unittest.TestCase):
 
     def test_hashes_verified_for_current_task_only(self):
         self.assertTrue(generation_integrity(self.task['result'])['verified'])
-
-    def test_tampering_invalidates_comparison_even_after_generation_pass(self):
-        self.suite.write_bytes(b'[1]')
-        verdict = PrecisionAgent(self.root).evaluate(self.task)
-        self.assertFalse(verdict['passed']); self.assertFalse(verdict['comparable'])
-        self.assertEqual(verdict['artifact_integrity']['status'], 'invalid')
 
     def test_missing_file_is_not_zero_failures(self):
         self.atk.unlink()

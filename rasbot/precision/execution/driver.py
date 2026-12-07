@@ -14,7 +14,8 @@ from rasbot.core import _io_path
 from rasbot.engines.models import apply_model
 from rasbot.task_management.sessions import save_session_snapshot
 from .inputs import remote_workspace
-from .evidence import PRIMARY_REPORT_PATHS, formal_job_ids, comparison_count, focused_receipt, receipt_can_advance, workspace_job_hint, workspace_queue_evidence
+from .evidence import (PRIMARY_REPORT_PATHS, comparison_count, execution_rounds, focused_receipt,
+                       formal_job_ids, receipt_can_advance, reconcile_rounds, workspace_job_hint, workspace_queue_evidence)
 
 
 def _git_names(stream):
@@ -27,19 +28,41 @@ def _git_names(stream):
         raise ValueError("Incomplete git ls-files output")
 
 
-def adopted_execution_tree(repo, root, files, slug, fixed_root=None):
+def version_source_paths(store, version):
+    """Paths owned by this version lineage, including files removed by descendants."""
+    paths, seen = set(), set()
+    with store.connect() as db:
+        while version is not None:
+            if version in seen:
+                raise ValueError("Cyclic execution version ancestry")
+            seen.add(version)
+            row = db.execute("SELECT parent, body FROM versions WHERE id=?", (version,)).fetchone()
+            if row is None:
+                raise ValueError("Missing execution version ancestor: " + version)
+            files = json.loads(row[1]).get('execution_files', {})
+            from rasbot.source_package import safe_path
+            if not isinstance(files, dict) or any(not safe_path(name) for name in files):
+                raise ValueError("Invalid execution version source paths")
+            paths.update(files)
+            version = row[0]
+    return paths
+
+
+def adopted_execution_tree(repo, root, files, slug, fixed_root=None, *, source_paths=()):
     from rasbot.source_package import materialize
     from ..package import validate_files
     validate_files(files)
     # The complete snapshot is authoritative, including deletion of auxiliary files.
     destination = _io_path(root)
+    owned = set(source_paths) | set(files)
     materialize(destination, files)
     if fixed_root is None:
-        copy_fixed_files(repo, destination, slug)
+        copy_fixed_files(repo, destination, slug, candidate_names=owned)
     else:
         frozen = _io_path(fixed_root)
         manifest = json.loads((frozen.parent / (slug + ".json")).read_bytes())
         for name, expected in manifest.items():
+            if name in owned: continue
             source, target = frozen / name, destination / name
             if source.resolve() != source:
                 raise ValueError("Unsupported fixed source link: " + name)
@@ -61,7 +84,7 @@ def adopted_execution_tree(repo, root, files, slug, fixed_root=None):
     return root
 
 
-def copy_fixed_files(repo, destination, slug, *, include_defaults=True):
+def copy_fixed_files(repo, destination, slug, *, include_defaults=True, candidate_names=()):
     from ..package import WORKSPACE_DEFAULTS, editable
     defaults = {f"tasks/{slug}/{name}" for name in WORKSPACE_DEFAULTS}
     source_root = _io_path(repo)
@@ -74,7 +97,7 @@ def copy_fixed_files(repo, destination, slug, *, include_defaults=True):
                     continue
                 if not include_defaults and name in defaults:
                     continue
-                if editable(name) or name.partition("/")[0] in {".runs", ".atk_queue", ".venv", ".venv-atk-queue"}:
+                if name in candidate_names or editable(name) or name.partition("/")[0] in {".runs", ".atk_queue", ".venv", ".venv-atk-queue"}:
                     continue
                 source = source_root / name
                 if not source.is_file():
@@ -129,8 +152,6 @@ def observe(run):
             verdict = data.get("verdict", {})
             if not isinstance(verdict, dict):
                 raise ValueError("verdict 必须是 JSON 对象")
-            if verdict:
-                result["report_verdict"] = verdict
             jobs = data.get("evidence", {}).get("job_ids", [])
             if not isinstance(jobs, list) or not all(isinstance(job, str) for job in jobs):
                 raise ValueError("evidence.job_ids 格式错误")
@@ -139,6 +160,13 @@ def observe(run):
                 result["formal_job_ids"] = formal
             result["report_job_ids"] = jobs
             result["jobs"] = list(jobs)
+            rounds = execution_rounds(data)
+            if rounds:
+                result["execution_rounds"] = rounds
+                for item in rounds:
+                    job = item["job_id"]
+                    if job and job not in result["jobs"]:
+                        result["jobs"].append(job)
             status = str(verdict.get("status", "")).lower()
             result["comparison_count"] = comparison_count(data)
             if result["comparison_count"] is None:
@@ -155,8 +183,12 @@ def observe(run):
                 result["delivery_issue"] = "精度比较受阻"
             elif result["comparison_count"] == 0:
                 result["delivery_issue"] = "无有效精度比较"
+            elif verdict.get("comparison_trustworthy") is False:
+                result["delivery_issue"] = "精度比较结果不可核验"
             if "delivery_issue" in result:
                 result["delivery_reason"] = verdict.get("summary") or result["delivery_issue"]
+                if verdict.get("reason_code"):
+                    result["reason_code"] = verdict["reason_code"]
         except (ValueError, OSError, AttributeError, TypeError) as exc:
             result.update(analysis_status="invalid", delivery_issue="分析报告无法解析", delivery_reason=str(exc))
     else:
@@ -210,10 +242,15 @@ def assess_delivery(run, result):
         category = "缺少测试报告"
     if not category and not result.get("all_cases_compared"):
         category = "正式精度比较未完成"
-    verdict = result.get("report_verdict", {})
-    if not category and verdict.get("comparison_trustworthy") is False:
-        category = "精度比较结果不可核验"
     receipts = result.get("queue_receipts", [])
+    round_issues = reconcile_rounds(result.get("execution_rounds", []), receipts)
+    if round_issues:
+        reason = "；".join(round_issues)
+        if category:
+            reason = f"{result.get('delivery_reason') or category}；{reason}"
+        else:
+            category = "测试轮次未完成"
+        result["delivery_reason"] = reason
     cited = set(result.get("formal_job_ids") or result.get("report_job_ids") or ())
     completed = any(r.get("status") == "completed" and not focused_receipt(r)
                     and (not cited or r.get("job_id") in cited) for r in receipts)
@@ -231,10 +268,11 @@ def assess_delivery(run, result):
         codes = {"缺少测试报告": "missing_report", "缺少可读取的 analysis.json": "missing_analysis",
                  "分析报告无法解析": "invalid_analysis", "无有效精度比较": "no_completed_case_results",
                  "精度比较受阻": "comparison_blocked", "正式精度比较未完成": "comparison_incomplete",
+                 "测试轮次未完成": "round_incomplete",
                  "精度比较结果不可核验": "comparison_untrustworthy",
                  "缺少可核验的 ATK 作业完成回执": "missing_completed_receipt",
                  "报告中的正式作业未完成": "formal_job_incomplete"}
-        result["reason_code"] = verdict.get("reason_code") or codes.get(category, "delivery_invalid")
+        result.setdefault("reason_code", codes.get(category, "delivery_invalid"))
 
 
 def hardware_context(cfg):
@@ -331,7 +369,8 @@ def tick(driver, run):
             row = c.execute("SELECT body FROM versions WHERE id=?", (task["version"],)).fetchone()
         body = json.loads(row[0])
         fixed_root = Path(run["fixed_inputs"]) if run.get("fixed_inputs") else None
-        repo = adopted_execution_tree(repo, Path(run["root"]) / "execution", body["execution_files"], trial["slug"], fixed_root)
+        repo = adopted_execution_tree(repo, Path(run["root"]) / "execution", body["execution_files"], trial["slug"], fixed_root,
+                                      source_paths=version_source_paths(driver.store, task["version"]))
         run["execution_directory"] = str(repo)
         workspace = prepare_workspace(repo, run)
         run.update(state="opening_session", workspace=str(workspace), engine_url=client.url, engine_id=client.engine_id)

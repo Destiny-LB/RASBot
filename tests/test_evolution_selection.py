@@ -27,8 +27,6 @@ class SelectionTests(unittest.TestCase):
                 return sorted(p.name for p in (repo / 'tasks').iterdir())
             def eligible(self, slug):
                 return (repo / 'prompts' / (slug + '.md')).is_file()
-            def holdout_key(self, anchor, slug):
-                return slug
         self.runtime.registry.register(CatalogFixture())
         self.selection = Selection(self.runtime, 'catalog-fixture')
 
@@ -37,13 +35,14 @@ class SelectionTests(unittest.TestCase):
         self.runtime.store.transition(identity, 'queued', state, {'session_id': 'real-session'})
         return identity
 
-    def test_failure_and_success_control_leave_holdout(self):
+    def test_defaults_are_first_visible_run_and_independent_operator(self):
         success = self.task('a', 'task_succeeded')
         failure = self.task('a', 'validation_failed')
-        self.task('b', 'task_succeeded')
+        newest = self.task('b', 'task_succeeded')
         r = self.selection.recommend()
-        self.assertEqual(r['source_ids'], [failure, success])
-        self.assertEqual(r['slugs'], ['a', 'b'])
+        self.assertEqual(r['source_ids'], [r['source_choices'][0]['id']])
+        self.assertEqual(r['source_ids'], [newest])
+        self.assertEqual(r['slugs'], ['b', 'a'])
         self.assertTrue(r['ready'])
 
     def test_no_evidence_does_not_invent_diagnosis(self):
@@ -65,48 +64,31 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(r['source_ids'], [newest])
         self.assertEqual(r['slugs'], ['b', 'a'])
 
-    def test_rotation_changes_holdout_before_diagnosis(self):
-        (self.runtime.repo / 'tasks/c').mkdir()
-        (self.runtime.repo / 'prompts/c.md').write_text('task')
-        self.task('a', 'validation_failed')
-        first = self.selection.recommend()
-        second = self.selection.recommend(first['source_ids'], first['slugs'])
-        self.assertEqual(first['source_ids'], second['source_ids'])
-        self.assertNotEqual(first['slugs'], second['slugs'])
-        third = self.selection.recommend(second['source_ids'], second['slugs'])
-        self.assertEqual(first['slugs'], third['slugs'])
-
-    def test_rotation_can_change_diagnosis(self):
-        self.task('a', 'validation_failed')
-        self.task('b', 'task_succeeded')
-        first = self.selection.recommend()
-        second = self.selection.recommend(first['source_ids'], first['slugs'])
-        self.assertNotEqual(first['source_ids'], second['source_ids'])
-        self.assertTrue(second['ready'])
-
-    def test_only_one_combination_and_stale_selection(self):
+    def test_repeated_load_keeps_same_defaults(self):
         self.task('a', 'task_succeeded')
-        first = self.selection.recommend()
-        second = self.selection.recommend(first['source_ids'], first['slugs'])
-        self.assertEqual(first, second)
-        self.assertEqual(second['alternative_count'], 0)
-        self.assertEqual(first, self.selection.recommend(['missing'], ['missing']))
+        first=self.selection.recommend()
+        self.assertEqual(first,self.selection.recommend())
+        self.assertEqual(len(first['source_ids']),1)
+        self.assertEqual(first['slugs'],['a','b'])
 
     def test_precision_catalog_does_not_require_ssh_session(self):
         precision = Selection(self.runtime)
         self.assertFalse((self.runtime.store.root / 'ssh-session.json').exists())
         result = precision.recommend()
-        self.assertEqual(result['policy'], 'full-cycle')
-        self.assertEqual(result['pool'], ['a', 'b'])
+        self.assertEqual(result['policy'], 'completed-run-evidence')
+        self.assertEqual(result['pool'], [])
+        self.assertFalse(result['benchmark_ready'])
         self.assertNotIn('硬件', result['reason'])
         (self.runtime.repo / 'tasks/aclnnExpm1').mkdir()
-        self.assertIn('aclnnExpm1', precision.recommend()['pool'])
+        self.assertIn('aclnnExpm1', precision.pool())
         self.assertFalse(precision.path.exists())
 
     def test_precision_empty_catalog_reports_missing_tasks(self):
         from unittest.mock import patch
         precision = Selection(self.runtime)
-        with patch.object(precision.agent, 'catalog', return_value=[]):
+        config = dict(fixed={'normal': ['n'], 'known_defect': ['f']})
+        with patch.object(precision.agent, 'catalog', return_value=[]), patch(
+                'rasbot.precision.benchmark.catalog.load', return_value=config):
             result = precision.recommend()
         self.assertEqual(result['pool'], [])
-        self.assertEqual(result['reason'], '未找到算子任务，请检查任务目录')
+        self.assertEqual(result['reason'], '固定算子不可用：f、n')

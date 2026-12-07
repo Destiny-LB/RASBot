@@ -1,1 +1,1 @@
-"""Evolution tasks, candidate development and paired trials."""
+"""Evolution tasks, candidate development and comparative evaluation."""

@@ -1,11 +1,10 @@
 import hashlib
 from pathlib import Path
 
-from rasbot.evolution import evaluation
-from .benchmark import scoring
-from . import promotion
-from .evaluation import evaluation_directory
-from .package import protected_digest
+from ..benchmark import report_claims
+from .worker import evaluation_directory
+from ..execution.evidence import generation_integrity
+from ..package import protected_digest
 
 
 def digest(path):
@@ -35,53 +34,50 @@ def verify_cell(evo, run, t):
         if digest(ws / name) != expected:
             raise ValueError(f"证据指纹不符：{name}")
     shared = evaluation_directory(evo.store, t["task_id"]) / "shared-inputs.sha256"
-    if digest(shared) != t["shared_inputs_sha256"]:
+    scatter = t.get("slug") == report_claims.SLUG
+    if scatter:
+        if Path(t["report_path"]) != shared.parent / report_claims.ARCHIVE:
+            raise ValueError("ScatterAdd 报告取证路径不符")
+    elif Path(t["report_path"]).relative_to(ws).as_posix() not in hashes:
+        raise ValueError("缺少原始报告指纹")
+    shared_digest = digest(shared)
+    if shared_digest != t["shared_inputs_sha256"]:
         raise ValueError("证据指纹不符：shared-inputs.sha256")
     result = t.get("evaluation_result")
     if not isinstance(result, dict):
-        raise ValueError("缺少独立评价结果 evaluation_result")
+        raise ValueError("缺少证据核验结果 evaluation_result")
     for key in ("workspace", "validation", "verified_input", "native_report", "agent_manifest"):
         if not result.get(key):
-            raise ValueError(f"独立评价结果缺少 evaluation_result.{key}")
+            raise ValueError(f"证据核验结果缺少 evaluation_result.{key}")
     validation = result["validation"]
     if not isinstance(validation, dict) or validation.get("passed") is not True:
-        raise ValueError("独立评价结果缺少成功的 validation")
+        raise ValueError("证据核验结果缺少成功的 validation")
     for key in ("suite_sha256", "atk_input_sha256"):
         if not validation.get(key):
-            raise ValueError(f"独立评价结果缺少 validation.{key}")
+            raise ValueError(f"证据核验结果缺少 validation.{key}")
     if (Path(result["workspace"]) != ws or result["native_report"] != t["report_path"]
             or result["verified_input"] != t["verified_input"]
             or Path(t["verified_input"]) != shared.parent / "executed-suite.json"):
-        raise ValueError("试验与独立评价结果的产物路径不一致")
+        raise ValueError("试验与证据核验结果的产物路径不一致")
     manifest = result["agent_manifest"]
     if not isinstance(manifest, dict) or manifest.get("protected") != protected_digest(ws):
         raise ValueError("算子或真机执行器证据在采集后发生变化")
-    task['result'].update(result)
     fingerprints = t.get("evaluation_hashes")
     if not isinstance(fingerprints, dict):
         raise ValueError("缺少评价产物指纹 evaluation_hashes")
     required = {"executed-suite.json", "shared-inputs.sha256"}
+    if scatter:
+        required.add(report_claims.ARCHIVE)
     required.update(f"receipt-{job}.json" for job in t["jobs"])
     required.update(f"log-{job}.txt" for job in t["suite_jobs"])
-    if t.get("reproduction"):
-        required.add("reproduction/result.json")
-        required.update(path.relative_to(shared.parent).as_posix()
-                        for path in (shared.parent / "reproduction").glob("*") if path.is_file())
     missing = required.difference(fingerprints)
     if missing:
         raise ValueError("evaluation_hashes 缺少指纹：" + ", ".join(sorted(missing)))
     for name, expected in fingerprints.items():
-        if digest(shared.parent / name) != expected:
+        actual = shared_digest if name == shared.name else digest(shared.parent / name)
+        if actual != expected:
             raise ValueError(f"评价产物指纹不符：{name}")
-    verdict = evo.runtime.registry.get("precision").evaluate(task)
-    if not verdict["passed"]:
-        raise ValueError(f"生成证据校验失败：{verdict.get('artifact_integrity', {})}")
-
-
-def score(run):
-    # The first operator supplied the diagnosis used to develop the candidate.
-    return scoring.score_pairs(run["trials"], run["slugs"][1:])
-
-
-def finish(evo, run):
-    return evaluation.finish(evo, run, verify=verify_cell, score=score, decide=promotion.decide)
+    # The archive loop already checked the bytes of the executed suite.
+    integrity = generation_integrity(result, verified_suite_digest=fingerprints["executed-suite.json"])
+    if not integrity["verified"]:
+        raise ValueError(f"生成证据校验失败：{integrity}")

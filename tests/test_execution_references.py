@@ -2,7 +2,6 @@ import tempfile
 import unittest
 from pathlib import Path
 from rasbot.precision.package import materialize, materialize_references, references_intact
-from rasbot.precision.development.sources import collect
 
 
 class ReferenceTests(unittest.TestCase):
@@ -15,10 +14,10 @@ class ReferenceTests(unittest.TestCase):
             materialize(package, sources)
             refs = materialize_references(package, repo)
             self.assertTrue(references_intact(package, refs))
-            self.assertEqual(collect(package, list(sources), refs), sources)
+            self.assertEqual((package / 'docs/trigger_library.md').read_text(), 'fixed library')
+            self.assertEqual(set(refs), {'docs/trigger_library.md'})
             (package / 'docs/trigger_library.md').write_text('changed', encoding='utf-8')
             self.assertFalse(references_intact(package, refs))
-            with self.assertRaises(ValueError): collect(package, list(sources), refs)
 
     def test_dependency_missing_is_preparation_error(self):
         with tempfile.TemporaryDirectory() as tmp:

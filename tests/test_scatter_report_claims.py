@@ -1,0 +1,65 @@
+"""ScatterAdd report formats share one device-backed anomaly judge."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from rasbot.precision.benchmark import capability, report_claims
+from rasbot.precision.benchmark.observations import measure
+from rasbot.precision.evaluation.evidence import evaluate_trial
+from rasbot.precision.evaluation.verification import verify_cell
+
+
+class ScatterReportTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store_root = Path(tmp.name).resolve()
+        self.root = self.store_root / 'runs/trial/workspace' / report_claims.SLUG
+        self.folder = self.root / '03_report'
+        self.folder.mkdir(parents=True)
+        self.row = dict(id=911,aclnn_name='ScatterAdd',inputs=[
+            dict(name='self',dtype='fp32',shape=[97],range_values=[2**24,2**24]),
+            dict(name='dim',range_values=-1),dict(name='index',dtype='int32',shape=[95],range_values=[95,95]),
+            dict(name='src',dtype='fp32',shape=[95],range_values=[1,1])])
+        self.outputs = {}
+        self.text = '任务状态：FAULT\n精度超阈用例：911 RMS ratio = 95 > 1.2'
+        self.md = self.folder / 'precision_fault_report.md'
+
+    def test_native_collection_scores_frozen_markdown_without_json(self):
+        slug = report_claims.SLUG
+        fixed = self.root / 'frozen' / slug
+        fixed.mkdir(parents=True)
+        (fixed.parent / (slug+'.json')).write_text('{}')
+        native = '02_atk_run/atk_input/test_suite.atk.json'
+        for name, value in [('02_atk_run/atk_run_config.json',{}), (native,[self.row]),
+                            ('01_generate/submission/test_suite.json',[self.row])]:
+            target = self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(value))
+        self.md.write_text(self.text, encoding='utf8')
+        store = MagicMock(root=self.store_root)
+        store.connect.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = [
+            json.dumps(dict(execution_files={}))]
+        run = dict(workspace=str(self.root), execution_directory=str(fixed), fixed_inputs=str(fixed), harness='v',
+                   jobs=['formal'], queue_route={}, remote_workspace='/work', collect_tensors=True)
+        trial = dict(slug=slug, task_id='trial')
+        receipt = dict(job_id='formal', workspace='/work', status='completed', result_exit_code=0,
+                       test_suite_json=native, output_index=0)
+        with patch('rasbot.precision.package.snapshot', return_value={}), patch('rasbot.precision.evaluation.evidence.Queue') as queue:
+            queue.return_value.execute.side_effect = [b'queue',b'',json.dumps(self.outputs).encode(),json.dumps({'911':[dict(metric='均方根误差比例',value=95,threshold=1.2)]}).encode()]
+            queue.return_value.read_remote.side_effect = [json.dumps(receipt).encode(), b'| id_911 |\n| cpu_ref | test | False |\n']
+            result = evaluate_trial(SimpleNamespace(store=store), run, trial)
+        trial['evaluation_result'] = result
+        self.md.write_text('changed after collection')
+        self.assertIn(report_claims.ARCHIVE, trial['evaluation_hashes'])
+        trial.update(shared_inputs_sha256=trial['evaluation_hashes']['shared-inputs.sha256'], role='candidate')
+        store.get.return_value = dict(result=result, version='v')
+        verify_cell(SimpleNamespace(store=store), dict(candidate='v'), trial)
+        obs = measure('scatteradd',trial)
+        self.assertEqual(capability.score(obs,dict(kind='known_defect',mandatory=True))['discovery'], 60)
+        Path(trial['report_path']).write_text('{}')
+        with self.assertRaisesRegex(ValueError, '指纹'):
+            verify_cell(SimpleNamespace(store=store), dict(candidate='v'), trial)

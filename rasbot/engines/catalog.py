@@ -25,7 +25,7 @@ ENGINES = {
                       ('dsh.py','acp_client.py','acp_transport.py','dsh_profile.py'), 'preferences-dsh.json',
                       lambda root,sid: DshClient(root).context(sid)),
     'opencode': EngineSpec('OpenCode', executable, OpenCodeEngine,
-                           ('opencode.py','acp_client.py','acp_transport.py'), 'preferences.json',
+                           ('opencode.py','acp_client.py','acp_transport.py'), 'preferences-opencode.json',
                            lambda root,sid: OpenCodeClient(root).context(sid)),
     'claude': EngineSpec('Claude Code', claude_launcher, ClaudeEngine,
                         ('claude.py','adapter_launcher.py','acp_client.py','acp_transport.py'),

@@ -15,7 +15,7 @@ class GenericPackageTests(unittest.TestCase):
             self.assertTrue(generic.intact(root, {**source_hashes, **refs}))
             (root/'fixtures/fault.bin').write_bytes(b'changed')
             self.assertFalse(generic.intact(root, {**source_hashes, **refs}))
-            with self.assertRaises(ValueError): precision.validate_files(files)
+            self.assertEqual(precision.validate_files(files), files)
 
     def test_generic_layer_does_not_rewrite_domain_content(self):
         with tempfile.TemporaryDirectory() as tmp:

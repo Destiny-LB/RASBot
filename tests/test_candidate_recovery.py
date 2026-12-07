@@ -12,32 +12,18 @@ class CandidateRecoveryTests(unittest.TestCase):
     setUp = test_development.DevelopmentTests.setUp
     ready = test_development.DevelopmentTests.ready
 
-    def test_preparation_timeout_can_retry_in_new_directory(self):
-        attempts = []
-        def prepare(runtime, slug, target, files, **kwargs):
-            attempts.append((target, kwargs))
-            if len(attempts) == 1:
-                raise subprocess.TimeoutExpired('prepare', kwargs['timeout'])
-            workspace = target/'workspace'
-            (workspace/'01_generate/src').mkdir(parents=True)
-            (workspace/'01_generate/src/kernel.cpp').write_text('protected')
-            return str(workspace), {}
-        run = self.evo.create([], ['sample','holdout'], self.model, development=True, evolution_goal='Improve diagnostic coverage')
-        with patch('rasbot.precision.development.toolchain.prepare', side_effect=prepare):
-            run = test_evolution.EvolutionTests.proposal(self, run)
-            self.assertEqual(run['state'], 'development_preparation_paused')
-            previous = Path(run['development']['root'])
-            self.evo.resume(run['id'])
+    def test_preparation_failure_preserves_workspace(self):
+        run = self.evo.create([self.task], ['holdout'], self.model, evolution_goal='Improve')
+        with patch('rasbot.precision.development.workspace.prepare', side_effect=OSError('storage unavailable')):
             run = self.evo.tick(run['id'])
-        self.assertEqual(run['state'], 'development_ready')
-        self.assertTrue(previous.exists())
-        self.assertNotEqual(run['development']['root'], str(previous))
-        self.assertTrue(all(kwargs['timeout']==15 for _,kwargs in attempts))
+        self.assertEqual(run['state'], 'failed')
+        self.assertTrue(Path(run['root']).is_dir())
 
     def test_late_prompt_result_resumes_polling_without_resending(self):
         run = self.ready()
         self.client.send_prompt.side_effect = RuntimeError('network uncertain')
-        with self.assertRaises(RuntimeError): self.evo.tick(run['id'])
+        run = self.evo.tick(run['id'])
+        self.assertEqual(run['state'], 'development_reconnecting')
         count = self.client.send_prompt.call_count
         self.client.prompt_status.return_value = 'running'
         run = self.evo.tick(run['id'])
@@ -47,14 +33,65 @@ class CandidateRecoveryTests(unittest.TestCase):
     def test_configuration_timeout_reuses_session(self):
         run = self.ready()
         self.client.set_model.side_effect = RuntimeError('slow control response')
-        with self.assertRaises(RuntimeError): self.evo.tick(run['id'])
+        run = self.evo.tick(run['id'])
+        self.assertEqual(run['state'], 'development_reconnecting')
         count = self.client.open_session.call_count
         self.client.set_model.side_effect = None
-        self.evo.tick(run['id'])
+        run = self.evo.tick(run['id'])
+        self.assertEqual(run['state'], 'development_ready')
         run = self.evo.tick(run['id'])
         self.assertEqual(run['state'], 'developing')
         self.assertEqual(self.client.open_session.call_count, count)
-        self.assertEqual(len(run['development']['episodes']), 1)
+        self.assertEqual(run['session_id'], run['development']['session_id'])
+
+
+class RecoveryBudgetTests(CandidateRecoveryTests):
+    def test_unknown_request_expires_and_unknown_idle_does_not_confirm_stop(self):
+        run = self.evo.tick(self.ready()['id'])
+        self.client.session_context.return_value = [{'type':'idle','outcome':'unknown'}]
+        self.client.prompt_status.return_value = 'unknown'
+        with patch('time.time', return_value=1000):
+            run = self.evo.tick(run['id'])
+        count = self.client.send_prompt.call_count
+        with patch('time.time', return_value=1301):
+            run = self.evo.tick(run['id'])
+        self.assertEqual(run['state'], 'cancelling')
+        self.assertEqual(run['stop_outcome'], 'failed')
+        self.assertEqual(self.client.send_prompt.call_count, count)
+        self.client.session_context.return_value = [{'type':'idle','outcome':'interrupted'}]
+        run = self.evo.tick(run['id'])
+        self.assertEqual(run['state'], 'failed')
+
+    def test_recovery_backoff_does_not_resubmit(self):
+        run = self.evo.tick(self.ready()['id'])
+        self.client.session_context.side_effect = ConnectionError('offline')
+        sends = self.client.send_prompt.call_count
+        stamp = 1000
+        for delay in (0, 2, 5, 10, 15, 15):
+            with patch('time.time', return_value=stamp):
+                run = self.evo.tick(run['id'])
+            self.assertEqual(run['connection_recovery']['next_attempt'], stamp + delay)
+            if delay:
+                count = self.client.session_context.call_count
+                with patch('time.time', return_value=stamp + delay - 1):
+                    self.evo.tick(run['id'])
+                self.assertEqual(self.client.session_context.call_count, count)
+            stamp += delay
+        self.assertEqual(self.client.send_prompt.call_count, sends)
+        self.client.session_context.side_effect = None
+        self.client.session_context.return_value = [{'type':'user'}]
+        with patch('time.time', return_value=stamp):
+            run = self.evo.tick(run['id'])
+        self.assertEqual(run['state'], 'developing')
+        self.assertNotIn('connection_recovery', run)
+
+    def test_model_silence_does_not_start_recovery(self):
+        run = self.evo.tick(self.ready()['id'])
+        self.client.session_context.return_value = [{'type':'user'}]
+        with patch('time.time', return_value=9999999999):
+            run = self.evo.tick(run['id'])
+        self.assertEqual(run['state'], 'developing')
+        self.assertNotIn('connection_recovery', run)
 
 
 class TransportRecoveryTests(unittest.TestCase):

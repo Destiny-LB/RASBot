@@ -61,19 +61,21 @@ def check_route(config):
         raise ValueError("硬件路径检查失败：" + str(exc)) from exc
 
 
-def verify(log, ids):
-    observed = {}
+def case_results(log, ids):
+    """Retain observations attributable to this batch, including gaps and ambiguous rows."""
+    observed = dict.fromkeys(ids, "missing")
     for block in re.split(r"(?=\|\s*id_\d+\s*\|)", log)[1:]:
         identity = int(re.match(r"\|\s*id_(\d+)", block)[1])
+        if identity not in observed:
+            continue
         table = block.split("\n[", 1)[0]
         verdicts = re.findall(
             rf"^\|\s*(?:gpu|cpu)_[^|]+\|[^\n]+\|\s*(True|False)\s*\|\s*$", table, re.M
         )
-        if len(verdicts) != 1 or identity in observed:
-            raise ValueError("Ambiguous ATK comparison")
-        observed[identity] = verdicts[0] == "True"
-    if set(observed) != set(ids):
-        raise ValueError("Missing or unexpected ATK case IDs")
+        if observed[identity] != "missing" or len(verdicts) != 1:
+            observed[identity] = "ambiguous"
+        else:
+            observed[identity] = verdicts[0] == "True"
     return observed
 
 

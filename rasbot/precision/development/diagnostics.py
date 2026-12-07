@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from datetime import datetime
 from ..execution.evidence import generation_integrity
-from .check_budget import DIAGNOSTIC_TIMEOUT
+from .command_timeouts import DIAGNOSTIC_TIMEOUT
 
 from ..evaluation_policy import EVALUATOR_ID
 METRICS = ('valid_rules', 'risk_coverage', 'deliverables', 'evidence_consistency', 'diversity')

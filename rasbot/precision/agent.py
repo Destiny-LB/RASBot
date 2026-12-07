@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .analysis import analyze
 from .execution.workflow import PrecisionWorkflows, create_workflow
-from . import trial_protocol as precision_trials
+from .evaluation import protocol as precision_trials
 
 class PrecisionAgent:
     analyze_evidence = staticmethod(analyze)
@@ -24,8 +24,8 @@ class PrecisionAgent:
     harness_id = 'precision-generation'
     evaluator_id = BENCHMARK_POLICY
     evolution_goal = '提高用例检错能力、精度报告一致性与用例效率'
-    public_evolution_scope = {'id': SCOPE, 'core_files': sorted(CORE),
-                              'auxiliary': {k: sorted(v) for k, v in AUXILIARY.items()}}
+    public_evolution_scope = {'id': SCOPE, 'boundary': 'candidate-directory',
+                              'required_entries': sorted(n for n in CORE if n.startswith(('scripts/', 'openskill/')))}
 
     def __init__(self, repo): self.repo = repo
 
@@ -77,39 +77,24 @@ class PrecisionAgent:
     def validate_execution(self, files):
         from .package import validate_files
         return validate_files(files)
-    def apply_execution_changes(self, parent, changes):
-        from .package import apply_changes
-        return apply_changes(parent, changes)
     def bind_development_parent(self, dev, files):
         from rasbot.source_package import hashes
         dev['parent_file_hashes'] = hashes(files)
     def prepare_development(self, runtime, source, root, body):
         from .development.workspace import prepare
-        return prepare(self, runtime, source, root, body)
-    def development_prompt(self, dev, proposal):
+        return prepare(root, body)
+    def development_prompt(self, dev):
         from .development.implementation import prompt
-        return prompt(dev, proposal)
-    def planning_prompt(self):
-        from .development.planning import prompt
-        return prompt()
-    def review_prompt(self, run, dev):
-        from .development.review import checker_prompt
-        return checker_prompt(run, dev)
-    def parse_development_review(self, report):
-        from .development.review import parse
-        return parse(report)
+        return prompt(dev)
     def development_asset_changes(self, dev):
         from .development.sources import changes
         return changes(dev)
     def collect_development(self, dev):
         from .development.sources import collect
-        return collect(dev['package'], dev['original_files'], dev.get('reference_files'))
-    def observe_development(self, dev):
+        return collect(dev['package'], dev['original_files'])
+    def observe_development(self, dev, file_hashes):
         from .development.sources import observe
-        return observe(dev)
-    def check_development(self, runtime, dev, seconds):
-        from .development.acceptance import check
-        return check(runtime, dev, seconds)
+        return observe(dev, file_hashes)
     def catalog(self):
         directory = self.repo / 'tasks'
         return sorted(p.name for p in directory.iterdir() if p.is_dir()) if directory.is_dir() else []
@@ -125,25 +110,7 @@ class PrecisionAgent:
                 if file.is_file() and file not in defaults and '__pycache__' not in file.parts:
                     yield file
 
-    def evaluate(self, task):
-        from .execution.evidence import generation_integrity
-        integrity = generation_integrity(task['result'])
-        intact = integrity['status'] != 'invalid'
-        return {'passed': intact and task['state'] == 'task_succeeded' and task['result'].get('validation', {}).get('passed') is True,
-                'comparable': intact and task['state'] in ('task_succeeded', 'validation_failed'),
-                'artifact_integrity': integrity}
     def policy(self):
         return {'version': self.evaluator_id,
-                'promotion': 'paired end-to-end reliability on independent operators',
                 'diagnostic_policy': QUALITY_POLICY, 'promotion_policy':BENCHMARK_POLICY,
                 'scope': 'generation, ATK hardware results and analysis report'}
-    proposal_constraints = (
-        'Improve the versioned files of the full native precision workflow: generate and validate '
-        'the suite, execute every submitted case on ATK, and report the measured comparisons. '
-        'Preserve operator identity, independent validators, '
-        'the public verify_schema.validate_atk_structure(data) interface and core script CLI arguments. '
-        'Base hardware conclusions on actual receipts and reports. '
-        'Editable core files (must retain): ' + ', '.join(sorted(CORE)) + '. '
-        'Auxiliary paths and allowed extensions: ' +
-        json.dumps({path: sorted(exts) for path, exts in AUXILIARY.items()}, sort_keys=True) + '. '
-        'Keep other paths, hardware restrictions and independent evaluation fixed. ')

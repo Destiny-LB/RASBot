@@ -199,6 +199,7 @@ class AcpClient:
                         tools[key] = dict(type='tool',toolCallId=key,state={})
                         parts.append(tools[key])
                     tool = tools[key]
+                    tool['time'] = {'updated': stamp}
                     if kind == 'permission':
                         for field in ('kind','locations'):
                             if field in u: tool['state'][field] = u[field]

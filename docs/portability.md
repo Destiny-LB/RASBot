@@ -11,10 +11,13 @@ python -m venv .venv
 .\.venv\Scripts\python -m pip install .
 .\.venv\Scripts\python -m pip install -r requirements-tools.txt --target .rasbot/tool-deps
 # 单独准备 PrecisionTesting，并在执行引擎中配置模型。
-.\.venv\Scripts\rasbot --repo <PrecisionTesting绝对路径> --data .rasbot
+# 将引号内的占位符替换为实际的 PrecisionTesting Git 工作树绝对路径。
+.\.venv\Scripts\rasbot --repo "<PrecisionTesting绝对路径>" --data .rasbot
 ```
 
-如改用其他数据目录，将工具依赖安装到该目录的 `tool-deps` 子目录。在新机器的「平台设置 → 精度测试环境」重新填写并连接三台设备。平台用当前 Windows 用户的 DPAPI 保存密码，连接后为普通任务和演进生成队列配置。[正式演进评测](precision-runtime.md#正式演进评测)
+如改用其他数据目录，将工具依赖安装到该目录的 `tool-deps` 子目录。在新机器的「平台设置 → 精度测试环境」重新填写并连接三台设备。平台用当前 Windows 用户的 DPAPI 保存密码。连接后的环境配置与核验步骤见下方接入说明。[正式演进评测](precision-runtime.md#正式演进评测)
+
+迁移后要运行精度演进，还需在所选数据目录准备 `precision-benchmark.json`。[固定任务配置](precision-benchmark.md)
 
 源码也可直接用 `python -m rasbot serve` 启动。使用 OpenCode 时，平台优先从 PATH 查找原生 opencode.exe，Windows npm 安装目录是后备候选；非标准安装用 RASBOT_OPENCODE_BIN 指定。不要把实际安装路径写进源码。
 

@@ -41,7 +41,6 @@ def create_workflow(store, domain, slug, version, *, request_id=None, workflow_m
 @dataclass(frozen=True)
 class PrecisionExecutionResult:
     finished: bool
-    succeeded: bool
     reason: str
     evidence: dict
     task: dict | None
@@ -57,14 +56,20 @@ def execution_result(store, identity):
     record = json.loads(row["body"])
     finished = record["state"] in ("task_succeeded", "inconclusive")
     evidence = {}
-    if record["state"] == "task_succeeded":
+    task = store.get(identity) if finished else None
+    # A completed collection can supply raw evidence even if ordinary delivery checks failed.
+    collected = (task and task["state"] in ("validation_failed", "execution_failed")
+                 and task["result"].get("delivery_status") == "insufficient")
+    assigned = (task and task["state"] in ("task_succeeded", "validation_failed", "execution_failed")
+                and record.get("remote_workspace_suffix") and (record.get("queue_route") or {}).get("root"))
+    if task and (assigned or (record["state"] == "task_succeeded" and task["state"] == "task_succeeded") or collected):
         evidence = {key: record[key] for key in ("workspace", "execution_directory", "fixed_inputs",
                                                  "queue_route") if key in record}
         evidence.update(id=identity, harness=row["version"])
         if record.get("remote_workspace_suffix") and (record.get("queue_route") or {}).get("root"):
             evidence["remote_workspace"] = remote_workspace(record)
-    return PrecisionExecutionResult(finished, record["state"] == "task_succeeded", record.get("reason", ""),
-                                    evidence, store.get(identity) if finished else None)
+    return PrecisionExecutionResult(finished, record.get("reason", ""),
+                                    evidence, task)
 
 
 def workspace_trace(workspace, result=None, active_route=None):

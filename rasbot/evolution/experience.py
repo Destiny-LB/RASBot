@@ -15,10 +15,9 @@ def features(run):
 
 
 def diagnostic(run):
-    """Only diagnosis-workspace structural evidence; no formal task output."""
+    """Summarize the run decision and observed candidate changes."""
     from pathlib import PurePosixPath
     dev = run.get('development', {})
-    verdict = (dev.get('check') or {}).get('validation') or {}
     def paths(values):
         return [p for p in values[:50] if isinstance(p, str) and '\\' not in p
                 and ':' not in p and not PurePosixPath(p).is_absolute()
@@ -27,11 +26,8 @@ def diagnostic(run):
     result = {'stage': run.get('stage', 'unknown'),
               'decision_reason':decision.get('reason'),'failure_cause':decision.get('cause'),
               'promotion_basis':decision.get('basis')}
-    # Platform-defined messages only; never forward arbitrary evaluator text.
-    if verdict.get('reason') == 'Protected task assets changed':
-        result['reason'] = verdict['reason']
-    if isinstance(verdict.get('asset_changes'), dict):
-        result['asset_changes'] = {k: paths(verdict['asset_changes'].get(k, [])) for k in ('added', 'modified', 'deleted')}
+    if isinstance(dev.get('asset_changes'), dict):
+        result['asset_changes'] = {k: paths(dev['asset_changes'].get(k, [])) for k in ('added', 'modified', 'deleted')}
     observed = dev.get('source_changes', {})
     result['source_changes'] = {'status': observed.get('status', 'not_recorded'),
                                 'paths': paths(observed.get('paths', [])),
@@ -53,10 +49,10 @@ class Experience:
                 'baseline': run['baseline'], 'candidate': run.get('candidate'),
                 'outcome': run['state'], 'evaluator_id': run['evaluator_id'],
                 'scores': run.get('scores'), 'decision': run.get('decision'),
-                'diagnosis': run.get('proposal', {}).get('diagnosis', '')[:3000],
+                'diagnosis': str(run.get('development', {}).get('delivery', {}).get('findings', ''))[:3000],
                 'reason': run.get('reason'),
                 'trial_ids': [t['task_id'] for t in run['trials']],
-                'development_check': run.get('development', {}).get('check'),
+                'development_delivery': run.get('development', {}).get('delivery'),
                 'scope': run['policy'].get('scope'), 'created': now(),
                 'interpretation': 'Observed experiment only; diagnosis is an unverified hypothesis; historical promotion may have been rolled back'}
         from rasbot.precision.promotion_evidence import summary

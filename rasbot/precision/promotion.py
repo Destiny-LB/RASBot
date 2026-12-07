@@ -1,23 +1,24 @@
-"""Precision policy for adopting a candidate from its paired scorecard."""
-
-POLICY = "precision-suite"
-BASIS = "paired_native_suite"
+"""Adopt a candidate with positive net gain and no confirmed promotion red line."""
+POLICY = "precision-qeg"
+BASIS = "native-dfj-redlines"
 
 
 def decide(scorecard):
-    pairs = scorecard["pairs"]
-    decision = dict(promotion_policy=POLICY, basis=BASIS, pairs=pairs, scope="precision")
-    if "error" in scorecard:
-        return dict(decision, state="inconclusive", reason=scorecard["error"],
-                    evidence_failure=scorecard["evidence_failure"])
-    preserved = all(not p["lost"] and p["retained_specs"] and p["retained_failures"]
-                    and p["gain"] >= 0 for p in pairs)
-    quality_win = preserved and any(p["gain"] > 0 or p["gained"] for p in pairs)
-    efficiency_win = (preserved and not quality_win and all(p["cases_saved"] >= 0 for p in pairs)
-                      and any(p["cases_saved"] > 0 for p in pairs))
-    passed = quality_win or efficiency_win
-    reason = ("报告一致性或输入域覆盖改善" if quality_win else
-              "保持观测指标并减少用例" if efficiency_win else "未满足逐任务保留和改善条件")
-    decision.update(efficiency_win=efficiency_win,
-                    state="promoted" if passed else "rejected", reason=reason)
-    return decision
+    decision = dict(scorecard, benchmark_schema=scorecard['schema'],
+                    promotion_policy=POLICY, basis=BASIS)
+    if scorecard['red_lines']:
+        state, reason = 'rejected', '候选命中晋升红线'
+    elif scorecard['g'] is None:
+        state = 'inconclusive'
+        issues = scorecard['issues']
+        reason = scorecard['efficiency_reason'] or '缺少完整的能力评分'
+        if issues:
+            primary = next((i for i in issues if i.get('source') == 'verification'), issues[0])
+            decision['evidence_failure'] = primary
+            reason = primary['reason']
+    elif scorecard['g'] > 0:
+        state, reason = 'promoted', '综合增益为正'
+    else:
+        state = 'rejected'
+        reason = '综合增益持平' if scorecard['g'] == 0 else '综合增益为负'
+    return dict(decision, state=state, reason=reason)

@@ -16,6 +16,9 @@ class VersionAuditTests(unittest.TestCase):
                      'trials': [{'role': 'candidate', 'task_id': 'test'}]}]
             rows = {v['id']: v for v in version_history(store, {'precision': baseline}, runs)}
             self.assertTrue(rows[baseline]['adopted'])
+            self.assertNotIn('body', rows[baseline])
+            self.assertNotIn('body', rows[candidate])
+            self.assertEqual(rows[candidate]['evaluations'][0]['scores'], runs[0]['scores'])
             self.assertFalse(rows[candidate]['adopted'])
             self.assertEqual(rows[candidate]['parent'], baseline)
             self.assertIn('-Generate', rows[candidate]['file_diffs'][0]['diff'])
@@ -24,30 +27,33 @@ class VersionAuditTests(unittest.TestCase):
             self.assertEqual(rows[baseline]['evaluations'][0]['roles'], ['baseline'])
             self.assertEqual(rows[baseline]['evaluations'][0]['trials'], [])
 
+    def test_precision_audit_returns_scores_for_both_versions_including_pending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            base = store.version({'agent_id': 'precision'})
+            child = store.version({'agent_id': 'precision', 'execution_files': {'skill.md': 'content'}}, base)
+            scores = dict(q=dict(baseline=92, candidate=0), e=None, g=None)
+            run = dict(id='r', baseline=base, candidate=child, state='inconclusive', created='today',
+                       evaluator_id='fixed', trials=[],
+                       decision=dict(scores, benchmark_schema='precision-benchmark', pairs=[{'large': 'evidence'}]))
+            for row in version_history(store, {}, [run]):
+                evaluation, = row['evaluations']
+                self.assertEqual(evaluation['decision'], scores)
+                self.assertNotIn('scores', evaluation)
+
     def test_display_depends_only_on_version_contents(self):
         with tempfile.TemporaryDirectory() as root:
             store = Store(root)
             for agent in ('precision', 'sdc'):
                 with self.subTest(agent=agent):
                     base = store.version({'agent_id': agent})
-                    instructions = store.version({'agent_id': agent, 'agent_instructions': ''}, base)
-                    empty = store.version({'agent_id': agent, 'execution_files': {}}, instructions)
+                    empty = store.version({'agent_id': agent, 'execution_files': {}}, base)
                     child = store.version({'agent_id': agent, 'execution_files': {}}, empty)
                     rows = {r['id']: r for r in version_history(store, {}, [])}
                     self.assertNotIn('file_diffs', rows[base])
-                    self.assertNotIn('instruction_diff', rows[base])
-                    self.assertEqual(rows[instructions]['instruction_diff'], '')
-                    self.assertNotIn('file_diffs', rows[instructions])
                     self.assertTrue(rows[empty]['source_snapshot'])
                     self.assertFalse(rows[child]['source_snapshot'])
                     self.assertEqual(rows[child]['file_diffs'], [])
-                    self.assertNotIn('instruction_diff', rows[child])
-
-    def test_file_version_rejects_separate_instructions(self):
-        with tempfile.TemporaryDirectory() as root:
-            store = Store(root)
-            with self.assertRaisesRegex(ValueError, 'agent_instructions'):
-                store.version({'agent_id': 'precision', 'execution_files': {}, 'agent_instructions': 'overlay'})
 
     def test_frozen_snapshot_is_not_a_source_edit(self):
         with tempfile.TemporaryDirectory() as root:
@@ -63,7 +69,6 @@ class VersionAuditTests(unittest.TestCase):
             self.assertEqual(item['status'], 'snapshot')
             self.assertEqual(item['diff'], '')
             self.assertEqual(item['content'], 'Original Skill')
-            self.assertNotIn('instruction_diff', rows[changed])
             changes = {f['path']: f for f in rows[changed]['file_diffs']}
             self.assertEqual(changes['openskill/01_generate_test_rules.md']['status'], 'modified')
             self.assertIn('+Improved Skill', changes['openskill/01_generate_test_rules.md']['diff'])

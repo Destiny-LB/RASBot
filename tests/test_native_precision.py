@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from rasbot.precision import trial_protocol as native
-from rasbot.precision.benchmark import evidence as benchmark_evidence
+from rasbot.precision.evaluation import protocol as native
+from rasbot.precision.evaluation import evidence as evaluation_evidence
 from rasbot.core import Store
 
 
@@ -72,8 +72,8 @@ class NativeTests(unittest.TestCase):
                             candidate=candidate, state="promoted")
             evolution.save(proposal.copy(), adopt=True)
             self.assertIsNone(runtime.champion("precision"))
-            proposal.update(policy={"promotion_policy": "precision-suite"},
-                            decision={"basis": "paired_native_suite"})
+            proposal.update(policy={"promotion_policy": "precision-qeg"},
+                            decision={"basis": "native-dfj-redlines"})
             with store.connect() as c:
                 store.event(c, first, "panel.user_message", {})
             raced = evolution.save(dict(proposal, trials=[{"task_id":first}]), adopt=True)
@@ -125,7 +125,7 @@ class NativeTests(unittest.TestCase):
             diagnosis = diagnose({"state":"task_succeeded", "events":events, "result":{"native_workspace":tmp}})
             self.assertEqual(diagnosis["context_status"], "available")
 
-    def test_pair_keeps_fixed_inputs_and_executes_each_versions_overlay(self):
+    def test_comparison_keeps_fixed_inputs_and_executes_each_versions_sources(self):
         from rasbot.precision.package import CORE, snapshot
         from rasbot.precision.execution.driver import adopted_execution_tree
         with tempfile.TemporaryDirectory() as tmp:
@@ -236,18 +236,36 @@ class NativeTests(unittest.TestCase):
             store.transition(task, "queued", "validating", {})
             driver.complete_native(driver.detail(task), {"session_user_messages": 2}, target="task_succeeded")
             execution = execution_result(store, task)
-            self.assertTrue(execution.succeeded)
+            self.assertTrue(execution.finished)
             self.assertEqual(execution.evidence["harness"], version)
             self.assertNotIn("trials", execution.evidence)
             run = dict(state="native_cell", baseline=version,
+                       benchmark=dict(schema="test",tasks=[dict(slug="sample",kind="independent",mandatory=False)]),
                        trials=[dict(task_id=task, slug="sample", role="baseline")])
             evo = Mock(store=store)
-            evo.save.side_effect = lambda result, event: result
-            with patch("rasbot.precision.evaluation.poll") as poll:
+            evo.save.side_effect = lambda result, event, **kwargs: result
+            with patch("rasbot.precision.evaluation.worker.poll") as poll:
                 self.assertEqual(native.advance(evo, run)["state"], "inconclusive")
                 poll.assert_not_called()
             self.assertIn("额外的用户消息", run["reason"])
             self.assertEqual(store.get(task)["state"], "task_succeeded")
+
+    def test_delivery_disagreement_can_enter_independent_verification(self):
+        from rasbot.precision.execution.workflow import PrecisionWorkflows
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            version = store.version({})
+            task = create_workflow(store, "precision", "sample", version, evolution_trial=True)
+            driver = PrecisionWorkflows(SimpleNamespace(store=store), None)
+            store.transition(task, "queued", "validating", {})
+            driver.complete_native(driver.detail(task), {"delivery_status": "insufficient",
+                                   "jobs": ["official"]}, target="validation_failed")
+            run = dict(state="native_cell", baseline=version,
+                       trials=[dict(task_id=task, slug="sample", role="baseline")])
+            evo = Mock(store=store)
+            evo.save.side_effect = lambda value, event: value
+            self.assertEqual(native.advance(evo, run)["state"], "native_evaluation")
+            self.assertEqual(store.get(task)["state"], "validation_failed")
 
     def test_evaluation_decodes_formal_queue_evidence_and_checks_remote_binding(self):
         import hashlib
@@ -261,16 +279,13 @@ class NativeTests(unittest.TestCase):
             config = repo / "tasks/sample/02_atk_run/atk_run_config.json"
             config.parent.mkdir(parents=True)
             config.write_text('{"max_cases":1}')
-            verifier = repo / "scripts/verify_precision_report.py"
-            verifier.parent.mkdir()
-            verifier.write_text("import sys; assert '--task-dir' in sys.argv")
             store = Store(root / "data")
             route = configure_queue(store.root)
             (store.root / "hardware.json").unlink()
             fixed = native.freeze_trial_inputs(repo, store.root / "evolution/pair", "sample").parent / "sample"
             versions = dict.fromkeys(CORE, "# baseline")
             tree = adopted_execution_tree(repo, root / "execution", versions, "sample", fixed)
-            run = dict(fixed_inputs=str(fixed), remote_workspace="/remote/.runs/rasbot-trial", id="trial", queue_route=route, harness=store.version({"execution_files": versions}),
+            run = dict(jobs=["official", "first", "one", "two", "probe"], fixed_inputs=str(fixed), remote_workspace="/remote/.runs/rasbot-trial", id="trial", queue_route=route, harness=store.version({"execution_files": versions}),
                        execution_directory=str(tree), workspace=str(store.root / "runs/trial/workspace/sample"))
             ws = Path(run["workspace"])
             report = {"task": {"slug": "sample"}, "verdict": {"status": "pass"},
@@ -286,33 +301,60 @@ class NativeTests(unittest.TestCase):
             receipt = dict(job_id="official", workspace="/remote/.runs/rasbot-trial", output_index=0,
                            status="completed", result_exit_code=0, test_suite_json="02_atk_run/atk_input/test_suite.atk.json")
             trial = dict(task_id="trial", slug="sample")
-            with patch.object(benchmark_evidence, "Queue") as queue:
+            with patch.object(evaluation_evidence, "Queue") as queue:
                 queue.return_value.execute.return_value = b"queue tool fingerprint"
                 queue.return_value.read_remote.side_effect = [json.dumps(receipt).encode(), b"| id_1 |\n| cpu_ref | test | True |\n"]
-                result = benchmark_evidence.evaluate_trial(SimpleNamespace(store=store),run,trial)
-                self.assertEqual(trial["comparisons"], {1: True})
+                result = evaluation_evidence.evaluate_trial(SimpleNamespace(store=store),run,trial)
                 self.assertTrue(result["validation"]["passed"])
                 self.assertIn(hashlib.sha256((ws / receipt["test_suite_json"]).read_bytes()).hexdigest().encode(),
                               queue.return_value.execute.call_args.args[1])
+                # The report claims a pass. A genuine mismatch is evidence for the benchmark.
+                from rasbot.precision.benchmark.observations import measure
+                report["s3_analysis"] = {"failure_groups": []}
+                (ws / "03_report/analysis.json").write_text(json.dumps(report))
+                queue.return_value.execute.reset_mock()
+                queue.return_value.read_remote.side_effect = [json.dumps(receipt).encode(), b"| id_1 |\n| cpu_ref | test | False |\n"]
+                result = evaluation_evidence.evaluate_trial(SimpleNamespace(store=store),run,trial)
+                self.assertTrue(result["validation"]["passed"])
+                observed = measure("sample", trial)
+                self.assertEqual(observed["failed"] - observed["flags"], {1})
+                self.assertEqual(queue.return_value.execute.call_count, 2)  # shared and per-job input hashes
                 failed = dict(receipt, job_id="first", status="failed", result_exit_code=1)
                 report["evidence"]["job_ids"] = ["first", "official"]
                 report_path = ws / "03_report/analysis.json"
                 report_path.write_text(json.dumps(report))
                 queue.return_value.read_remote.side_effect = [json.dumps(failed).encode(), json.dumps(receipt).encode(),
                                                                b"| id_1 |\n| cpu_ref | test | True |\n"]
-                self.assertTrue(benchmark_evidence.evaluate_trial(SimpleNamespace(store=store),run,trial)["validation"]["passed"])
+                self.assertTrue(evaluation_evidence.evaluate_trial(SimpleNamespace(store=store),run,trial)["validation"]["passed"])
                 self.assertTrue((store.root / "runs/trial/evaluation/receipt-first.json").is_file())
+                self.assertTrue(measure("sample", trial)["coverage_pending"])
+                # Native provenance can identify a failed attempt omitted from the report.
+                report["evidence"]["job_ids"] = ["official"]
+                report_path.write_text(json.dumps(report))
+                raw_suite = (ws / receipt["test_suite_json"]).read_bytes()
+                later = dict(receipt, submitted_at='2026-01-01T12:00:00', started_at='2026-01-01T12:05:00')
+                earlier = dict(failed, output_index=1, submitted_at='2026-01-01T10:00:00', finished_at='2026-01-01T11:00:00')
+                queue.return_value.read_remote.side_effect = [json.dumps(later).encode(), b"| id_1 |\n| cpu_ref | test | True |\n",
+                                                            json.dumps(earlier).encode(), b"case id_1: timeout\n"]
+                queue.return_value.execute.side_effect = [b'queue fingerprint', b'', raw_suite, hashlib.sha256(raw_suite).hexdigest().encode()]
+                evaluation_evidence.evaluate_trial(SimpleNamespace(store=store), dict(run, failed_jobs=['first']), trial)
+                observation = measure('sample', trial)
+                self.assertEqual(observation['passed'], {1})
+                self.assertEqual(observation['coverage_pending'], [])
+                self.assertIn('log-first.txt', trial['evaluation_hashes'])
+                queue.return_value.execute.side_effect = None
                 report["evidence"]["job_ids"] = ["first"]
                 report_path.write_text(json.dumps(report))
                 queue.return_value.read_remote.side_effect = [json.dumps(failed).encode()]
-                with self.assertRaisesRegex(ValueError, "comparisons do not agree"):
-                    benchmark_evidence.evaluate_trial(SimpleNamespace(store=store),run,trial)
+                evaluation_evidence.evaluate_trial(SimpleNamespace(store=store),run,trial)
+                with self.assertRaisesRegex(ValueError, "No attributable completed formal suite"):
+                    measure("sample", trial)
                 report["evidence"]["job_ids"] = ["official"]
                 report_path.write_text(json.dumps(report))
                 receipt["workspace"] = "/remote/.runs/unrelated"
                 queue.return_value.read_remote.side_effect = [json.dumps(receipt).encode()]
                 with self.assertRaisesRegex(ValueError, "receipt mismatch"):
-                    benchmark_evidence.evaluate_trial(SimpleNamespace(store=store),run,trial)
+                    evaluation_evidence.evaluate_trial(SimpleNamespace(store=store),run,trial)
 
                 # Two batches without a canonical combined ATK input.
                 receipt["workspace"] = run["remote_workspace"]
@@ -334,18 +376,43 @@ class NativeTests(unittest.TestCase):
                     evidence.extend([json.dumps(dict(receipt,job_id=name,test_suite_json=path)).encode(),
                                      f"| id_{row['id']} |\n| cpu_ref | test | True |\n".encode()])
                 queue.return_value.read_remote.side_effect=evidence
-                result=benchmark_evidence.evaluate_trial(SimpleNamespace(store=store),run,trial)
-                self.assertEqual(json.loads(Path(result["verified_input"]).read_bytes()),rules)
-                self.assertEqual(trial["suite_jobs"]["two"]["cases"],[2])
+                result=evaluation_evidence.evaluate_trial(SimpleNamespace(store=store),run,trial)
+                self.assertEqual(json.loads(Path(result["verified_input"]).read_bytes()), {"one": [rules[0]], "two": [rules[1]]})
                 from rasbot.precision.execution.evidence import generation_integrity
-                from rasbot.precision.benchmark.scoring import measure
                 self.assertEqual(generation_integrity(result)["status"],"verified")
                 self.assertEqual(measure("sample",trial)["case_count"],2)
                 Path(result["verified_input"]).write_bytes(b"[]")
                 self.assertEqual(generation_integrity(result)["status"],"invalid")
                 queue.return_value.read_remote.side_effect=evidence[:3]+[evidence[1]]
-                with self.assertRaisesRegex(ValueError,"absent from this job"):
-                    benchmark_evidence.evaluate_trial(SimpleNamespace(store=store),run,trial)
+                partial = evaluation_evidence.evaluate_trial(SimpleNamespace(store=store),run,trial)
+                self.assertTrue(partial["validation"]["passed"])
+                self.assertIn("case 2 in two: missing", measure("sample", trial)["unresolved"][2])
+
+                # A focused job can reuse a case ID with a different input and no usable log.
+                report["evidence"] = dict(job_ids=["one", "probe"], formal_job_ids=["one"])
+                report_path.write_text(json.dumps(report))
+                (ws / "01_generate/submission/test_suite.json").write_text(json.dumps([rules[0]]))
+                probe = dict(receipt, job_id="probe", test_suite_json="02_atk_run/atk_input/probe.json",
+                             focused=True)
+                probe_row = dict(rules[1], id=1, inputs=[{"dtype": "fp32", "shape": [2]}])
+                (ws / probe["test_suite_json"]).write_text(json.dumps([probe_row]))
+                responses = evidence[:2] + [json.dumps(probe).encode(), b""]
+                for declared in (["one"], ["probe"], None):
+                    if declared is None:
+                        del report["evidence"]["formal_job_ids"]
+                    else:
+                        report["evidence"]["formal_job_ids"] = declared
+                    report_path.write_text(json.dumps(report))
+                    queue.return_value.read_remote.side_effect = list(responses)
+                    result = evaluation_evidence.evaluate_trial(SimpleNamespace(store=store), run, trial)
+                    self.assertTrue(result["validation"]["passed"])
+                    archived = json.loads(Path(result["verified_input"]).read_bytes())
+                    self.assertEqual(archived, {"one": [rules[0]], "probe": [probe_row]})
+                    if declared == ["probe"]:
+                        with self.assertRaisesRegex(ValueError, "declared as formal"):
+                            measure("sample", trial)
+                    else:
+                        self.assertEqual(measure("sample", trial)["case_count"], 1)
 
     def test_task_completion_never_calls_independent_evaluator(self):
         from rasbot.precision.execution.driver import tick
@@ -358,7 +425,7 @@ class NativeTests(unittest.TestCase):
                    state="session_running", engine_url="local", engine_id="opencode", evolution_trial=True, queue_route={})
         observed = dict(all_cases_compared=True, queue_receipts=[dict(job_id="real",status="completed")])
         with patch("rasbot.precision.execution.driver.observe", return_value=observed), patch.object(
-                benchmark_evidence, "evaluate_trial") as evaluate:
+                evaluation_evidence, "evaluate_trial") as evaluate:
             tick(driver, run)
             evaluate.assert_not_called()
         result = driver.complete_native.call_args.args[1]
@@ -374,12 +441,15 @@ class NativeTests(unittest.TestCase):
             candidate="candidate-harness",
             model={},
         )
+        run["benchmark"] = {"tasks": [dict(slug=s, mandatory=i < 2) for i, s in enumerate(run["slugs"])]}
         for _ in range(6):
             native.enqueue(evo, run)
         calls = evo.runtime.create.call_args_list
         self.assertEqual([c.args[1:] for c in calls],
                          [(s, v) for s in run["slugs"] for v in ("baseline-harness", "candidate-harness")])
         self.assertTrue(all(c.kwargs["evolution_trial"] for c in calls))
+        for call in calls:
+            self.assertEqual(set(vars(call.kwargs["execution_inputs"])), {"fixed_inputs", "remote_workspace_suffix"})
         self.assertEqual(len({c.kwargs["request_id"] for c in calls}), 6)
         run["trials"] = []
         native.enqueue(evo, run)
@@ -401,6 +471,7 @@ class NativeTests(unittest.TestCase):
             version = store.version({"agent_id": "precision", "execution_files": {}})
             evo = Mock(runtime=runtime)
             run = dict(id="evolution-task", root=str(store.root / "evolution/evolution-task"), agent_id="precision", trials=[], slugs=["a"], baseline=version, model={"id":"model"})
+            run["benchmark"] = {"tasks": [dict(slug="a", mandatory=False)]}
             evo.save.side_effect = RuntimeError("parent write failed")
             with self.assertRaises(RuntimeError):
                 native.enqueue(evo, dict(run, trials=[]))
@@ -429,8 +500,9 @@ class NativeTests(unittest.TestCase):
                 c.execute("UPDATE task_workflows SET body=? WHERE task_id=?",
                           (json.dumps(dict(state="task_succeeded", root=tmp, trials=[{}])), tid))
             evo = Mock(store=store)
-            evo.save.side_effect = lambda run, event: run
-            run = dict(state="native_cell", baseline=version, trials=[dict(task_id=tid, slug="a", role="baseline")])
+            evo.save.side_effect = lambda run, event, **kwargs: run
+            run = dict(state="native_cell", baseline=version,
+                       benchmark=dict(schema="test",tasks=[dict(slug="a",kind="independent",mandatory=False)]), trials=[dict(task_id=tid, slug="a", role="baseline")])
             self.assertEqual(native.advance(evo, run)["state"], "inconclusive")
             self.assertIn("未完成", run["reason"])
 
@@ -449,11 +521,14 @@ class NativeTests(unittest.TestCase):
             with store.connect() as c:
                 c.execute("UPDATE task_workflows SET active=0,body=? WHERE task_id=?", (json.dumps(flow), tid))
             evo = Mock(store=store)
-            evo.save.side_effect = lambda r, event: r
-            run = dict(state="native_cell", baseline=version, trials=[dict(task_id=tid,role="baseline",slug="sample")])
+            evo.save.side_effect = lambda r, event, **kwargs: r
+            run = dict(state="native_cell", baseline=version,
+                       benchmark=dict(schema="test",tasks=[dict(slug="sample",kind="independent",mandatory=False)]), trials=[dict(task_id=tid,role="baseline",slug="sample")])
             before=store.get(tid)
             self.assertEqual(native.advance(evo,run)["state"], "native_evaluation")
-            with patch.object(benchmark_evidence, "evaluate_trial", side_effect=ValueError("bad evidence")) as evaluate:
+            source = dict(status="verified", jobs=[dict(job_id="example", status="completed")])
+            with patch("rasbot.precision.evaluation.provenance.verify", return_value=source), patch.object(
+                    evaluation_evidence, "evaluate_trial", side_effect=ValueError("bad evidence")) as evaluate:
                 for _ in range(100):
                     native.advance(evo,run)
                     if run["state"]=="inconclusive":
@@ -462,16 +537,18 @@ class NativeTests(unittest.TestCase):
                 self.assertEqual(run["state"],"inconclusive")
                 self.assertEqual(before,store.get(tid))
                 self.assertIn("bad evidence",run["reason"])
-                from rasbot.precision.evaluation import poll
+                self.assertEqual(run["trials"][0]["provenance"], source)
+                from rasbot.precision.evaluation.worker import poll
                 self.assertEqual(poll(evo,flow,run["trials"][0])["state"],"failed")
                 evaluate.assert_called_once()
 
     def test_conflicting_jobs_in_either_order(self):
-        samples = [{"job": "first", "passed": False}, {"job": "second", "passed": True}]
-        for ordered in (samples, list(reversed(samples))):
-            with self.assertRaisesRegex(ValueError, r"case 8 \(first, second\)"):
-                benchmark_evidence.resolve_observations({8: ordered})
-        self.assertEqual(benchmark_evidence.resolve_observations({8: samples[:1] * 2}), {8: False})
+        from rasbot.precision.benchmark.observations import complete_comparisons
+        jobs = {"first": {"case_results": {"8": False}}, "second": {"case_results": {"8": True}}}
+        for ordered in (jobs, dict(reversed(jobs.items()))):
+            self.assertIn("Conflicting ATK observations for case 8", complete_comparisons(ordered)[8])
+        jobs["second"]["case_results"]["8"] = False
+        self.assertEqual(complete_comparisons(jobs), {8: False})
 
     def test_cancel_wins_during_final_collection(self):
         from rasbot.precision.execution.workflow import PrecisionWorkflows

@@ -1,19 +1,15 @@
 import unittest
 from unittest.mock import patch
-from rasbot.precision.hardware.atk_queue import verify
+from rasbot.precision.hardware.atk_queue import case_results
 
 
 class HardwareTests(unittest.TestCase):
     def test_incomplete_and_duplicate_reports_do_not_count(self):
         row = "| id_7 | accuracy |\n| gpu_ref |  | True |\n"
-        self.assertEqual(verify(row, [7]), {7: True})
-        for log, ids in [
-            (row, [7, 8]),
-            (row + row, [7]),
-            (row.replace("True", "-"), [7]),
-        ]:
-            with self.assertRaises(ValueError):
-                verify(log, ids)
+        self.assertEqual(case_results(row, [7, 8]), {7: True, 8: "missing"})
+        self.assertEqual(case_results(row + row, [7]), {7: "ambiguous"})
+        self.assertEqual(case_results(row.replace("True", "-"), [7]), {7: "ambiguous"})
+        self.assertEqual(case_results(row, [8]), {8: "missing"})
 
     def test_receipt_timeout_retries_only_the_same_read(self):
         from rasbot.precision.hardware.atk_queue import Queue

@@ -2,9 +2,9 @@ import tempfile,unittest
 from pathlib import Path
 from rasbot.core import Store
 from rasbot.runtime import Runtime
-from rasbot.precision.package import CORE,SCOPE,snapshot,editable,apply_changes,materialize,materialize_references,intact,references_intact
+from rasbot.precision.package import CORE,SCOPE,snapshot,editable,validate_files,materialize,materialize_references,intact,references_intact
 from rasbot.precision.development.sources import collect
-from rasbot.precision.development.toolchain import prepare as prepare_workspace
+from rasbot.precision.execution.driver import prepare_workspace
 
 PREP='''import argparse,shutil
 from pathlib import Path
@@ -24,44 +24,50 @@ class ScopeTests(unittest.TestCase):
   (self.repo/'prompts/sample.md').write_text('FIXED TASK FACTS')
   self.runtime=Runtime(Store(self.root/'state'),self.repo)
  def version(self,changes=None):
-  files=apply_changes(snapshot(self.repo),changes or {})
+  files=validate_files({**snapshot(self.repo), **(changes or {})})
   return self.runtime.store.version({'agent_id':'precision','execution_scope':SCOPE,'execution_files':files})
  def test_scope_is_13_and_excludes_infrastructure(self):
   self.assertEqual(len(CORE),13);self.assertEqual(set(snapshot(self.repo)),CORE)
   for name in ('atk_queue/core.py','tasks/a/config.json','ops/run.sh','offline/image.tar','scripts/verify_precision_report.py','openskill/04_validate_ground_truth.md','scripts/new_root.py'):
    self.assertFalse(editable(name))
-   with self.assertRaises(ValueError):apply_changes({}, {name:'pass'})
+   if name.startswith('tasks/'):
+    with self.assertRaises(ValueError):validate_files({name:'pass'})
+   else:self.assertEqual(validate_files({name:'pass'}),{name:'pass'})
  def test_auxiliary_delete_and_core_protection(self):
-  files=snapshot(self.repo);files=apply_changes(files,{'scripts/common/__init__.py':'','scripts/common/helper.py':'x=1','prompts/fragments/notes.md':'notes'})
+  files=snapshot(self.repo);files=validate_files({**files,'scripts/common/__init__.py':'','scripts/common/helper.py':'x=1','prompts/fragments/notes.md':'notes'})
   package=self.root/'package';materialize(package,files)
   (package/'scripts/common/helper.py').unlink()
-  self.assertNotIn('scripts/common/helper.py',collect(package,list(files),{}))
-  with self.assertRaises(ValueError):apply_changes(files,{'openskill/02_run_atk_verification.md':None})
+  self.assertNotIn('scripts/common/helper.py',collect(package,list(files)))
+  (package/'openskill/02_run_atk_verification.md').unlink()
+  with self.assertRaises(ValueError):collect(package,list(files))
  def test_candidate_docs_are_not_fixed_references(self):
-  files=apply_changes(snapshot(self.repo),{'docs/trigger_library.md':'candidate risk knowledge'})
+  files=validate_files({**snapshot(self.repo),'docs/trigger_library.md':'candidate risk knowledge'})
   package=self.root/'package';expected=materialize(package,files);refs=materialize_references(package,self.repo,'sample')
   self.assertNotIn('docs/trigger_library.md',refs);self.assertTrue(intact(package,expected,refs));self.assertTrue(references_intact(package,refs))
   (package/'docs/trigger_library.md').write_text('edited')
   self.assertFalse(intact(package,expected,refs));self.assertEqual((self.repo/'docs/trigger_library.md').read_text(),'original docs/trigger_library.md')
- def test_preparation_can_choose_private_workspace_case_count(self):
-  code=PREP+"(w/'02_atk_run/atk_run_config.json').write_text('{\"max_cases\":1}')\n"
-  files=apply_changes(snapshot(self.repo),{'scripts/create_workspace.py':code})
-  workspace, _ = prepare_workspace(self.runtime, 'sample', self.root / 'preparation', files)
-  self.assertEqual((Path(workspace)/'02_atk_run/atk_run_config.json').read_text(), '{"max_cases":1}')
+ def test_execution_prepares_workspace_with_task_config(self):
+  import subprocess
+  from unittest.mock import patch
+  run = {'root': str(self.runtime.store.root/'runs'/'trial'), 'trials': [{'slug': 'sample'}]}
+  with patch('rasbot.precision.execution.driver.subprocess.run', wraps=subprocess.run) as command:
+   workspace = prepare_workspace(self.repo, run)
+  command.assert_called_once()
+  self.assertIn(str(self.repo/'scripts/create_workspace.py'), command.call_args.args[0])
+  self.assertEqual((workspace/'02_atk_run/atk_run_config.json').read_text(), '{"max_cases":1000}')
  def test_development_exposes_prompt_assets_without_choosing_one(self):
   import json
-  from rasbot.precision.development.workspace import prepare
-  source={'slug':'sample','version':self.version()}
   version=self.version({'scripts/create_workspace.py':PREP+"(w/'origin').write_text('proposed')\n",
                         'prompts/prompt_template.md':'PROPOSED TEMPLATE'})
   with self.runtime.store.connect() as db:
    body=json.loads(db.execute('SELECT body FROM versions WHERE id=?',(version,)).fetchone()[0])
-  dev=prepare(self.runtime.registry.get('precision'),self.runtime,source,self.root/'dev',body)
-  self.assertEqual((Path(dev['workspace'])/'origin').read_text(),'proposed')
+  agent = self.runtime.registry.get('precision')
+  dev = agent.prepare_development(self.runtime, {}, self.root/'dev', body)
+  self.assertNotIn('workspace',dev)
+  self.assertNotIn('training_slug',dev)
   package=Path(dev['package'])
   self.assertEqual((package/'prompts/prompt_template.md').read_text(),'PROPOSED TEMPLATE')
-  self.assertEqual((package/'prompts/sample.md').read_text(),'FIXED TASK FACTS')
-  self.assertNotIn('task_facts',dev)
-  (package/'prompts/sample.md').write_text('changed')
-  self.assertFalse(references_intact(package,dev['reference_files']))
-  self.assertFalse((Path(dev['reference'])/'docs/trigger_library.md').exists())
+  self.assertFalse((package/'tasks').exists())
+  self.assertFalse((package/'prompts/sample.md').exists())
+  self.assertTrue(Path(dev['scratch']).is_dir())
+  self.assertTrue(Path(dev['version_tool']).is_file())

@@ -18,10 +18,14 @@ class FixtureAgent(DemoAgent):
     harness_id = 'fixture-harness'
     evaluator_id = 'fixture-evaluator'
     evolution_goal = 'Test registry isolation'
-    proposal_constraints = 'Execute fixture tasks only.'
+    file_evolution = True
+    def initial_version(self, runtime):
+        return runtime.store.version({'agent_id':self.id, 'execution_files':{'skill.md':'fixture'}})
+    def validate_execution(self, files):
+        from rasbot.source_package import validate_files
+        return validate_files(files)
     def catalog(self): return ['recovery-a', 'recovery-b']
     def eligible(self, key): return key in self.catalog()
-    def holdout_key(self, anchor, key): return key
     def assets(self, keys): return []
     def policy(self):
         return {'version': self.evaluator_id}
@@ -92,21 +96,21 @@ class AgentTests(unittest.TestCase):
         self.assertFalse(any('no-precision-repo' in p for p in run['assets']))
         snapshot = Path(run['root']) / 'evaluator-snapshot'
         self.assertTrue((snapshot / 'engines/models.py').is_file())
-        self.assertFalse((snapshot / 'precision/development/check_budget.py').exists())
+        self.assertFalse((snapshot / 'precision/development/command_timeouts.py').exists())
 
     def test_custom_evaluator_and_adoption_are_not_precision_scoped(self):
         source = self.runtime.create('fixture', 'recovery-a')
         self.store.transition(source, 'queued', 'task_succeeded', {'session_id': 'fixture'})
         evolution = Evolution(self.runtime, Service(self.runtime, mock_client()))
         run = evolution.create([source], ['recovery-a', 'recovery-b'], {'id': 'test', 'providerID': 'test'}, agent_id='fixture', evolution_goal='Improve diagnostic coverage')
-        candidate = self.store.version({'agent_id': 'fixture', 'agent_instructions': 'test'}, run['baseline'])
+        candidate = self.store.version({'agent_id': 'fixture', 'execution_files': {'policy.json': '{}'}}, run['baseline'])
         run.update(candidate=candidate, state='evaluating')
-        for slug in run['slugs']:
-            for role in ('baseline', 'candidate'):
-                identity = self.runtime.create('fixture', slug, run[role])
-                self.store.transition(identity, 'queued', 'task_succeeded', {'fixture_pass': role == 'candidate'})
-                run['trials'].append({'task_id': identity, 'role': role, 'slug': slug})
         evolution.save(run)
+        run = evolution.tick(run['id'])
+        self.assertEqual(len(run['trials']), 4)
+        for trial in run['trials']:
+            self.store.transition(trial['task_id'], 'queued', 'task_succeeded',
+                                  {'fixture_pass': trial['role'] == 'candidate'})
         for _ in range(5): run = evolution.tick(run['id'])
         self.assertEqual(run['state'], 'promoted')
         self.assertEqual(self.runtime.adopted('fixture'), candidate)

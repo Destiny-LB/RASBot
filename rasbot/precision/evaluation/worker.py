@@ -17,22 +17,39 @@ def evaluation_directory(store, task_id):
 
 
 def _work(evo, execution, trial, directory):
-    from .benchmark.evidence import evaluate_trial
+    from . import provenance
+    from .evidence import evaluate_trial
     # A per-job database prevents two service processes from evaluating the same cell.
-    # SQLite releases the reservation if a process exits; the replay job ID is stable.
+    # SQLite releases the reservation if a process exits.
     with closing(sqlite3.connect(directory / "job.db", timeout=0)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS outcome(body TEXT NOT NULL)")
         if db.execute("SELECT 1 FROM outcome").fetchone() or (directory / "cancel").exists():
             return
         started = time.monotonic()
+        source = {}
         try:
+            source = provenance.verify(trial["task_id"], execution["harness"], execution.get("queue_route"),
+                                       execution.get("remote_workspace"))
+        except OSError:
+            raise  # Roll back so the scheduler can retry the queue read.
+        except ValueError as exc:
+            source = dict(status="unbound", reason=str(exc))
+        try:
+            if source["status"] != "verified":
+                raise ValueError(source.get("reason") or "指定工作区未找到 ATK 作业回执")
             evidence = dict(task_id=trial["task_id"], slug=trial["slug"])
-            result = evaluate_trial(evo, execution, evidence)
+            jobs = [j["job_id"] for j in source["jobs"] if j["status"] in ("completed", "failed")]
+            failed = [j["job_id"] for j in source["jobs"] if j["status"] == "failed"]
+            result = evaluate_trial(evo, dict(execution, jobs=jobs, failed_jobs=failed), evidence)
             outcome = dict(state="completed", result=result, trial=evidence)
+        except (FileNotFoundError, NotADirectoryError, ValueError) as exc:
+            outcome = dict(state="failed", error=f"{type(exc).__name__}: {exc}")
+        except OSError:
+            raise
         except Exception as exc:
             outcome = dict(state="failed", error=f"{type(exc).__name__}: {exc}")
-        outcome.update(finished=now(), seconds=round(time.monotonic()-started, 3))
+        outcome.update(provenance=source, finished=now(), seconds=round(time.monotonic()-started, 3))
         db.execute("INSERT INTO outcome VALUES(?)", (json.dumps(outcome),))
 
 
@@ -42,10 +59,10 @@ def _run(evo, execution, trial, directory):
     except sqlite3.OperationalError as exc:
         if "locked" not in str(exc):
             with _lock:
-                _errors[directory] = str(exc)
+                _errors[directory] = ValueError(f"Cannot persist evaluation outcome: {exc}")
     except Exception as exc:
         with _lock:
-            _errors[directory] = str(exc)
+            _errors[directory] = exc if isinstance(exc, OSError) else ValueError(str(exc))
     finally:
         with _lock:
             _workers.pop(directory, None)
@@ -56,7 +73,7 @@ def poll(evo, execution, trial):
     directory.mkdir(parents=True, exist_ok=True)
     with _lock:
         if directory in _errors:
-            raise ValueError("Cannot persist evaluation outcome: " + _errors.pop(directory))
+            raise _errors.pop(directory)
         if directory in _workers:
             return None
         with closing(sqlite3.connect(directory / "job.db")) as db:
@@ -71,19 +88,11 @@ def poll(evo, execution, trial):
 
 
 def stop(evo, trial):
-    from .hardware.atk_queue import Queue, QUEUE_PATH
     directory = evaluation_directory(evo.store, trial["task_id"])
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "cancel").touch()
-    intent = directory / "replay-route.json"
-    active = False
-    if intent.exists():
-        job = "rasbot-replay-" + trial["task_id"]
-        command = (f'if test -f .atk_queue/jobs/{job}.json || test -f .atk_queue/running/{job}.json; '
-                   f'then {QUEUE_PATH} atk-queue cancel --queue-dir .atk_queue {job} >&2 && echo active; fi')
-        active = bool(Queue(json.loads(intent.read_bytes())).execute(command).strip())
     with _lock:
-        if active or directory in _workers:
+        if directory in _workers:
             return True
     try:
         with closing(sqlite3.connect(directory / "job.db", timeout=0)) as db, db:

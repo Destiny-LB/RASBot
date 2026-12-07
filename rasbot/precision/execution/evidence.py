@@ -20,6 +20,92 @@ def comparison_count(report):
     return None
 
 
+def _round_completion(record, recheck):
+    """Return execution status and supporting detail, without grading accuracy."""
+    status = record.get("status")
+    queue = record.get("queue_status")
+    unsuccessful = ("failed", "blocked", "incomplete", "cancelled", "interrupted")
+    if status in unsuccessful or queue in unsuccessful:
+        return "failed", str(record.get("reason_code") or (queue if queue in unsuccessful else status))
+    if record.get("unexecuted_ids"):
+        return "incomplete", "存在未执行用例"
+    if (status in ("not_started", "skipped") and not queue and not record.get("queue_job_id")
+            and not record.get("atk_observed") and not record.get("success")):
+        return "not_started", ""
+
+    observed = record.get("atk_observed", {})
+    if not isinstance(observed, dict):
+        return "unknown", "缺少可核验的比较计数"
+    if any(observed.get(k, 0) != 0 for k in ("execution_error", "accuracy_unavailable")):
+        return "incomplete", "存在执行错误或未取得比较结果的用例"
+
+    compared = comparison_count(record)
+    counts = [record["planned"]] if "planned" in record else []
+    if "total_cases" in observed:
+        counts.append(observed["total_cases"])
+    if recheck and "total" in record:
+        counts.append(record["total"])
+        passed, failed = record.get("pass"), record.get("fail")
+        if all(type(n) is int and n >= 0 for n in (passed, failed)):
+            compared = passed + failed
+        if "success" in record:
+            counts.append(record["success"])
+    if "execution_success" in observed:
+        counts.append(observed["execution_success"])
+    if counts or observed:
+        if compared is None or not counts:
+            return "unknown", "缺少可核验的计划或比较数量"
+        if compared == 0:
+            return "incomplete", "没有有效比较"
+        if any(type(n) is not int or n != compared for n in counts):
+            return "incomplete", f"已比较 {compared} 例，与本轮计划或执行数量不符"
+    if status in ("running", "queued", "pending") or queue in ("running", "queued", "pending"):
+        if record.get("queue_job_id"):
+            return "awaiting_receipt", "报告仍记录为执行中，缺少完成回执"
+        return "incomplete", "报告仍记录为执行中"
+    if compared is not None or status in ("completed", "succeeded") or queue == "completed":
+        return "completed", ""
+    if record.get("queue_job_id") and status is None and queue is None:
+        return "awaiting_receipt", "缺少轮次终态或完成回执"
+    return "unknown", "缺少轮次终态或完整比较记录"
+
+
+def execution_rounds(report):
+    rounds = report.get("rounds", {})
+    if not isinstance(rounds, dict):
+        raise ValueError("rounds 必须是按轮次名称记录的对象")
+    entries = [(name, record, False) for name, record in rounds.items()]
+    if "focused_recheck" in report:
+        entries.append(("focused_recheck", report["focused_recheck"], True))
+    result = []
+    for name, record, recheck in entries:
+        if not isinstance(record, dict):
+            raise ValueError(f"轮次 {name} 缺少有效的执行记录")
+        job = record.get("queue_job_id")
+        if job is not None and not isinstance(job, str):
+            raise ValueError(f"轮次 {name} 的作业 ID 格式错误")
+        state, reason = _round_completion(record, recheck)
+        result.append(dict(name=name, job_id=job, state=state, reason=reason))
+    return result
+
+
+def reconcile_rounds(rounds, receipts):
+    by_job = {r["job_id"]: r.get("status") for r in receipts if r.get("job_id")}
+    issues = []
+    for item in rounds:
+        receipt = by_job.get(item["job_id"])
+        if receipt == "failed" and item["state"] != "failed":
+            item.update(state="failed", reason="本轮关联的 ATK 作业失败")
+        elif item["state"] == "awaiting_receipt":
+            if receipt == "completed":
+                item.update(state="completed", reason="")
+            else:
+                item["state"] = "unknown"
+        if item["state"] not in ("completed", "not_started"):
+            issues.append(f"{item['name']}：{item['reason']}")
+    return issues
+
+
 def formal_job_ids(evidence):
     """An optional explicit selection when a report cites diagnostic jobs as well."""
     formal = evidence.get("formal_job_ids")
@@ -104,7 +190,7 @@ def workspace_queue_evidence(workspace):
     return receipts, locations, submissions
 
 
-def generation_integrity(result):
+def generation_integrity(result, *, verified_suite_digest=None):
     """Recheck only fixed artifacts inside this platform task's own workspace."""
     validation = result.get('validation', {})
     fields = {'suite_sha256': '01_generate/submission/test_suite.json',
@@ -126,6 +212,10 @@ def generation_integrity(result):
                 file = Path(result["verified_input"])
                 if file.resolve() != root.parent.parent / "evaluation/executed-suite.json":
                     raise ValueError("Invalid evaluation suite location")
+                if verified_suite_digest is not None:
+                    if verified_suite_digest != expected:
+                        issues.append('digest_mismatch:' + relative)
+                    continue
             elif not file.resolve().is_relative_to(root):
                 issues.append('outside_workspace:' + relative)
                 continue

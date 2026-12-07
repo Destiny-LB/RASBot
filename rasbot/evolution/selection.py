@@ -18,46 +18,48 @@ class Selection:
                 json.dump({'slugs': tasks}, out)
         return json.loads(self.path.read_text(encoding='utf-8'))['slugs']
 
-    def recommend(self, previous_sources=None, previous_slugs=None):
+    def start_inputs(self, data):
+        for key in ('source_ids', 'slugs'):
+            if key in data and not isinstance(data[key], list):
+                raise ValueError('任务选择必须是列表')
+        if 'source_ids' in data and 'slugs' in data:
+            sources, slugs = data['source_ids'], data['slugs']
+            available = self.pool()
+            protocol = getattr(self.agent, 'trial_protocol', None)
+            if protocol:
+                available = protocol.start_pool(self.runtime, available)
+            else:
+                available = [s for s in available if self.agent.eligible(s)]
+        else:
+            choices = self.recommend(data)
+            if not choices.get('benchmark_ready', True):
+                raise ValueError(choices['reason'])
+            sources, slugs, available = choices['source_ids'], choices['slugs'], choices['pool']
+        if any(s not in available for s in slugs):
+            raise ValueError('所选评测算子不在可用范围内，请刷新任务列表')
+        return sources, slugs
+
+    def recommend(self, requested=None):
         if hasattr(self.agent, 'trial_protocol'):
-            return self.agent.trial_protocol.recommend(self.agent, self.pool())
-        pool = [s for s in self.pool() if self.agent.eligible(s)]
-        choices = []
-        for t in self.runtime.store.snapshot()['tasks']:
-            result = json.loads(t['result'])
-            if t['domain'] == self.agent.id and t['slug'] in pool and t['state'] in ('task_succeeded', 'validation_failed', 'execution_failed') and result.get('session_id'):
-                choices.append({k: t[k] for k in ('id', 'slug', 'state', 'created')})
-        # Stable priority for the initial recommendation; rotate complete valid
-        # combinations only when the caller supplies its current selection.
-        ordered = [t for t in choices if t['state'] != 'task_succeeded'] + [t for t in choices if t['state'] == 'task_succeeded']
-        combinations = []
-        seen = set()
-        for primary in ordered:
-            sources = [primary]
-            opposite = next((t for t in choices if t['slug'] == primary['slug']
-                             and (t['state'] == 'task_succeeded') != (primary['state'] == 'task_succeeded')), None)
-            if opposite:
-                sources.append(opposite)
-            remaining = sorted((s for s in pool if s != primary['slug']),
-                               key=lambda s: self.agent.holdout_key(primary['slug'], s))
-            for holdout in remaining:
-                slugs = [primary['slug'], holdout]
-                key = (tuple(sorted(t['id'] for t in sources)), tuple(sorted(slugs)))
-                if key not in seen:
-                    seen.add(key)
-                    combinations.append((sources, slugs, key))
-        index = 0
-        if previous_sources is not None and previous_slugs is not None:
-            previous = (tuple(sorted(previous_sources)), tuple(sorted(previous_slugs)))
-            for i, (_, _, key) in enumerate(combinations):
-                if key == previous:
-                    index = (i + 1) % len(combinations)
-                    break
-        sources, slugs = combinations[index][:2] if combinations else ([], [])
-        ready = bool(sources) and len(slugs) == 2
-        return {'agent_id': self.agent.id, 'agent_name': self.agent.name, 'goal': self.agent.evolution_goal,
-                'task_titles': {s: self.agent.title(s) for s in pool}, 'source_ids': [t['id'] for t in sources], 'slugs': slugs,
-                'source_choices': choices, 'pool': pool, 'ready': ready,
-                'reason': ('优先选择最近失败任务，并加入同任务的成功对照（若有）；无失败时使用最近成功任务。另选未参与当前任务诊断的任务作保留任务。'
-                           if ready else '需要至少一项有执行会话的已结束任务，以及两个具备提示词的评测任务。'),
-                'alternative_count': max(0, len(combinations) - 1), 'policy': 'recent-failure-with-success-control'}
+            return self.agent.trial_protocol.recommend(self.agent, self.pool(), self.runtime, requested)
+        return default_choices(self.agent, [s for s in self.pool() if self.agent.eligible(s)], self.runtime, requested)
+
+
+def default_choices(agent, pool, runtime, requested=None):
+    requested = requested or {}
+    choices=[]
+    for task in runtime.store.snapshot()['tasks']:
+        result=task['result']
+        if isinstance(result,str): result=json.loads(result)
+        if task['domain']==agent.id and task['slug'] in pool and task['state'] in ('task_succeeded','validation_failed','execution_failed') and result.get('session_id'):
+            choices.append({k:task[k] for k in ('id','slug','state','created','version')})
+    choices.sort(key=lambda t:t['created'],reverse=True)
+    source_ids = requested.get('source_ids', [choices[0]['id']] if choices else [])
+    diagnosis = list(dict.fromkeys(t['slug'] for t in choices if t['id'] in source_ids))
+    independent = next((s for s in pool if s not in diagnosis), None)
+    slugs = requested.get('slugs', diagnosis + ([independent] if independent else []))
+    return dict(agent_id=agent.id,agent_name=agent.name,goal=agent.evolution_goal,
+        task_titles={slug:agent.title(slug) for slug in pool},source_ids=source_ids,
+        slugs=slugs,source_choices=choices,pool=pool,ready=bool(source_ids and independent),
+        reason='使用已结束任务的实际运行证据；独立评测在候选交付后执行' if source_ids else ('请选择已执行并结束的历史任务进行诊断，并选择不同的独立验证算子' if pool else '未找到算子任务，请检查任务目录'),
+        policy='completed-run-evidence')

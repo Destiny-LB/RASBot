@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from rasbot.core import Store
 from rasbot.engines.opencode import OpenCodeClient
 from rasbot.engines.dsh import DshClient
+from rasbot.precision.hardware.environment import Environment
 from rasbot.task_management.sessions import Service
 from rasbot.settings import Settings
 
@@ -89,6 +90,33 @@ class EngineSelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'evolution-task'):
             self.settings.select(self.engine,'opencode')
         self.assertEqual(self.settings.selected,'dsh')
+
+    def test_environment_blocks_manual_switch_and_startup_fallback_until_idle(self):
+        runtime = SimpleNamespace(store=self.store)
+        environment = Environment(runtime, self.engine)
+        environment.update(state='configuring')
+        # Reconstruct the service as on platform startup, before engine selection.
+        environment = Environment(runtime, self.engine)
+        settings = Settings(self.store, environment_blockers=[environment.engine_switch_blocker])
+        settings.backends.update(self.settings.backends)
+        settings.start(self.engine)
+        self.assertEqual(settings.selected, 'dsh')
+        self.assertIn('正在配置', settings.public()['blocked'])
+        for state in ('configuring', 'cancelling', 'smoke'):
+            with self.subTest(state=state):
+                environment.update(state=state)
+                reason = settings.public()['blocked']
+                self.assertIn('精度测试环境', reason)
+                with self.assertRaisesRegex(ValueError, reason):
+                    settings.select(self.engine, 'opencode')
+        self.detect.return_value = ['opencode']
+        with self.assertRaisesRegex(ValueError, '执行引擎不可用'):
+            settings.start(self.engine)
+        self.assertEqual(settings.choice_path.read_text(), 'dsh')
+        environment.update(state='ready')
+        self.assertFalse(settings.public()['blocked'])
+        settings.start(self.engine)
+        self.assertEqual(settings.selected, 'opencode')
 
     def test_queued_task_blocks_switch(self):
         self.store.create('demo','test',self.store.version({'name':'test'}))

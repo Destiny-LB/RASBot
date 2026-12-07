@@ -19,6 +19,11 @@ from rasbot.settings import protect
 
 ROLES = ("jump", "npu", "gpu")
 SMOKE = "ops-math-v910-aclnnExpm1"
+ENGINE_SWITCH_BLOCKERS = {
+    "configuring": "精度测试环境正在配置",
+    "cancelling": "精度测试环境正在取消配置",
+    "smoke": "精度测试环境正在运行冒烟测试",
+}
 
 
 def node_topology(nodes):
@@ -68,6 +73,10 @@ class Environment:
         self.setup_state = self.root / "environment-setup.json"
         if self.setup_state.exists():
             self.run = json.loads(self.setup_state.read_bytes())
+
+    def engine_switch_blocker(self):
+        with self.lock:
+            return ENGINE_SWITCH_BLOCKERS.get(self.run.get("state"), "")
 
     def remember_route(self, config):
         route = dict(queue_role=config["queue_role"], queue_root=config["root"],
@@ -174,7 +183,7 @@ class Environment:
                     c.get_transport().set_keepalive(30)
                 topology = node_topology(nodes)
                 topology_changed = self.run.get("nodes") and self.run["nodes"] != topology
-                if topology_changed and self.run.get("state") in ("configuring","cancelling","smoke"):
+                if topology_changed and self.engine_switch_blocker():
                     raise ValueError("请先完成当前配置与验证")
                 config = self.root / "hardware.json"
                 previous = json.loads(config.read_bytes()) if config.exists() else {}
@@ -248,7 +257,7 @@ class Environment:
 
     def disconnect(self, *, user_requested=False):
         with self.lock:
-            if user_requested and self.run.get("state") in ("configuring", "cancelling", "smoke"):
+            if user_requested and self.engine_switch_blocker():
                 raise ValueError("配置或冒烟进行中，请等待流程结束后再断开")
             listener, self.listener = self.listener, None
             if listener:
@@ -303,7 +312,7 @@ class Environment:
             connected = self.public()["connected"]
             if not all(connected.get(r) for r in ROLES):
                 raise ValueError("请先连接三台设备")
-            if self.run.get("state") in ("configuring", "cancelling", "smoke"):
+            if self.engine_switch_blocker():
                 raise ValueError("验证正在进行")
             client = self.engine.client
             repo = self.runtime.repo
@@ -340,7 +349,7 @@ class Environment:
             status = self.public()
             if not all(status["connected"].get(role) for role in ROLES):
                 raise ValueError("请先连接三台设备")
-            if self.run.get("state") in ("configuring", "cancelling", "smoke"):
+            if self.engine_switch_blocker():
                 raise ValueError("验证正在进行")
             request = self.run.get("smoke_request") or uuid.uuid4().hex
             self.update(smoke_request=request)

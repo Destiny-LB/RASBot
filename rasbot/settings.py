@@ -35,8 +35,9 @@ def protect(value, decrypt=False):
 
 
 class Settings:
-    def __init__(self, store):
+    def __init__(self, store, *, environment_blockers=()):
         self.store = store
+        self.environment_blockers = tuple(environment_blockers)
         self.lock = threading.RLock()
         self.backends = {}
         self.choice_path = store.root / 'selected-engine'
@@ -56,9 +57,10 @@ class Settings:
                     run = json.loads(row[0])
                     if run['state'] not in TERMINAL:
                         return '演进任务 '+run['id']+' 尚未结束'
-        path = self.store.root / 'environment-setup.json'
-        if path.exists() and json.loads(path.read_bytes()).get('state') in ('configuring','cancelling','smoke'):
-            return '精度测试环境会话尚未结束'
+        for check in self.environment_blockers:
+            reason = check()
+            if reason:
+                return reason
         return ''
 
     def bind(self, engine, key, client):

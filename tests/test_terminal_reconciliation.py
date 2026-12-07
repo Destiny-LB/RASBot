@@ -6,11 +6,11 @@ import test_evolution
 class ReconciliationTests(unittest.TestCase):
     setUp = test_evolution.EvolutionTests.setUp
     create = test_evolution.EvolutionTests.create
-    proposal = test_evolution.EvolutionTests.proposal
+    deliver_candidate = test_evolution.EvolutionTests.deliver_candidate
 
     def test_closed_evolution_task_collects_success_stops_active_and_cancels_queued(self):
-        run = self.proposal(self.create())
-        from rasbot.precision.trial_protocol import enqueue
+        run = self.deliver_candidate(self.create())
+        from rasbot.precision.evaluation.protocol import enqueue
         for _ in range(3):
             enqueue(self.evo, run)
         ids = [t['task_id'] for t in run['trials']]
