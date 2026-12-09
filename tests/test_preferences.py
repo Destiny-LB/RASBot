@@ -3,10 +3,46 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 from rasbot.core import Store
-from rasbot.engines.models import save_model, model_selection
+from rasbot.engines.models import apply_model, evolution_model, save_model, model_selection
 
 
 class PreferencesTests(unittest.TestCase):
+    def test_model_specific_effort_is_probed_saved_and_applied_to_new_sessions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(directory)
+            client = OpenCodeClient(store.root)
+            client.require_connection = Mock()
+            client.transport = Mock()
+            client.model_options = {'currentValue':'p/a', 'options':[{'value':'p/a'}, {'value':'p/b'}]}
+            client.efforts_by_model['p/a'] = []
+            model = {'id':'b', 'providerID':'p'}
+            effort = {'id':'native-effort', 'category':'thought_level', 'type':'select',
+                      'options':[{'value':'high', 'name':'High'}], 'currentValue':'high'}
+            def reply(method, params):
+                if method == 'session/new':
+                    return {'sessionId':'session', 'configOptions':[{'id':'model', **client.model_options}]}
+                if method == 'session/set_config_option':
+                    return {'configOptions':[effort]}
+                return {}
+            client.transport.call.side_effect = reply
+            self.assertEqual(client.reasoning_options(None), [])
+            self.assertEqual(client.reasoning_options(model), [{'value':'high', 'name':'High'}])
+            self.assertFalse(client.active)
+            save_model(store, client, model, 'high')
+            with self.assertRaisesRegex(ValueError, '不支持'):
+                save_model(store, client, None, 'high')
+            sid = client.open_session(directory)
+            applied = apply_model(Store(directory), client, sid)
+            self.assertEqual(applied, {**model, 'reasoning_effort':'high'})
+            self.assertEqual(evolution_model(store, client), applied)
+            client.transport.call.assert_called_with('session/set_config_option',
+                {'sessionId':sid, 'configId':'native-effort', 'value':'high'})
+            effort['currentValue'] = 'low'
+            with self.assertRaisesRegex(ValueError, '未确认'):
+                client.set_model(sid, applied)
+            save_model(store, client, model)
+            self.assertEqual(evolution_model(store, client), model)
+
     def test_catalog_redacts_settings_and_rejects_invalid_selection(self):
         with tempfile.TemporaryDirectory() as directory:
             store = Store(directory)

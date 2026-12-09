@@ -86,9 +86,7 @@ class SelectionTests(unittest.TestCase):
     def test_precision_empty_catalog_reports_missing_tasks(self):
         from unittest.mock import patch
         precision = Selection(self.runtime)
-        config = dict(fixed={'normal': ['n'], 'known_defect': ['f']})
-        with patch.object(precision.agent, 'catalog', return_value=[]), patch(
-                'rasbot.precision.benchmark.catalog.load', return_value=config):
+        with patch.object(precision.agent, 'catalog', return_value=[]):
             result = precision.recommend()
         self.assertEqual(result['pool'], [])
-        self.assertEqual(result['reason'], '固定算子不可用：f、n')
+        self.assertEqual(result['reason'], '固定验证算子不可用：ops-math-v910-aclnnLog1p、ops-nn-v910-aclnnScatterAdd')

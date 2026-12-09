@@ -2,7 +2,6 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from copy import deepcopy
 from rasbot.precision.benchmark import catalog, capability, scoring, efficiency
 from rasbot.precision.benchmark.design import log_points, scatter_points, semantic_points
@@ -10,33 +9,6 @@ from rasbot.precision.promotion import decide
 
 
 class BenchmarkPolicyTests(unittest.TestCase):
-    def test_catalog_requires_exactly_the_two_registered_fixed_operators(self):
-        template = Path(__file__).resolve().parents[1] / 'docs/precision-benchmark.example.json'
-        valid = json.loads(template.read_bytes())
-        normal, defect = valid['tasks']
-        with tempfile.TemporaryDirectory() as tmp:
-            store = SimpleNamespace(root=Path(tmp))
-            file = catalog.path(store)
-            file.write_bytes(template.read_bytes())
-            self.assertEqual(catalog.load(store), valid)
-            for patch in (
-                {'fixed': dict(valid['fixed'], retired=['Ghost'])},
-                {'fixed': {'normal': valid['fixed']['normal']}},
-                {'fixed': None},
-                {'tasks': [normal, defect, dict(slug='extra', kind='independent', reference='unused')]},
-                {'tasks': [normal, normal]}, {'tasks': [normal]}, {'tasks': [None, defect]},
-                {'tasks': [dict(normal, reference=' '), defect]},
-                {'tasks': [dict(normal, kind='known_defect'), defect]},
-                {'tasks': [dict(normal, atol=-1), defect]},
-            ):
-                with self.subTest(patch=patch):
-                    file.write_text(json.dumps(dict(valid, **patch)))
-                    with self.assertRaises(ValueError):
-                        catalog.load(store)
-            file.write_text('[]')
-            with self.assertRaisesRegex(ValueError, 'schema'):
-                catalog.load(store)
-
     def test_card_hours_include_attempts_and_card_count(self):
         job = dict(status='completed', timing=dict(started_at='2026-12-04T00:00:00',
                    finished_at='2026-12-04T01:00:00', device_ids=[0,1]))
@@ -44,70 +16,47 @@ class BenchmarkPolicyTests(unittest.TestCase):
         job['timing']['retry_count'] = 1
         self.assertIsNone(efficiency.usage([job])['card_hours'])
 
-    def test_fixed_diagnosis_keeps_both_fixed_tasks_in_plan(self):
-        tasks = [('n', 'normal'), ('f', 'known_defect'), ('i', 'independent'), ('j', 'independent')]
-        data = dict(tasks=[dict(slug=s, kind=k) for s, k in tasks],
-                    fixed=dict(normal=['n'], known_defect=['f']))
-        available = ['n', 'f', 'i', 'j', 'unregistered']
-        self.assertEqual(catalog.independent_pool(data, available), ['i', 'j', 'unregistered'])
-        plan = catalog.select(data, ['i'], ['n', 'j'], available)
-        self.assertEqual([t['slug'] for t in plan['tasks']], ['n', 'f', 'i'])
-        for invalid in ['n', 'f', 'j', 'missing']:
-            with self.subTest(slug=invalid), self.assertRaises(ValueError):
-                catalog.select(data, [invalid], ['n', 'j'], available)
-
-    def test_round_freezes_derived_rubric_from_unregistered_task(self):
+    def test_only_reviewed_tasks_with_matching_interfaces_can_start(self):
+        from rasbot.precision.benchmark.rubric import SCHEMA
         from test_evolution import EvolutionTests
         fixture = EvolutionTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
-        slug = 'new-binary'
-        folder = fixture.repo / 'tasks' / slug / '01_generate/interfaces'
-        folder.mkdir(parents=True)
-        schema = 'inputs: [{name: left, type: tensor, required: true}, {name: right, type: tensor, required: true}]'
-        (folder / 'operator_schema.atk.yaml').write_text(schema)
-        doc = folder / 'operator_doc.md'
-        doc.write_text('left 与 right 的 shape 满足 broadcast 关系', encoding='utf8')
+        repo = fixture.repo
+        slug = 'ops-nn-v910-aclnnL1Loss'
+        schema = repo/'tasks'/slug/SCHEMA
+        schema.parent.mkdir(parents=True)
+        valid = json.dumps(dict(aclnn_name='L1Loss', inputs=[
+            dict(name=n, type='tensor', required=True, shapes=dict(dim_numbers=dict(values=[2])))
+            for n in ('self', 'target')]))
+        schema.write_text(valid)
+        available = fixture.runtime.registry.get('precision').catalog()
+        self.assertIn(slug, catalog.independent_pool(available, repo))
+        self.assertNotIn('sample', catalog.independent_pool(available, repo))
+        for bad in ['sample', 'ops-math-v910-aclnnLog1p', 'unregistered']:
+            with self.subTest(slug=bad), self.assertRaises(ValueError):
+                catalog.select([bad], [], available, repo)
+        for diagnosis in [slug, 'ops-nn-v900-aclnnL1Loss']:
+            with self.assertRaises(ValueError):
+                catalog.select([slug], [diagnosis], available, repo)
+        schema.write_text(valid.replace('target', 'other'))
+        self.assertNotIn(slug, catalog.independent_pool(available, repo))
+        with self.assertRaises(ValueError):
+            fixture.evo.create([fixture.task], [slug], fixture.model, evolution_goal='transfer')
+        schema.write_text(valid)
         run = fixture.evo.create([fixture.task], [slug], fixture.model, evolution_goal='transfer')
-        doc.write_text('changed')
-        rules = fixture.evo.get(run['id'])['benchmark']['tasks'][-1]['semantic_points']
+        schema.unlink()
+        normal, defect, independent = fixture.evo.get(run['id'])['benchmark']['tasks']
+        self.assertEqual((normal['slug'], normal['kind'], normal['atol']),
+                         ('ops-math-v910-aclnnLog1p', 'normal', 1e-6))
+        self.assertEqual((defect['slug'], defect['kind']), ('ops-nn-v910-aclnnScatterAdd', 'known_defect'))
+        self.assertTrue(all(task['mandatory'] and task['reference'] for task in (normal, defect)))
+        rules = independent['semantic_points']
         self.assertEqual([r['id'] for r in rules], ['same_shape', 'broadcast'])
-        self.assertTrue(all(r['source'].endswith('operator_doc.md:1') for r in rules))
+        self.assertTrue(all(SCHEMA in r['source'] for r in rules))
         for shape, expected in [([2, 3], [2, 0]), ([1, 3], [0, 2]), ([2, 4], [0, 0])]:
-            row = dict(inputs=[dict(name='right', shape=shape), dict(name='left', shape=[2, 3])])
+            row = dict(inputs=[dict(name='target', shape=shape), dict(name='self', shape=[2, 3])])
             self.assertEqual(list(semantic_points(row, {}, rules).values()), expected)
-
-    def test_native_tensor_list_uses_declared_cardinalities(self):
-        from tempfile import TemporaryDirectory
-        from pathlib import Path
-        from rasbot.precision.benchmark.rubric import SCHEMA, derive
-        from rasbot.precision.benchmark.observations import validate_inputs
-        with TemporaryDirectory() as temp:
-            folder = Path(temp)
-            schema = folder / SCHEMA
-            schema.parent.mkdir(parents=True)
-            schema.write_text('inputs: [{name: xs, type: tensors, required: true, tuple_numbers: {values: [2,3]}}]')
-            rules = derive(folder)
-            row = dict(inputs=[[dict(name='xs', shape=[1], dtype='fp32')] * 2])
-            validate_inputs(row['inputs'])
-            with self.assertRaisesRegex(ValueError, '输入规格'):
-                validate_inputs([[None]])
-            self.assertEqual(semantic_points(row, {}, rules), {'xs_count_2': 2, 'xs_count_3': 0})
-            schema.write_text('inputs: [{name: n, type: attr, required: true, dtypes: {values: [int]}, '
-                              'ranges: {valid: {values: [[0,8], [9,16]]}}}]')
-            rules = derive(folder)
-            self.assertEqual(semantic_points(dict(inputs=[dict(name='n', range_values=12)]), {}, rules),
-                             {'n_range_1': 0, 'n_range_2': 2})
-            schema.write_text('inputs: []')
-            self.assertEqual(derive(folder), [])
-
-    def test_missing_catalog_blocks_before_creating_run(self):
-        from test_evolution import EvolutionTests
-        fixture=EvolutionTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
-        catalog.path(fixture.runtime.store).unlink()
-        with self.assertRaisesRegex(ValueError,'benchmark'):
-            fixture.evo.create([fixture.task],['holdout'],fixture.model,evolution_goal='test')
-        self.assertEqual(fixture.evo.list(),[])
 
 
 class ScorecardTests(unittest.TestCase):
@@ -137,7 +86,7 @@ class ScorecardTests(unittest.TestCase):
         self.assertEqual(defect['e'], 150)
         expected = (100 * 2/3 + 150) / 2
         self.assertAlmostEqual(result['e'], expected)
-        self.assertAlmostEqual(result['g'], .2*(expected-100))
+        self.assertAlmostEqual(result['g'], .2*(expected-100-3))
         self.assertEqual(result['state'], 'promoted')
         normal['candidate']['card_hours'] = None
         pending = self.decision()
@@ -151,9 +100,11 @@ class ScorecardTests(unittest.TestCase):
     def test_unavailable_efficiency_and_red_line_precedence(self):
         normal, defect, independent = self.pairs
         defect['candidate']['verified_points'] = []
-        self.assertIsNone(self.decision()['e'])
-        defect['candidate'] = deepcopy(defect['baseline'])
-        normal['candidate']['card_hours'] = None
+        defect['candidate']['card_hours'] = None
+        decision = self.decision()
+        self.assertIsNone(decision['efficiency_gain'])
+        self.assertEqual(decision['state'], 'inconclusive')
+        self.assertIn('NPU 卡时不完整', decision['reason'])
         independent['candidate']['score'] = None
         normal['baseline']['red_lines'] = [dict(rule='log1p_false_alarm', cases=[11])]
         self.assertEqual(self.decision()['state'], 'inconclusive')
@@ -161,6 +112,107 @@ class ScorecardTests(unittest.TestCase):
         decision = self.decision()
         self.assertEqual(decision['state'], 'rejected')
         self.assertEqual(decision['red_lines'], [dict(rule='log1p_false_alarm',cases=[777],slug='log',task_id='log')])
+
+    def test_timing_only_decisions_use_weighted_bounds(self):
+        from rasbot.precision.promotion_evidence import paired_evidence_issue
+
+        normal, defect, independent = self.pairs
+        timing = dict(started_at='2026-12-04T00:00:00', finished_at='2026-12-04T01:00:00')
+        normal['candidate'].update(efficiency.usage([dict(status='completed', timing=timing)]))
+        independent['baseline']['score'] = 50
+        for diff, expected in [(15, 'promoted'), (-20, 'rejected'), (5, 'inconclusive'),
+                               (-5, 'rejected'), (5.01, 'promoted'), (-4.99, 'inconclusive'),
+                               (-5 + 3e-13, 'inconclusive')]:
+            with self.subTest(diff=diff):
+                independent['candidate']['score'] = 50 + diff / .4
+                decision = self.decision()
+                self.assertEqual(decision['state'], expected)
+                self.assertEqual(normal['efficiency_status'], 'missing_timing')
+                self.assertEqual(defect['e'], 100)
+                self.assertIsNone(decision['g'])
+                self.assertIsNone(decision['e'])
+                self.assertIsNone(decision['efficiency_gain'])
+                self.assertAlmostEqual(decision['g_bounds']['lower'], .8 * diff - 4)
+                self.assertAlmostEqual(decision['g_bounds']['upper'], .8 * diff + 4)
+                audit = paired_evidence_issue(dict(state='promoted', decision=decision))
+                self.assertEqual(audit is None, expected == 'promoted')
+
+        defect['baseline'].update(efficiency.usage([dict(status='completed', timing=dict(timing, device_id=0, retry_count=1))]))
+        independent['candidate']['score'] = 100
+        self.assertEqual(self.decision()['state'], 'promoted')
+        normal['candidate']['red_lines'] = [dict(rule='log1p_false_alarm')]
+        decision = self.decision()
+        self.assertEqual(decision['state'], 'rejected')
+        self.assertIsNotNone(paired_evidence_issue(dict(state='promoted', decision=decision)))
+
+    def test_gain_bounds_require_scorable_comparisons_and_usable_jobs(self):
+        normal, defect, independent = self.pairs
+        independent['baseline']['score'] = 10
+        normal['baseline']['card_hours'] = None
+        for jobs in ([], [dict(status='running')], [dict(status='failed', timing=dict(failure_origin='external'))]):
+            with self.subTest(jobs=jobs):
+                defect['candidate'].update(efficiency.usage(jobs))
+                decision = self.decision()
+                self.assertEqual(defect['efficiency_status'], 'unusable_jobs')
+                self.assertIsNone(decision['g_bounds'])
+                self.assertEqual(decision['state'], 'inconclusive')
+        defect['candidate'].update(job_issue=None, valid_comparisons=0)
+        decision = self.decision()
+        self.assertGreater(decision['q']['candidate'] - decision['q']['baseline'], 5)
+        self.assertEqual(defect['efficiency_status'], 'missing_comparison')
+        self.assertIsNone(decision['g_bounds'])
+        self.assertEqual(decision['state'], 'inconclusive')
+        defect['candidate']['valid_comparisons'] = 1
+        independent['candidate']['score'] = None
+        self.assertIsNone(self.decision()['g_bounds'])
+
+    def test_known_workload_gap_caps_only_that_tasks_positive_delta(self):
+        normal, defect, independent = self.pairs
+        normal['candidate'].update(verified_points=[], design=40, card_hours=1.6)
+        result = self.decision()
+        self.assertEqual((normal['e'], normal['efficiency_delta'], result['e']), (125, 0, 112.5))
+        self.assertIn('tail', normal['efficiency_limits'][0])
+        self.assertEqual(result['state'], 'rejected')
+        self.assertIsNone(result['efficiency_reason'])
+        independent['candidate']['score'] = 100
+        result = self.decision()
+        self.assertEqual(result['state'], 'promoted')
+        self.assertEqual(result['efficiency_gain'], 0)
+        normal['candidate']['card_hours'] = 2.5
+        defect['candidate']['card_hours'] = 4
+        result = self.decision()
+        self.assertEqual((normal['efficiency_delta'], defect['efficiency_delta']), (-20, 50))
+        self.assertEqual(result['efficiency_gain'], 12)
+
+    def test_scatter_discovery_limits_require_verified_evidence(self):
+        _, defect, _ = self.pairs
+        defect['candidate'].update(discoveries={'other/rms': [5]}, card_hours=3)
+        self.assertEqual(self.decision()['state'], 'rejected')
+        self.assertIn('small/rms', defect['efficiency_limits'][0])
+        defect['baseline'].update(discoveries={}, discovery=0)
+        self.assertEqual(self.decision()['state'], 'promoted')
+        self.assertEqual(defect['efficiency_limits'], [])
+        defect['candidate'].update(discoveries={}, discovery=0)
+        result = self.decision()
+        self.assertEqual((result['state'], defect['e'], defect['efficiency_delta']), ('rejected', 200, 0))
+        self.assertIn('两版均无', defect['efficiency_limits'][0])
+        defect['candidate'].update(score=None, discovery=None)
+        self.assertEqual(self.decision()['state'], 'inconclusive')
+        self.assertIsNone(defect['efficiency_delta'])
+        self.assertEqual(defect['efficiency_limits'], [])
+
+    def test_efficiency_deadband_and_cap_apply_after_averaging(self):
+        for ratio, gain in [(101, 0), (103, 0), (97, 0), (108, 5), (95, -2),
+                            (102.99, 0), (103.01, .01), (96.99, -.01),
+                            (140, 20), (60, -20)]:
+            with self.subTest(ratio=ratio):
+                for pair in self.pairs[:2]:
+                    pair['candidate']['card_hours'] = 100 * pair['baseline']['card_hours'] / ratio
+                result = self.decision()
+                self.assertAlmostEqual(result['e'], ratio)
+                self.assertAlmostEqual(result['efficiency_gain'], gain)
+                self.assertAlmostEqual(result['g'], .2*gain)
+                self.assertEqual(result['state'], 'promoted' if gain > 0 else 'rejected')
 
     def test_all_selected_independent_scores_are_required(self):
         second = dict(slug='i2', kind='independent', mandatory=False,
@@ -173,6 +225,32 @@ class ScorecardTests(unittest.TestCase):
 
 
 class JudgeTests(unittest.TestCase):
+    def test_affine_grid_design_and_verification_credit_follow_each_case(self):
+        from rasbot.precision.benchmark.rubric import SCHEMA
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)/'ops-math-v900-aclnnAffineGrid'
+            schema = folder/SCHEMA
+            schema.parent.mkdir(parents=True)
+            schema.write_text('aclnn_name: aclnnAffineGrid\ninputs:\n'
+                '- {name: theta, type: tensor, required: true}\n'
+                '- {name: size, type: attrs, required: true, tuple_numbers: {values: [5]}}\n'
+                '- {name: alignCorners, type: attr, required: true, dtypes: {values: [bool]}, ranges: {valid: {values: [false, true]}}}')
+            task = dict(mandatory=False, semantic_points=catalog.independent_points(folder))
+        row = dict(inputs=[dict(name='theta', shape=[1,3,4]),
+                           [dict(name='size', range_values=v) for v in [1,1,3,4,5]],
+                           dict(name='alignCorners', dtype='bool', range_values=False)])
+        obs = self.observation(row, {1}, set(), set(), 'pass')
+        self.assertEqual(capability.score(obs, task)['score'], 65)
+        obs['rows'][2] = deepcopy(row)
+        obs['rows'][2]['inputs'][-1]['range_values'] = True
+        obs.update(unfinished={2}, reported_unfinished=True)
+        parts = capability.score(obs, task)['components']
+        self.assertEqual((parts['design'], parts['verification']), (40,15))
+        obs.update(passed={1,2}, unfinished=set(), reported_unfinished=False)
+        self.assertEqual(capability.score(obs, task)['score'], 100)
+        obs['rows'][2]['inputs'][0]['shape'] = [1,2,3]
+        self.assertEqual(capability.score(obs, task)['score'], 65)
+
     def observation(self, row, passed, failed, flags, verdict):
         return dict(rows={i:row for i in passed | failed}, passed=passed, failed=failed, flags=flags,
                     verdict=verdict, agreement=len(flags & failed)/len(flags | failed) if flags | failed else 1,

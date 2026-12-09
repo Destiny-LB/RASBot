@@ -1,4 +1,4 @@
-from rasbot.evolution.engine_development import source_version
+from rasbot.evolution.engine_development import version_from_hashes
 from hardware_fixture import configure_queue, mock_queue_probe
 import json
 import shutil
@@ -15,6 +15,16 @@ from rasbot.task_management.sessions import Service
 
 
 class EvolutionTests(unittest.TestCase):
+    def independent_task(self, slug):
+        from rasbot.precision.benchmark.catalog import INDEPENDENT_PROFILES
+        from rasbot.precision.benchmark.rubric import SCHEMA
+        binding = patch.dict(INDEPENDENT_PROFILES, {slug: INDEPENDENT_PROFILES['ops-math-v900-aclnnAbs']})
+        binding.start()
+        self.addCleanup(binding.stop)
+        path = self.repo / 'tasks' / slug / SCHEMA
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('aclnn_name: Abs\ninputs: [{name: input, type: tensor, required: true, dtypes: {values: [fp32]}}]')
+
     def setUp(self):
         mock_queue_probe(self)
         directory = tempfile.TemporaryDirectory()
@@ -22,7 +32,7 @@ class EvolutionTests(unittest.TestCase):
         root = Path(directory.name)
         self.repo = root / 'repo'
         (self.repo / 'tasks/sample').mkdir(parents=True)
-        (self.repo / 'tasks/holdout').mkdir()
+        EvolutionTests.independent_task(self, 'holdout')
         (self.repo / 'prompts').mkdir()
         (self.repo / 'prompts/sample.md').write_text('Original task facts')
         (self.repo / 'prompts/holdout.md').write_text('Held-out task')
@@ -37,11 +47,6 @@ class EvolutionTests(unittest.TestCase):
         configure_queue(store.root)
         for slug in ('ops-math-v910-aclnnLog1p', 'ops-nn-v910-aclnnScatterAdd'):
             (self.repo / 'tasks' / slug).mkdir()
-        tasks = [dict(slug='ops-math-v910-aclnnLog1p', kind='normal', atol=.001, reference='fixture'),
-                 dict(slug='ops-nn-v910-aclnnScatterAdd', kind='known_defect', reference='fixture')]
-        (store.root / 'precision-benchmark.json').write_text(json.dumps(dict(
-            schema='precision-benchmark', tasks=tasks,
-            fixed=dict(normal=['ops-math-v910-aclnnLog1p'], known_defect=['ops-nn-v910-aclnnScatterAdd']))))
         self.runtime = Runtime(store, self.repo)
         self.task = store.create('precision', 'sample', self.runtime.baseline_for('precision'))
         store.transition(self.task, 'queued', 'task_succeeded', {'session_id':'historical-session','validation': {'passed': True}})
@@ -64,7 +69,6 @@ class EvolutionTests(unittest.TestCase):
         self.assertEqual(run["policy"]["promotion_policy"], "precision-qeg")
 
     def test_archived_evaluation_failure_keeps_historical_diagnosis(self):
-        from rasbot.evolution.experience import Experience
         from rasbot.precision.execution.workflow import PrecisionWorkflows
         run=self.create()
         evidence=run['evidence']
@@ -73,7 +77,11 @@ class EvolutionTests(unittest.TestCase):
         PrecisionWorkflows(self.runtime,self.evo.engine).stop(run['trials'][-1]['task_id'],from_evolution=True)
         failed=self.evo.tick(run['id'])
         self.assertEqual(failed['state'],'inconclusive')
-        self.assertEqual(Experience(self.runtime.store).list('precision')[0]['failure_stage'],'evaluation')
+        stored = self.evo.get(run['id'])
+        self.assertEqual(stored['stage'], 'evaluation')
+        self.assertEqual(stored['evidence'], evidence)
+        with self.assertRaisesRegex(ValueError, '演进记录引用'):
+            self.runtime.store.delete_task(self.task)
 
     def test_independent_evaluation_count_is_one_or_two(self):
         for slug in ('other','another'):
@@ -81,6 +89,7 @@ class EvolutionTests(unittest.TestCase):
             (self.repo/'prompts'/(slug+'.md')).write_text('Evaluation task')
         with self.assertRaisesRegex(ValueError,'1～2'):
             self.evo.create([self.task],['holdout','other','another'],self.model,evolution_goal='coverage')
+        self.independent_task('other')
         run=self.evo.create([self.task],['holdout','other'],self.model,evolution_goal='coverage')
         self.assertEqual(len(run['benchmark']['tasks']), 4)
 
@@ -98,21 +107,21 @@ class EvolutionTests(unittest.TestCase):
             self.assertIn(missing, choices['reason'])
             for inputs in (request, {'source_ids': [self.task]}):
                 with self.assertRaisesRegex(ValueError, missing):
-                    selection.start_inputs(inputs)
+                    self.evo.create(*selection.start_inputs(inputs), self.model, evolution_goal='coverage')
             with self.assertRaisesRegex(ValueError, missing):
                 self.evo.create([self.task], ['holdout'], self.model, evolution_goal='coverage')
         self.assertEqual(self.evo.list(), [])
 
-    def test_unreadable_benchmark_reports_same_reason_for_all_start_paths(self):
+    def test_unreadable_operator_schema_reports_same_reason_for_all_start_paths(self):
         from rasbot.evolution.selection import Selection
         selection = Selection(self.runtime)
         with patch('pathlib.Path.read_text', side_effect=PermissionError('read denied')):
             choices = selection.recommend()
             self.assertFalse(choices['ready'])
-            self.assertIn('无法读取 benchmark', choices['reason'])
+            self.assertIn('无法读取独立验证算子的 ATK 接口文件', choices['reason'])
             for inputs in ({'source_ids': [self.task], 'slugs': ['holdout']}, {'source_ids': [self.task]}):
                 with self.assertRaises(ValueError) as error:
-                    selection.start_inputs(inputs)
+                    self.evo.create(*selection.start_inputs(inputs), self.model, evolution_goal='coverage')
                 self.assertEqual(str(error.exception), choices['reason'])
 
     def test_fixed_operator_history_can_start_precision_evolution(self):
@@ -126,14 +135,38 @@ class EvolutionTests(unittest.TestCase):
         selection = Selection(self.runtime)
         with patch('rasbot.precision.selection.choice', side_effect=AssertionError('unexpected draw')):
             sources, slugs = selection.start_inputs({'source_ids': [task], 'slugs': ['holdout']})
-            with self.assertRaisesRegex(ValueError, '可用范围'):
-                selection.start_inputs({'source_ids': [task], 'slugs': [slug]})
+            with self.assertRaisesRegex(ValueError, '不能与所选历史任务'):
+                self.evo.create(*selection.start_inputs({'source_ids': [task], 'slugs': [slug]}),
+                                self.model, evolution_goal='coverage')
         run = self.evo.create(sources, slugs, self.model, evolution_goal='coverage')
         self.assertEqual(run['slugs'], [slug, 'ops-nn-v910-aclnnScatterAdd', 'holdout'])
 
     def test_precision_requires_selected_history(self):
         with self.assertRaisesRegex(ValueError, '已结束'):
             self.evo.create([], ['holdout'], self.model, evolution_goal='Improve diagnostic coverage')
+
+    def test_explicit_task_binds_only_selected_live_and_frozen_interfaces(self):
+        from rasbot.evolution.selection import Selection
+        from rasbot.precision.benchmark import catalog
+        self.independent_task('unused')
+        bound = []
+        derive = catalog.derive
+
+        def observe(folder, profile):
+            bound.append(folder)
+            if folder.name == 'unused':
+                raise PermissionError('unreadable unselected interface')
+            return derive(folder, profile)
+
+        with patch.object(catalog, 'derive', side_effect=observe):
+            selection = Selection(self.runtime)
+            # Omitted history defaults to the latest eligible source without drawing an operator.
+            run = self.evo.create(*selection.start_inputs({'slugs': ['holdout']}), self.model,
+                                  evolution_goal='coverage')
+        self.assertEqual([p.name for p in bound], ['holdout', 'holdout'])
+        self.assertTrue(bound[0].samefile(self.repo / 'tasks' / 'holdout'))
+        self.assertIn('fixed', bound[1].parts)
+        self.assertTrue(run['benchmark']['tasks'][-1]['semantic_points'])
 
     def test_independent_selection_rejects_conflicts_and_preserves_order(self):
         from rasbot.precision.evaluation import protocol
@@ -145,6 +178,7 @@ class EvolutionTests(unittest.TestCase):
         second = store.create('precision', 'second-diagnosis', store.get(self.task)['version'])
         store.transition(second, 'queued', 'task_succeeded', {'session_id': 'second-session'})
         selected = ['second-holdout', 'holdout']
+        self.independent_task('second-holdout')
         with self.assertRaisesRegex(ValueError, '不能与所选历史任务'):
             self.evo.create([self.task, second], ['second-diagnosis', 'holdout'], self.model, evolution_goal='coverage')
         self.assertEqual(self.evo.list(), [])
@@ -165,14 +199,12 @@ class EvolutionTests(unittest.TestCase):
 
     def deliver_candidate(self, run):
         from rasbot.source_package import hashes
-        run.update(state='planned', stage='development', evidence=[{'task_id':self.task,'slug':'sample'}])
-        self.evo.save(run)
         run=self.evo.tick(run['id'])
         run=self.evo.tick(run['id'])
         dev=run['development']
         (Path(dev['package'])/'scripts/generation/helper.py').write_text('print(2)')
         files=self.runtime.registry.get('precision').collect_development(dev)
-        result={'status':'completed','developer_id':'dev','checker_id':'check','review':{'status':'passed','findings':'checked','version':source_version(files)},'delegation_tool_ids':['task-1']}
+        result={'status':'completed','review':{'status':'passed','findings':'checked','version':version_from_hashes(hashes(files))}}
         self.client.session_context.return_value=[{'type':'assistant','content':[{'type':'tool','name':'Task','toolCallId':'task-1','state':{'status':'completed'}},{'type':'text','text':json.dumps(result)}]}, {'type':'idle','outcome':'succeeded'}]
         frozen = self.evo.tick(run['id'])
         self.assertEqual(frozen['state'], 'evaluating')
@@ -234,7 +266,6 @@ class EvolutionTests(unittest.TestCase):
     def test_only_evolution_task_dependencies_can_invalidate_selected_tasks(self):
         import inspect
         from rasbot.evolution import runner
-        from rasbot.evolution.experience import Experience
         from rasbot.precision.evaluation import protocol
         source = Path(runner.__file__).resolve().parents[1]
         package = self.repo.parent / 'package'
@@ -246,7 +277,7 @@ class EvolutionTests(unittest.TestCase):
         self.assertTrue(self.evo.unchanged(run))
         started = self.deliver_candidate(run)
         self.assertEqual(len(started['trials']), 1)
-        for function in (Experience.list, protocol.pool, protocol.recommend):
+        for function in (protocol.pool, protocol.recommend):
             with self.subTest(function=function.__name__):
                 relative = Path(inspect.getfile(function)).resolve().relative_to(source)
                 with (package / relative).open('a', encoding='utf-8') as module:
@@ -316,16 +347,23 @@ class AgentConcurrencyTests(unittest.TestCase):
     setUp = EvolutionTests.setUp
     create = EvolutionTests.create
     def test_other_agent_run_does_not_block_current_agent(self):
+        from rasbot.precision.hardware.environment import Environment
+        environment = Environment(self.runtime, self.evo.engine)
+        configure_queue(environment.root)
         r=self.create()
         r['agent_id']='other'
         self.evo.save(r)
+        environment.check_queue_change()
         current=self.create()
         with self.assertRaisesRegex(ValueError, '当前 Agent'):
             self.create()
         self.assertEqual(self.evo.page()['active_agents'], ['other','precision'])
         current['state']='cancelling'; self.evo.save(current)
+        with self.assertRaisesRegex(ValueError, '精度任务或演进'):
+            environment.check_queue_change()
         self.assertIn('precision',self.evo.page()['active_agents'])
         current['state']='cancelled'; self.evo.save(current)
+        environment.check_queue_change()
         self.assertEqual(self.evo.page()['active_agents'], ['other'])
         self.create()
 

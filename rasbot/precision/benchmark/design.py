@@ -1,6 +1,7 @@
 """Evidence levels per design point: absent, plausible input, verified comparison."""
 import math
 import struct
+from .structural import classify
 
 
 def bounds(entry):
@@ -89,6 +90,54 @@ def scatter_points(row, output):
     return levels
 
 
+def alignment_mode(inputs, size_lengths):
+    size = inputs.get('size')
+    theta = inputs.get('theta')
+    mode = inputs.get('alignCorners')
+    if not isinstance(size, list) or len(size) not in size_lengths:
+        return None
+    dims = [item.get('range_values') for item in size]
+    if not all(type(n) is int and n > 0 for n in dims) or max(dims[2:]) <= 1:
+        return None
+    spatial = len(dims) - 2
+    if not isinstance(theta, dict) or theta.get('shape') != [dims[0], spatial, spatial + 1]:
+        return None
+    if isinstance(mode, dict) and mode.get('dtype') == 'bool':
+        return mode.get('range_values')
+    return None
+
+
+# A one-sided floating-point range safely proves a sign above the smallest
+# normal magnitude. Subnormal handling can vary across execution devices.
+NORMAL_MIN = {'fp16': 2**-14, 'bf16': 2**-126, 'fp32': 2**-126, 'fp64': 2**-1022}
+INTEGER_LIMITS = {'bool': (0, 1), 'uint8': (0, 255),
+                  **{f'int{n}': (-(2**(n-1)), 2**(n-1)-1) for n in (8, 16, 32, 64)}}
+
+
+def sign_level(entry, output, sign):
+    dtype = entry['dtype']
+    if dtype not in NORMAL_MIN and dtype not in INTEGER_LIMITS or not math.prod(entry['shape']):
+        return 0
+    data = facts(entry, output, entry['name'])
+    if data.get('min') is not None and data.get('max') is not None:
+        present = {'negative': data['min'] < 0, 'positive': data['max'] > 0, 'zero': data.get('zero')}
+        return 2 if present[sign] else 0
+    span = bounds(entry)
+    if span is None:
+        return 0
+    lo, hi = span
+    if dtype in INTEGER_LIMITS:
+        low, high = INTEGER_LIMITS[dtype]
+        if not (low <= lo <= hi <= high and int(lo) == lo and int(hi) == hi):
+            return 0
+    threshold = NORMAL_MIN.get(dtype, 1)
+    if sign == 'negative':
+        return 2 if hi <= -threshold else int(lo < 0)
+    if sign == 'positive':
+        return 2 if lo >= threshold else int(hi > 0)
+    return 2 if lo == hi == 0 else int(lo <= 0 <= hi)
+
+
 def semantic_points(row, output, rules):
     levels = {}
     inputs = {}
@@ -102,52 +151,31 @@ def semantic_points(row, output, rules):
     for rule in rules:
         key = rule['id']
         levels[key] = 0
+        if 'structural' in rule:
+            levels[key] = 2 if classify(inputs, rule) == key else 0
+            continue
         if 'shape_relation' in rule:
             operands = [inputs.get(name) for name in rule['inputs']]
             if not all(isinstance(entry, dict) for entry in operands):
                 continue
             shapes = [entry.get('shape') for entry in operands]
-            if not all(isinstance(s, list) and all(type(d) is int and d >= 0 for d in s) for s in shapes):
+            if not all(isinstance(s, list) and all(type(d) is int and d > 0 for d in s) for s in shapes):
                 continue
             same = all(s == shapes[0] for s in shapes)
             rank = max(map(len, shapes))
             padded = [[1] * (rank - len(s)) + s for s in shapes]
             compatible = all(len(set(axis) - {1}) <= 1 for axis in zip(*padded))
-            covered = same if rule['shape_relation'] == 'same_shape' else compatible and not same
+            # Compatible shapes expand a dimension only if they still differ after padding.
+            expands = compatible and any(shape != padded[0] for shape in padded[1:])
+            covered = same if rule['shape_relation'] == 'same_shape' else expands
             levels[key] = 2 if covered else 0
             continue
-        entry = inputs.get(rule['input_name'])
-        if 'tensor_count' in rule:
-            levels[key] = 2 if isinstance(entry, list) and len(entry) == rule['tensor_count'] else 0
-            continue
-        if not isinstance(entry, dict):
-            continue
-        if 'attr_range' in rule:
-            value = entry.get('range_values')
-            lo, hi = rule['attr_range']
-            if type(value) in (float, int) and lo <= value <= hi:
+        if 'attr_value' in rule:
+            if alignment_mode(inputs, rule['size_lengths']) is rule['attr_value']:
                 levels[key] = 2
             continue
-        if 'dtypes' in rule:
-            levels[key] = 2 if entry.get('dtype') in rule['dtypes'] else 0
+        entry = inputs.get(rule['input_name'])
+        if not isinstance(entry, dict):
             continue
-        if 'ranks' in rule:
-            shape = entry.get('shape')
-            levels[key] = 2 if isinstance(shape, list) and len(shape) in rule['ranks'] else 0
-            continue
-        span = bounds(entry)
-        data = facts(entry, output, 'input')
-        if data.get('min') is not None:
-            span = (data['min'], data['max'])
-        sign = rule['sign']
-        level = 0
-        if span and math.prod(entry['shape']):
-            lo, hi = span
-            if sign == 'negative' and lo < 0:
-                level = 2 if hi < 0 or data else 1
-            elif sign == 'positive' and hi > 0:
-                level = 2 if lo > 0 or data else 1
-            elif sign == 'zero' and lo <= 0 <= hi:
-                level = 2 if lo == hi or data.get('zero') else 0 if data else 1
-        levels[rule['id']] = level
+        levels[key] = sign_level(entry, output, rule['sign'])
     return levels

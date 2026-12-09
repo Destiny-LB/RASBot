@@ -16,6 +16,18 @@ from rasbot.precision.hardware.environment import Environment, ROLES, SMOKE, rem
 from rasbot.precision.hardware.atk_queue import Queue, require_config
 
 
+class ConfigurationResultTests(unittest.TestCase):
+    def test_final_route_after_progress(self):
+        from rasbot.precision.hardware.environment import configuration_result
+        route = {"queue_role": "gpu", "root": "/srv/{precision}", "server": "npu"}
+        raw = json.dumps(route)
+        for text in (raw, "核验完成。\n" + raw, '旧结果 {"root":"old"}\n完成\n```json\n' + raw + '\n```'):
+            self.assertEqual(configuration_result(text), route)
+        for text in ("", "只有说明", raw + "\n核验失败", raw + '\n{"root":'):
+            with self.assertRaisesRegex(ValueError, "配置回复末尾"):
+                configuration_result(text)
+
+
 class TestSSHServer(paramiko.ServerInterface):
     def check_auth_password(self, username, password):
         return paramiko.AUTH_SUCCESSFUL if password == "fixture-password" else paramiko.AUTH_FAILED
@@ -40,12 +52,18 @@ class TestSSHServer(paramiko.ServerInterface):
 @unittest.skipUnless(os.name == "nt", "Windows DPAPI")
 class EnvironmentTests(unittest.TestCase):
     def test_three_connections_credentials_and_smoke(self):
+        self.check_connections_credentials_and_smoke(ROLES, "jump")
+
+    def test_direct_connections_credentials_and_smoke(self):
+        self.check_connections_credentials_and_smoke(("npu", "gpu"), "npu")
+
+    def check_connections_credentials_and_smoke(self, roles, queue_role):
         with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             sock.listen()
             key = paramiko.RSAKey.generate(2048)
             def accept():
-                for _ in ROLES:
+                for _ in roles:
                     connection, _ = sock.accept()
                     def serve(connection):
                         with paramiko.Transport(connection) as transport:
@@ -63,28 +81,34 @@ class EnvironmentTests(unittest.TestCase):
             runtime.repo = Path(tmp)
             env = Environment(runtime, engine)
             rows = {r:dict(host="127.0.0.1",port=sock.getsockname()[1], user="fixture",
-                           password="fixture-password") for r in ROLES}
-            env.save(rows)
+                           password="fixture-password") for r in roles}
+            for required in ("gpu", "npu"):
+                with self.assertRaises(ValueError):
+                    env.save({r: row for r, row in rows.items() if r != required})
+            self.assertEqual(set(env.save(rows)["nodes"]), set(roles))
             self.assertFalse(env.clients)
             self.assertNotIn("fixture-password", env.profile.read_text())
             try:
                 for row in rows.values():
                     row["password"] = ""
-                self.assertTrue(all(env.connect(rows)["connected"].values()))
-                for role in ROLES:
+                self.assertTrue(env.connect(rows)["all_connected"])
+                self.assertEqual(set(env.clients), set(roles))
+                for role in roles:
                     self.assertEqual(remote_call(env.bridge, role, "test", b"payload"), b"test:payload")
                 with self.assertRaises(TimeoutError):
-                    remote_call(env.bridge, "jump", "hold-open", timeout=.1)
+                    remote_call(env.bridge, queue_role, "hold-open", timeout=.1)
                 self.assertFalse((Path(tmp) / "hardware.json").exists())
                 route = {"type":"assistant","content":[{"type":"text","text":json.dumps(
-                    {"queue_role":"jump","root":"/srv/precision","server":"pt-expm1-npu"})}]}
+                    {"queue_role":queue_role,"root":"/srv/precision","server":"pt-expm1-npu"})}]}
                 engine.client = mock_client()
                 engine.client.url = "fixture"
                 client = engine.client
                 client.open_session.side_effect = ["config", "config2", "config3"]
+                route["content"].insert(0, {"type":"text", "text":"已完成探测，结果如下。\n"})
                 completed = [{"type":"user"}, route, {"type":"idle","outcome":"succeeded"}]
                 client.observe_turn.return_value = ('pending', [])
                 env.configure()
+                self.assertEqual("jump" in client.send_prompt.call_args.args[1], "jump" in roles)
                 env.tick()
                 client.observe_turn.return_value = ('succeeded', completed)
                 runtime.create.return_value = "smoke"
@@ -109,11 +133,11 @@ class EnvironmentTests(unittest.TestCase):
                 runtime.create.assert_not_called()
                 with patch("rasbot.precision.hardware.atk_queue.check_route", return_value="pt-expm1-npu"):
                     config = require_config(runtime.store)
-                self.assertEqual(config["queue_role"], "jump")
+                self.assertEqual(config["queue_role"], queue_role)
                 self.assertEqual(config["server"], "pt-expm1-npu")
                 with patch("rasbot.precision.hardware.environment.remote_call", return_value=b"ok") as execute:
                     Queue(config).read_remote("pwd")
-                    self.assertEqual(execute.call_args.args[1:3], ("jump","cd /srv/precision && pwd"))
+                    self.assertEqual(execute.call_args.args[1:3], (queue_role,"cd /srv/precision && pwd"))
                 env.start_smoke()
                 self.assertEqual(env.run["state"], "smoke")
                 with self.assertRaises(ValueError):

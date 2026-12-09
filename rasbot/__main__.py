@@ -1,7 +1,10 @@
 import argparse
+import errno
 import json
+import os
 import secrets
 import threading
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
@@ -10,7 +13,36 @@ from .runtime import Runtime
 from .task_management.states import public_run, public_task_record, public_trial
 
 
+class InstanceAlreadyRunning(RuntimeError):
+    pass
+
+
+@contextmanager
+def instance_lock(root):
+    # Keep the same file across restarts. Closing the handle releases the OS lock,
+    # including when the process dies. Unlinking it could give two owners different locks.
+    with (root / 'service.lock').open('a+b') as handle:
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            raise InstanceAlreadyRunning(f'该数据目录已有 RASBot 实例运行：{root}') from exc
+        yield
+
+
 def serve(runtime, port):
+    with instance_lock(runtime.store.root), ThreadingHTTPServer(('127.0.0.1', port), BaseHTTPRequestHandler) as server:
+        _serve(runtime, server)
+
+
+def _serve(runtime, server):
     if (runtime.repo / ".git").exists():
         for adapter in runtime.registry.adapters.values():
             if hasattr(adapter, 'initial_version'):
@@ -28,8 +60,6 @@ def serve(runtime, port):
     workflows = {a.id: a.workflow_driver(runtime, engine) for a in runtime.registry.adapters.values()
                  if hasattr(a, 'workflow_driver')}
     evolution = Evolution(runtime, engine)
-    from .evolution.experience import Experience
-    experience = Experience(runtime.store)
     from .evolution.selection import Selection
     try:
         settings.start(engine)
@@ -50,7 +80,6 @@ def serve(runtime, port):
         while not stopping.wait(5):
             settings.retry_session_releases()
     cleanup_worker = threading.Thread(target=clean_sessions, daemon=True)
-    cleanup_worker.start()
 
     def evolve():
         while not stopping.wait(5):
@@ -72,7 +101,7 @@ def serve(runtime, port):
                         current = evolution.get(item['id'])
                         current['last_error'] = str(error)
                         evolution.save(current)
-    threading.Thread(target=evolve, daemon=True).start()
+    evolution_worker = threading.Thread(target=evolve, daemon=True)
 
     class Handler(BaseHTTPRequestHandler):
         def parse_request(self):
@@ -166,9 +195,6 @@ def serve(runtime, port):
                                           if not agent.execution or agent.eligible(k)]})
                 except ValueError as e:
                     self.reply({'error': str(e)}, 400)
-            elif path == '/api/experiences':
-                agent_id = parse_qs(urlparse(self.path).query).get('agent_id', ['precision'])[0]
-                self.reply({'experiences': experience.list(agent_id)})
             elif path == '/api/settings/hardware':
                 self.reply(hardware_env.public())
             elif path == '/api/settings':
@@ -198,11 +224,12 @@ def serve(runtime, port):
                     self.reply({'error': str(e)}, 400)
             elif path == '/api/analysis':
                 from .task_management.analysis import analyze_task
+                from .evolution.evaluation import task_evaluations
                 try:
                     identity = parse_qs(urlparse(self.path).query).get('task_id', [''])[0]
                     report=analyze_task(runtime.store.get(identity), runtime.repo, runtime.store.root / 'tool-deps',
                                         registry=runtime.registry)
-                    report['formal_evaluations']=[{'run_id':r['id'],'role':t['role'],'evaluation':t['meta_evaluation'],'decision':r.get('decision')} for r in evolution.list() for t in r['trials'] if t['task_id']==identity and t.get('meta_evaluation')]
+                    report['formal_evaluations'] = task_evaluations(runtime.store, identity)
                     self.reply(report)
                 except ValueError as e:
                     self.reply({'error': str(e)}, 400)
@@ -292,7 +319,10 @@ def serve(runtime, port):
                     result = evolution.rollback(data['id'])
                 elif path == '/api/settings/model':
                     from .engines.models import save_model
-                    result = save_model(runtime.store, engine.client, data['model'])
+                    if data.get('engine_id', settings.selected) != settings.selected:
+                        raise ValueError('执行引擎已切换，请刷新设置')
+                    save_model(runtime.store, engine.client, data['model'], data.get('reasoning_effort'))
+                    result = settings.public(include_models=True)
                 elif path == '/api/tasks':
                     result = {'id': runtime.create(agent, data['task_key'], data.get('version'), request_id=data.get('request_id'))}
                 elif path == '/api/tasks/stop':
@@ -323,7 +353,9 @@ def serve(runtime, port):
             except Exception:
                 self.reply({'error': 'Internal failure; check local state and logs'}, 500)
 
-    server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    server.RequestHandlerClass = Handler
+    cleanup_worker.start()
+    evolution_worker.start()
     print(f'RASBot: http://127.0.0.1:{server.server_port}', flush=True)
     try:
         server.serve_forever()
@@ -332,10 +364,10 @@ def serve(runtime, port):
     finally:
         stopping.set()
         cleanup_worker.join()
+        evolution_worker.join()
         settings.stop()
         for environment in environments.values():
             environment.disconnect()
-        server.server_close()
 
 
 def main():
@@ -350,7 +382,10 @@ def main():
         identity = runtime.create('demo', 'lifecycle')
         print(json.dumps(runtime.advance(identity), ensure_ascii=False, indent=2))
     else:
-        serve(runtime, args.port)
+        try:
+            serve(runtime, args.port)
+        except InstanceAlreadyRunning as error:
+            parser.exit(1, f'{error}\n')
 
 
 if __name__ == '__main__':

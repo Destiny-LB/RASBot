@@ -7,29 +7,28 @@ def pool(runtime, agent):
     return agent.catalog()
 
 
-def start_pool(runtime, available):
-    from .benchmark.catalog import independent_pool, load
-    return independent_pool(load(runtime.store), available)
-
-
-def sample_independent(options, sources, source_ids):
-    excluded = {c['slug'] for c in sources if c['id'] in source_ids}
-    eligible = [s for s in options if s not in excluded]
-    return [choice(eligible)] if eligible else []
+def eligible_after_diagnosis(options, sources, source_ids):
+    excluded = {s for c in sources if c['id'] in source_ids for s in c.get('independent_exclusions', [c['slug']])}
+    return [s for s in options if s not in excluded]
 
 
 def recommend(agent, pool, runtime, requested=None):
     result = default_choices(agent, pool, runtime, requested)
-    from .benchmark.catalog import independent_pool, load
+    from .benchmark.catalog import FIXED_TASKS, independent_pool, operator_key
     try:
-        data = load(runtime.store)
         result['benchmark_ready'] = True
-        result['benchmark_fixed'] = data['fixed']
-        result['pool'] = independent_pool(data, pool)
+        result['benchmark_fixed'] = [task['slug'] for task in FIXED_TASKS]
+        result['pool'] = independent_pool(pool, runtime.repo)
+        for source in result['source_choices']:
+            source['independent_exclusions'] = [s for s in result['pool'] if operator_key(s) == operator_key(source['slug'])]
+        eligible = eligible_after_diagnosis(result['pool'], result['source_choices'], result['source_ids'])
         if requested is None or 'slugs' not in requested:
-            result['slugs'] = sample_independent(result['pool'], result['source_choices'], result['source_ids'])
-        result['ready'] = bool(result['source_ids'] and result['slugs'])
-        result['reason'] = '评测运行两个固定基础任务及所选 1～2 个独立算子；独立算子排除固定算子和所选历史任务涉及的算子'
+            result['slugs'] = [choice(eligible)] if eligible else []
+        result['ready'] = bool(result['source_ids'] and 1 <= len(result['slugs']) <= 2 and
+                               set(result['slugs']).issubset(eligible))
+        result['reason'] = '每轮评测包含两个固定验证算子和 1～2 个独立验证算子。选择独立验证算子时，排除固定验证算子及所选历史任务涉及的算子。'
+        if not result['pool']:
+            result.update(benchmark_ready=False, reason='当前仓库没有与独立题评分规则匹配的可用算子')
     except ValueError as error:
         result.update(pool=[], slugs=[], ready=False, benchmark_ready=False, reason=str(error))
     return result

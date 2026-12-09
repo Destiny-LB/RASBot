@@ -1,101 +1,63 @@
-"""Derive checkable directions from the independent operator's frozen interface."""
-import math
-import re
-
+"""Bind the independent benchmark's behavior checks to a specific task interface."""
 import yaml
+from . import structural
 
 
 SCHEMA = '01_generate/interfaces/operator_schema.atk.yaml'
-DOC = '01_generate/interfaces/operator_doc.md'
-DTYPES = {
-    'real': {'fp16', 'bf16', 'fp32', 'fp64'},
-    'integer': {'int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64'},
-    'boolean': {'bool'},
-    'complex': {'complex32', 'complex64', 'complex128'},
-}
 
 
-def derive(folder):
+def derive(folder, profile):
     try:
         schema = yaml.safe_load((folder / SCHEMA).read_text(encoding='utf-8-sig'))
-    except (FileNotFoundError, UnicodeError, yaml.YAMLError):
+    except (FileNotFoundError, NotADirectoryError, UnicodeError, yaml.YAMLError):
         return []
-    inputs = schema.get('inputs') if isinstance(schema, dict) else None
+    except OSError as error:
+        raise ValueError(f'无法读取独立验证算子的 ATK 接口文件 {folder / SCHEMA}：{error}') from error
+    operator, behavior, names = profile
+    if not isinstance(schema, dict) or str(schema.get('aclnn_name')).removeprefix('aclnn') != operator:
+        return []
+    inputs = schema.get('inputs')
     if not isinstance(inputs, list):
         return []
-    required = [entry for entry in inputs if isinstance(entry, dict) and entry.get('required') is True
-                and isinstance(entry.get('name'), str) and entry.get('type') in ('tensor', 'scalar', 'tensors', 'attr')]
-    tensors = [entry for entry in required if entry['type'] == 'tensor']
-    if not required:
+    bound = {entry['name']: entry for entry in inputs if isinstance(entry, dict)
+             and isinstance(entry.get('name'), str) and entry.get('required') is True}
+    for name in names:
+        if sum(isinstance(entry, dict) and entry.get('name') == name for entry in inputs) != 1:
+            return []
+    types = ('tensor', 'attrs', 'attr') if behavior == 'alignment' else ('tensor',) * len(names)
+    types = structural.TYPES.get(behavior, types)
+    if any(bound.get(name, {}).get('type') != kind for name, kind in zip(names, types)):
         return []
-    names = [entry['name'] for entry in tensors]
-    if len(names) != len(set(names)):
+    source = f'{folder.name}/{SCHEMA}#' + ','.join(names)
+    if behavior in structural.MODES:
+        return structural.bind(behavior, names, bound, source)
+    if behavior == 'sign':
+        declared = bound[names[0]].get('dtypes')
+        allowed = declared.get('values') if isinstance(declared, dict) else None
+        if not isinstance(allowed, list) or not any(t in ('fp16','bf16','fp32','fp64','int8','int16','int32','int64') for t in allowed):
+            return []
+        return [dict(id=f'{names[0]}_{sign}', input_name=names[0], sign=sign, source=source)
+                for sign in ('negative', 'zero', 'positive')]
+    if behavior == 'broadcast':
+        for name in names:
+            shapes = bound[name].get('shapes')
+            dims = shapes.get('dim_numbers') if isinstance(shapes, dict) else None
+            ranks = dims.get('values') if isinstance(dims, dict) else None
+            if not isinstance(ranks, list) or not any(type(r) is int and r > 0 for r in ranks):
+                return []
+        return [dict(id=kind, shape_relation=kind, inputs=list(names), source=source)
+                for kind in ('same_shape', 'broadcast')]
+    lengths = bound['size'].get('tuple_numbers')
+    ranges = bound['alignCorners'].get('ranges')
+    valid = ranges.get('valid') if isinstance(ranges, dict) else None
+    values = valid.get('values') if isinstance(valid, dict) else None
+    if not isinstance(lengths, dict) or not isinstance(lengths.get('values'), list):
         return []
-    try:
-        lines = (folder / DOC).read_text(encoding='utf-8-sig').splitlines()
-    except (FileNotFoundError, UnicodeError):
-        lines = []
-    for number, raw in enumerate(lines, 1):
-        line = re.sub(r'<[^>]*>', '', raw)
-        source = f'{DOC}:{number}'
-        if (len(inputs) == len(tensors) == 1 and '接口功能' in line
-                and re.search(r'(?:逐元素|每个元素|每一个元素).*取绝对值', line)):
-            return [dict(id=f'{names[0]}_{sign}', sign=sign, input_name=names[0],
-                         source=source) for sign in ('negative', 'zero', 'positive')]
-        if (len(names) >= 2 and re.search(r'(?:支持|满足)\s*(?:broadcast|广播)', line, re.I)
-                and not re.search(r'不(?:支持|满足)|禁止', line)
-                and all(re.search(r'(?<!\w)' + re.escape(n) + r'(?![a-zA-Z0-9_])', line, re.ASCII)
-                        for n in names)):
-            return [dict(id=kind, shape_relation=kind, inputs=names, source=source)
-                    for kind in ('same_shape', 'broadcast')]
-    # For interfaces without a recognized semantic clause, use only alternatives
-    # explicitly allowed on a named mandatory input in the ATK schema.
-    points = []
-    for entry in required:
-        name = entry['name']
-        if entry['type'] == 'attr':
-            ranges = entry.get('ranges')
-            valid = ranges.get('valid') if isinstance(ranges, dict) else None
-            values = valid.get('values') if isinstance(valid, dict) else None
-            dtypes = entry.get('dtypes')
-            types = dtypes.get('values') if isinstance(dtypes, dict) else None
-            if not isinstance(types, list) or not types or not all(isinstance(v, str) and v in
-                    {'int', 'float', 'double', *DTYPES['integer'], *DTYPES['real']} for v in types):
-                continue
-            if isinstance(values, list):
-                seen = set()
-                for span in values:
-                    if (not isinstance(span, list) or len(span) != 2 or not all(
-                            type(v) in (int, float) and math.isfinite(v) for v in span)
-                            or span[0] > span[1] or tuple(span) in seen):
-                        continue
-                    seen.add(tuple(span))
-                    points.append(dict(id=f'{name}_range_{len(seen)}', input_name=name, attr_range=span,
-                                       source=f'{SCHEMA}#inputs.{name}.ranges.valid.values'))
-            continue
-        if entry['type'] == 'tensors':
-            counts = entry.get('tuple_numbers')
-            values = counts.get('values') if isinstance(counts, dict) else None
-            if isinstance(values, list):
-                for count in sorted({v for v in values if type(v) is int and v > 0}):
-                    points.append(dict(id=f'{name}_count_{count}', input_name=name, tensor_count=count,
-                                       source=f'{SCHEMA}#inputs.{name}.tuple_numbers.values'))
-            continue
-        dtypes = entry.get('dtypes')
-        values = dtypes.get('values') if isinstance(dtypes, dict) else None
-        if isinstance(values, list):
-            for family, types in DTYPES.items():
-                allowed = sorted(v for v in values if isinstance(v, str) and v in types)
-                if allowed:
-                    points.append(dict(id=f'{name}_dtype_{family}', input_name=name, dtypes=allowed,
-                                       source=f'{SCHEMA}#inputs.{name}.dtypes.values'))
-        shapes = entry.get('shapes')
-        dims = shapes.get('dim_numbers') if isinstance(shapes, dict) else None
-        ranks = dims.get('values') if isinstance(dims, dict) else None
-        if isinstance(ranks, list):
-            allowed = {v for v in ranks if type(v) is int and v >= 0}
-            for label, group in [('scalar', {0}), ('vector', {1}), ('multidim', allowed - {0, 1})]:
-                if allowed & group:
-                    points.append(dict(id=f'{name}_rank_{label}', input_name=name, ranks=sorted(allowed & group),
-                                       source=f'{SCHEMA}#inputs.{name}.shapes.dim_numbers.values'))
-    return points
+    dtypes = bound['alignCorners'].get('dtypes')
+    if not isinstance(dtypes, dict) or dtypes.get('values') != ['bool']:
+        return []
+    sizes = [n for n in (4, 5) if n in lengths['values']]
+    if not sizes or not isinstance(values, list) or {v for v in values if type(v) is bool} != {True, False}:
+        return []
+    return [dict(id=f'align_corners_{str(v).lower()}', input_name='alignCorners',
+                 attr_value=v, size_lengths=sizes, source=source) for v in (False, True)]

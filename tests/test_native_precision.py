@@ -34,9 +34,9 @@ class NativeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
             runtime = Runtime(store)
-            with self.assertRaisesRegex(ValueError, '硬件'):
+            with self.assertRaisesRegex(ValueError, '在平台设置中连接精度测试环境'):
                 runtime.create('precision', 'diagnosis', store.version({}), evolution_trial=True)
-            with self.assertRaisesRegex(ValueError, '硬件'):
+            with self.assertRaisesRegex(ValueError, '在平台设置中连接精度测试环境'):
                 Evolution(runtime, None).create([], ['diagnosis', 'holdout'], evolution_goal='Improve diagnostic coverage')
             configure_queue(store.root)
             self.probe.side_effect = ValueError("队列无可用 worker")

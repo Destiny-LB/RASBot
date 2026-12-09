@@ -15,6 +15,11 @@ class DshClient(AcpClient):
         self.home = Path(os.environ.get('DSH_HOME') or Path.home()/'.dsh').resolve()
         super().__init__(root, self.home)
 
+    def prepare_execution_directory(self, directory):
+        if os.name == 'nt':
+            from .dsh_workspace import prepare
+            prepare(self.root, Path(directory))
+
     def start_transport(self):
         launcher = dsh_launcher()
         if not launcher:

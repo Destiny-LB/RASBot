@@ -254,7 +254,17 @@ html[data-theme="dark"] .evo-choice-list{--edge:#415358;--strip:#253438;--paper:
 .evo-choice-list>small{padding:4px 12px;color:var(--hint)}
 .report-cell{font-size:12px;color:var(--muted)}
 </style><script>try{const theme=localStorage.getItem('rasbot.theme')||'system';document.documentElement.dataset.theme=theme==='system'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):theme}catch{}
-</script><style>#hw-dialog{width:min(620px,94vw);border:1px solid var(--line);border-radius:14px;background:var(--card,Canvas);color:inherit;padding:24px}#hw-dialog table{width:100%;table-layout:fixed}#hw-dialog input{width:100%;min-width:0}#hw-dialog th:first-child{width:10%}#hw-dialog th:nth-child(2){width:33%}#hw-dialog th:nth-child(3){width:17%}#hw-dialog th:nth-child(4){width:15%}#hw-dialog th:nth-child(5){width:25%}.hw-password{position:relative;display:flex;align-items:center}#hw-dialog .hw-password input{padding-right:36px}#hw-dialog .hw-eye{position:absolute;right:3px;padding:4px;min-width:28px;width:28px;height:28px;display:grid;place-items:center;border:0;background:transparent;color:inherit}#hw-dialog .hw-eye:disabled{opacity:.38}.hw-password input::-ms-reveal{display:none}#hw-dialog footer{display:flex;align-items:center;justify-content:flex-end;gap:10px}#hw-dialog footer{margin-top:10px}#hw-error:empty{display:none}#hw-error{margin:6px 0}.settings-options .settings-row{flex-wrap:wrap}.hw-environment .settings-buttons button{white-space:nowrap;padding-inline:4px}.hw-environment small:not(:empty){display:block;color:var(--muted)}#hw-dialog footer small{margin-right:auto}#hw-dialog::backdrop{background:#152e3455}#hw-connect{background:#167d69;color:white}#hw-error{color:#b44}.dialog-toast{position:absolute;z-index:1;top:14px;left:50%;transform:translateX(-50%);padding:6px 14px;border-radius:8px;background:#175b4d;color:white;box-shadow:0 2px 10px #142b3133;pointer-events:none}.dialog-toast:empty{display:none}</style><style>@supports (appearance:base-select){#model-selection,#model-selection::picker(select){appearance:base-select}#model-selection::picker(select){max-height:100px;overflow-y:auto;overscroll-behavior:contain;background:Canvas;color:CanvasText;border:1px solid var(--line);border-radius:6px}#model-selection option{min-height:28px;padding:3px 10px;font:inherit}}</style></head><body><aside><div class="brand"><svg class="brand-mark" viewBox="0 0 40 40" width="38" height="38" aria-hidden="true" focusable="false"><rect x="1" y="1" width="38" height="38" rx="11" fill="#b4e6d3"/><path d="M29 14a11 11 0 1 0 1.4 10" fill="none" stroke="#24584b" stroke-width="2.3" stroke-linecap="round"/><path d="m25 14 4.8.3-.2-4.8" fill="none" stroke="#24584b" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/><path d="m15 20 3.5 3.5 6.5-7" fill="none" stroke="#24584b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="30.4" cy="24" r="2.6" fill="#167d69"/></svg><span>RASBot</span></div><div class="brand-sub">RELIABILITY WORKSPACE</div><nav><a class="active" href="#dashboard"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span><span class="nav-text">任务控制台</span></a><a href="#evaluation-panel"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M20 8a8.5 8.5 0 0 0-14-3L3 8m0-5v5h5M4 16a8.5 8.5 0 0 0 14 3l3-3m0 5v-5h-5"/></svg></span><span class="nav-text">自主演进</span></a><a href="#version-panel"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10m12-10v2a6 6 0 0 1-6 6H6"/></svg></span><span class="nav-text">版本观测</span></a><a href="#execution-engine"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m7 8 4 4-4 4m7 0h3"/></svg></span><span class="nav-text">执行引擎</span></a><a href="#settings"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.1-2 .9-2-.6-2 3.4 1.5 1.5v2.4L3.4 14l2 3.4 2-.6 2 .9L10 20h4l.6-2.3 2-.9 2 .6 2-3.4-1.5-1.3v-2.4l1.5-1.5-2-3.4-2 .6-2-.9L14 3Z"/></svg></span><span class="nav-text">平台设置</span></a></nav><div class="aside-bottom">● 本地工作空间</div></aside><p id="message" role="status"></p><div id="settings-toast" role="status" aria-live="polite"></div><div id="task-alerts" aria-live="polite"></div>
+</script><style>#hw-dialog{width:min(650px,94vw);border:1px solid var(--line);border-radius:14px;background:var(--card,Canvas);color:inherit;padding:24px}#hw-dialog table{width:100%;table-layout:fixed}#hw-dialog input{width:100%;min-width:0}
+#hw-dialog tr>:nth-child(n+2):not(:last-child){padding-inline-end:clamp(5px,1vw,11px)}
+#hw-dialog tbody td{vertical-align:middle;padding-block:8px}
+#hw-dialog td input{display:block;margin:0}
+#hw-dialog .hw-node{display:flex;align-items:center;gap:10px;margin:0;color:inherit;font:inherit;white-space:nowrap}
+#hw-dialog label.hw-node{cursor:pointer}
+#hw-dialog .hw-node input,#hw-dialog .hw-required{width:14px;height:14px;flex:none;margin:0;padding:0}
+#hw-dialog .hw-node input{display:inline-grid;place-items:center;appearance:none;background:#fff;color:#333;border:1px solid currentColor;border-radius:2px;cursor:pointer}
+#hw-dialog .hw-node input:checked::after{content:"";width:4px;height:8px;border:solid #000;border-width:0 2px 2px 0;transform:translateY(-1px) rotate(45deg)}
+#hw-dialog .hw-required{border-radius:50%;background:currentColor}
+#hw-dialog th:first-child{width:max(72px,15%)}#hw-dialog th:nth-child(2){width:30%}#hw-dialog th:nth-child(3){width:15%}#hw-dialog th:nth-child(4){width:15%}#hw-dialog th:nth-child(5){width:25%}.hw-password{position:relative;display:flex;align-items:center}#hw-dialog .hw-password input{padding-right:36px}#hw-dialog .hw-eye{position:absolute;right:3px;padding:4px;min-width:28px;width:28px;height:28px;display:grid;place-items:center;border:0;background:transparent;color:inherit}#hw-dialog .hw-eye:disabled{opacity:.38}.hw-password input::-ms-reveal{display:none}#hw-dialog footer{display:flex;align-items:center;justify-content:flex-end;gap:10px}#hw-dialog footer{margin-top:10px}#hw-error:empty{display:none}#hw-error{margin:6px 0}.settings-options .settings-row{flex-wrap:wrap}.hw-environment .settings-buttons button{white-space:nowrap;padding-inline:4px}.hw-environment small:not(:empty){display:block;color:var(--muted)}#hw-dialog footer small{margin-right:auto}#hw-dialog::backdrop{background:#152e3455}#hw-connect{background:#167d69;color:white}#hw-error{color:#b44}.dialog-toast{position:absolute;z-index:1;top:14px;left:50%;transform:translateX(-50%);padding:6px 14px;border-radius:8px;background:#175b4d;color:white;box-shadow:0 2px 10px #142b3133;pointer-events:none}.dialog-toast:empty{display:none}</style><style>@supports (appearance:base-select){#model-selection,#model-selection::picker(select){appearance:base-select}#model-selection::picker(select){max-height:100px;overflow-y:auto;overscroll-behavior:contain;background:Canvas;color:CanvasText;border:1px solid var(--line);border-radius:6px}#model-selection option{min-height:28px;padding:3px 10px;font:inherit}}</style></head><body><aside><div class="brand"><svg class="brand-mark" viewBox="0 0 40 40" width="38" height="38" aria-hidden="true" focusable="false"><rect x="1" y="1" width="38" height="38" rx="11" fill="#b4e6d3"/><path d="M29 14a11 11 0 1 0 1.4 10" fill="none" stroke="#24584b" stroke-width="2.3" stroke-linecap="round"/><path d="m25 14 4.8.3-.2-4.8" fill="none" stroke="#24584b" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/><path d="m15 20 3.5 3.5 6.5-7" fill="none" stroke="#24584b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="30.4" cy="24" r="2.6" fill="#167d69"/></svg><span>RASBot</span></div><div class="brand-sub">RELIABILITY WORKSPACE</div><nav><a class="active" href="#dashboard"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span><span class="nav-text">任务控制台</span></a><a href="#evaluation-panel"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M20 8a8.5 8.5 0 0 0-14-3L3 8m0-5v5h5M4 16a8.5 8.5 0 0 0 14 3l3-3m0 5v-5h-5"/></svg></span><span class="nav-text">自主演进</span></a><a href="#version-panel"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10m12-10v2a6 6 0 0 1-6 6H6"/></svg></span><span class="nav-text">版本观测</span></a><a href="#execution-engine"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m7 8 4 4-4 4m7 0h3"/></svg></span><span class="nav-text">执行引擎</span></a><a href="#settings"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.1-2 .9-2-.6-2 3.4 1.5 1.5v2.4L3.4 14l2 3.4 2-.6 2 .9L10 20h4l.6-2.3 2-.9 2 .6 2-3.4-1.5-1.3v-2.4l1.5-1.5-2-3.4-2 .6-2-.9L14 3Z"/></svg></span><span class="nav-text">平台设置</span></a></nav><div class="aside-bottom">● 本地工作空间</div></aside><p id="message" role="status"></p><div id="settings-toast" role="status" aria-live="polite"></div><div id="task-alerts" aria-live="polite"></div>
 <main id="dashboard"><div class="topline">工作空间 / <strong>任务控制台</strong><span class="execution-engine-status" role="status">执行引擎未连接</span></div><div class="hero page-heading"><div><h1>任务控制台</h1><p>从一次实验开始，让可靠性的每一步都有据可查。</p></div><button class="primary" onclick="document.getElementById('create-dialog').showModal()">＋ 新建任务</button></div><div class="domains" id="agent-cards" role="group" aria-label="按 Agent 筛选任务"></div><div class="stats"><div><small>当前范围任务</small><strong id="stat-total">—</strong></div><div><small>进行中</small><strong id="stat-active">—</strong></div><div><small>待推进</small><strong id="stat-wait">—</strong></div><div><small>版本数量</small><strong id="stat-version">—</strong></div></div>
 <dialog id="report-dialog" aria-labelledby="report-title"><header><h2 id="report-title">精度测试报告</h2><form method="dialog"><button class="setup-close" title="关闭" aria-label="关闭精度报告"></button></form></header><section><iframe id="report-content" title="精度报告正文" sandbox></iframe></section></dialog>
 
@@ -268,9 +278,9 @@ html[data-theme="dark"] .evo-choice-list{--edge:#415358;--strip:#253438;--paper:
 <div class="grid task-grid"><section class="task-list"><div class="section-head"><h2>实验任务</h2><button id="refresh">↻ 刷新</button></div><input id="search" aria-label="搜索任务" placeholder="搜索任务、Agent、任务 ID…"><div class="table-heading"><span>任务 / Agent</span><span>状态</span></div><div class="task-list-body" tabindex="0" aria-label="实验任务列表"><ul id="tasks"></ul></div></section><section class="task-detail"><div class="section-head"><h2>任务详情</h2><span id="detail-status"></span></div><div class="task-detail-body" tabindex="0" aria-label="任务详情内容"><div id="summary"><p class="empty">选择左侧任务，查看执行轨迹。</p></div><div id="timeline"></div><details><summary>原始运行记录 JSON</summary><pre id="detail"></pre></details></div></section></div>
 
 </main><main id="version-panel" hidden><div class="topline">工作空间 / <strong>版本观测</strong><span class="execution-engine-status" role="status">执行引擎未连接</span></div><div class="block-heading page-heading"><h1>版本观测</h1><p>查看版本来源、源码差异、评测证据与当前采用状态。</p></div><div class="grid"><section><h2>版本谱系</h2><div class="version-filter-row"><select id="version-agent" aria-label="所属 Agent"><option value="">全部 Agents</option></select><button id="versions-refresh">刷新版本</button></div><ul id="versions"></ul></section><section class="version-audit"><h2>版本审计</h2><div id="version-detail"><p>选择版本查看源码差异与评测证据。</p></div></section></div>
-</main><main id="evaluation-panel" hidden><div class="topline">工作空间 / <strong>自主演进</strong><span class="execution-engine-status" role="status">执行引擎未连接</span></div><div class="block-heading page-heading"><h1>自主演进</h1><p>候选开发 → 评测验收。登记候选后，平台依据 benchmark 成绩单作出晋升决策。</p></div><section id="explore-create" class="explore-inline"><div class="section-head"><h2>演进任务</h2></div><div class="evo-controls"><div><label for="evo-agent">演进对象</label><select id="evo-agent"></select></div></div><div class="evo-task-selection"><div class="evo-selection-grid"><div><label for="evo-sources">要诊断的历史任务（可多选）</label><div class="evo-choice-list"><input type="search" id="evo-sources-search" aria-label="搜索历史任务" aria-controls="evo-sources" placeholder="搜索名称或标识"><select id="evo-sources" multiple size="6"></select><small id="evo-sources-empty" role="status" hidden>没有匹配项</small></div></div><div><label for="evo-slugs">独立验证算子（需选 1～2 个）</label><div class="evo-choice-list"><input type="search" id="evo-slugs-search" aria-label="搜索独立验证算子" aria-controls="evo-slugs" placeholder="搜索名称或标识"><select id="evo-slugs" multiple size="6"></select><small id="evo-slugs-empty" role="status" hidden>没有匹配项</small></div></div></div></div><div class="evo-selection-summary"><p id="evo-final-selection" class="notice" role="status">正在加载任务选择…</p></div><label for="evo-goal">改进目标（必填）</label><textarea id="evo-goal" required maxlength="4000" placeholder="描述当前任务希望解决的问题或改善的能力，也可说明需要保持的行为。"></textarea><div class="evo-actions"><button class="primary" id="evo-start">启动演进</button> </div><p id="evo-message" role="status"></p></section><section class="evo-history-section"><div class="section-head"><h2>演进记录</h2></div><div id="evo-runs"></div><div class="evo-pagination"><button id="evo-prev">上一页</button><span id="evo-page-info" role="status"></span><button id="evo-next">下一页</button><label for="evo-page-size">每页</label><select id="evo-page-size"><option value="5">5 条</option><option value="10">10 条</option><option value="20">20 条</option></select></div></section></main><main id="execution-engine-page" class="engine-page" hidden><div class="topline">工作空间 / <strong>执行引擎</strong><span class="execution-engine-status" role="status">执行引擎未连接</span></div><div class="hero page-heading"><div><h1>执行引擎</h1><p>任务上下文自动关联，对话与工具反馈留在平台中。</p></div><button id="panel-refresh">↻ 刷新会话</button></div><div class="agent-layout"><section class="agent-context"><div class="section-head"><h2>实验任务</h2></div><select id="panel-agent" aria-label="筛选 Agent"><option value="">全部 Agents</option></select><input id="panel-search" aria-label="搜索实验任务" placeholder="搜索任务、Agent、任务 ID…"><div class="panel-task-scroll"><ul id="panel-tasks"></ul><p id="panel-task-empty" class="empty" hidden>没有匹配的任务</p></div><p id="panel-context" class="notice"></p><button id="panel-stop" disabled>停止当前执行</button></section><section class="agent-chat"><div class="section-head"><h2 id="panel-engine-title">执行引擎</h2></div><div id="panel-messages" aria-live="polite"><div class="chat-empty"><h2>从当前任务开始</h2><p>连接会话后，你可以要求生成用例、解释错误或调整实验。执行引擎由平台连接，无需再次登录。</p></div></div><div class="composer"><textarea aria-label="消息" id="panel-input" placeholder="例如：按当前 Agent 的任务契约执行，并解释验证结果。" disabled></textarea><div class="section-head"><small>Ctrl + Enter 发送 · 首条消息自动携带任务契约</small><button id="panel-send" class="primary" disabled>发送 ↑</button></div><p id="panel-feedback" role="status"></p></div></section></div></main><main id="settings-page" hidden><div class="topline">工作空间 / <strong>平台设置</strong><span class="execution-engine-status" role="status">执行引擎未连接</span></div><div class="hero page-heading"><div><h1 id="settings-title">平台设置</h1><p>管理平台配置，定制使用体验。</p></div></div><section class="settings-options"><div class="settings-row"><label for="execution-engine-select">执行引擎</label><select id="execution-engine-select" disabled></select></div><div class="settings-row"><label for="model-selection">模型选择</label><select id="model-selection" disabled><option value="">跟随当前执行引擎</option></select></div><div class="settings-row hw-environment"><span>精度测试环境</span><div class="settings-buttons"><button id="hw-edit" disabled>连接</button><button id="hw-off" title="断开全部环境连接" disabled>断开</button><button id="hw-open-setup">配置</button></div></div><div class="settings-row"><label for="display-theme">外观主题</label><select id="display-theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></div><div class="settings-row"><label for="task-notifications">任务通知</label><select id="task-notifications"><option value="off">关闭通知</option><option value="page">页面内</option><option value="desktop">桌面</option></select></div><p id="execution-engine-selection-state" class="sr-only" role="status"></p></section><dialog class="confirm-dialog" id="hw-disconnect-dialog" aria-labelledby="hw-disconnect-title" aria-describedby="hw-disconnect-warning">
+</main><main id="evaluation-panel" hidden><div class="topline">工作空间 / <strong>自主演进</strong><span class="execution-engine-status" role="status">执行引擎未连接</span></div><div class="block-heading page-heading"><h1>自主演进</h1><p>候选开发 → 评测验收。登记候选后，平台依据 benchmark 成绩单作出晋升决策。</p></div><section id="explore-create" class="explore-inline"><div class="section-head"><h2>演进任务</h2></div><div class="evo-controls"><div><label for="evo-agent">演进对象</label><select id="evo-agent"></select></div></div><div class="evo-task-selection"><div class="evo-selection-grid"><div><label for="evo-sources">要诊断的历史任务（可多选）</label><div class="evo-choice-list"><input type="search" id="evo-sources-search" aria-label="搜索历史任务" aria-controls="evo-sources" placeholder="搜索名称或标识"><select id="evo-sources" multiple size="6"></select><small id="evo-sources-empty" role="status" hidden>没有匹配项</small></div></div><div><label for="evo-slugs">独立验证算子（需选 1～2 个）</label><div class="evo-choice-list"><input type="search" id="evo-slugs-search" aria-label="搜索独立验证算子" aria-controls="evo-slugs" placeholder="搜索名称或标识"><select id="evo-slugs" multiple size="6"></select><small id="evo-slugs-empty" role="status" hidden>没有匹配项</small></div></div></div></div><div class="evo-selection-summary"><p id="evo-final-selection" class="notice" role="status">正在加载任务选择…</p></div><label for="evo-goal">改进目标（必填）</label><textarea id="evo-goal" required maxlength="4000" placeholder="描述当前任务希望解决的问题或改善的能力，也可说明需要保持的行为。"></textarea><div class="evo-actions"><button class="primary" id="evo-start">启动演进</button> </div><p id="evo-message" role="status"></p></section><section class="evo-history-section"><div class="section-head"><h2>演进记录</h2></div><div id="evo-runs"></div><div class="evo-pagination"><button id="evo-prev">上一页</button><span id="evo-page-info" role="status"></span><button id="evo-next">下一页</button><label for="evo-page-size">每页</label><select id="evo-page-size"><option value="5">5 条</option><option value="10">10 条</option><option value="20">20 条</option></select></div></section></main><main id="execution-engine-page" class="engine-page" hidden><div class="topline">工作空间 / <strong>执行引擎</strong><span class="execution-engine-status" role="status">执行引擎未连接</span></div><div class="hero page-heading"><div><h1>执行引擎</h1><p>任务上下文自动关联，对话与工具反馈留在平台中。</p></div><button id="panel-refresh">↻ 刷新会话</button></div><div class="agent-layout"><section class="agent-context"><div class="section-head"><h2>实验任务</h2></div><select id="panel-agent" aria-label="筛选 Agent"><option value="">全部 Agents</option></select><input id="panel-search" aria-label="搜索实验任务" placeholder="搜索任务、Agent、任务 ID…"><div class="panel-task-scroll"><ul id="panel-tasks"></ul><p id="panel-task-empty" class="empty" hidden>没有匹配的任务</p></div><p id="panel-context" class="notice"></p><button id="panel-stop" disabled>停止当前执行</button></section><section class="agent-chat"><div class="section-head"><h2 id="panel-engine-title">执行引擎</h2></div><div id="panel-messages" aria-live="polite"><div class="chat-empty"><h2>从当前任务开始</h2><p>连接会话后，你可以要求生成用例、解释错误或调整实验。执行引擎由平台连接，无需再次登录。</p></div></div><div class="composer"><textarea aria-label="消息" id="panel-input" placeholder="例如：按当前 Agent 的任务契约执行，并解释验证结果。" disabled></textarea><div class="section-head"><small>Ctrl + Enter 发送 · 首条消息自动携带任务契约</small><button id="panel-send" class="primary" disabled>发送 ↑</button></div><p id="panel-feedback" role="status"></p></div></section></div></main><main id="settings-page" hidden><div class="topline">工作空间 / <strong>平台设置</strong><span class="execution-engine-status" role="status">执行引擎未连接</span></div><div class="hero page-heading"><div><h1 id="settings-title">平台设置</h1><p>管理平台配置，定制使用体验。</p></div></div><section class="settings-options"><div class="settings-row"><label for="execution-engine-select">执行引擎</label><select id="execution-engine-select" disabled></select></div><div class="settings-row"><label for="model-selection">模型选择</label><select id="model-selection" disabled><option value="">跟随当前执行引擎</option></select></div><div class="settings-row"><label for="reasoning-effort">推理强度</label><select id="reasoning-effort" disabled><option value="">跟随执行引擎</option></select></div><div class="settings-row hw-environment"><span>精度测试环境</span><div class="settings-buttons"><button id="hw-edit" disabled>连接</button><button id="hw-off" title="断开全部环境连接" disabled>断开</button><button id="hw-open-setup">配置</button></div></div><div class="settings-row"><label for="display-theme">外观主题</label><select id="display-theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></div><div class="settings-row"><label for="task-notifications">任务通知</label><select id="task-notifications"><option value="off">关闭通知</option><option value="page">页面内</option><option value="desktop">桌面</option></select></div><p id="execution-engine-selection-state" class="sr-only" role="status"></p></section><dialog class="confirm-dialog" id="hw-disconnect-dialog" aria-labelledby="hw-disconnect-title" aria-describedby="hw-disconnect-warning">
  <h2 id="hw-disconnect-title">断开精度测试环境？</h2>
- <p id="hw-disconnect-warning">将断开跳板机、NPU 和 GPU 的 SSH 连接。已提交的远端作业可能继续运行。</p>
+ <p id="hw-disconnect-warning">将断开当前所有设备的 SSH 连接。已提交的远端作业可能继续运行。</p>
  <form method="dialog"><button value="disconnect" class="primary confirm-delete">确认断开</button><button value="cancel" autofocus>取消断开</button></form>
 </dialog><dialog id="hw-setup-dialog" aria-labelledby="hw-setup-title">
 <header><h2 id="hw-setup-title">精度测试环境配置</h2><form method="dialog"><button class="setup-close" title="关闭" aria-label="关闭配置弹窗"></button></form></header>
@@ -298,18 +308,18 @@ function renderHwButtons(){
  $('hw-connect').disabled=hwBusy;
  $('hw-save').disabled=hwBusy;
 }
-const hwRoles={jump:'跳板机',npu:'NPU',gpu:'GPU'};
+const hwRoles={npu:'NPU',gpu:'GPU',jump:'跳板机'};
 let setupStarting=false;
 async function hwRefresh(){
  const refreshId=++hwRefreshId;
- const d=await api('settings/hardware'),all=Object.keys(hwRoles).every(r=>d.connected[r]);
+ const d=await api('settings/hardware'),all=d.all_connected;
  if(refreshId!==hwRefreshId)return d;
  hwConnected=Object.values(d.connected).some(Boolean);
  const r=d.run, active=['configuring','cancelling','smoke'].includes(r.state);
  hwSetupActive=active;renderHwButtons();
  const configurationPassed=r.configuration_passed;
  const configurationState=configurationPassed?'配置已通过':({configuring:r.reason||(r.repair_prompt?'正在修复环境':'正在配置环境'),cancelling:r.reason||'正在确认配置会话停止',cancelled:r.reason||'配置已取消',inconclusive:r.reason||'配置结果未确认',failed:'配置失败'}[r.state]||'尚未开始');
- const smokeState=({configured:'待启动',smoke:'正在运行 Expm1',ready:'冒烟通过',failed:configurationPassed?'冒烟失败':'未启动'}[r.state]||(all?'待启动，启动时检查队列':'等待连接硬件环境'));
+ const smokeState=({configured:'待启动',smoke:'正在运行 Expm1',ready:'冒烟通过',failed:configurationPassed?'冒烟失败':'未启动'}[r.state]||(all?'待启动，启动时检查队列':'等待连接精度测试环境'));
  $('hw-configuration-state').textContent=configurationPassed&&r.queue_role?
    configurationState+' · '+hwRoles[r.queue_role]:configurationState;
  $('hw-smoke-state').textContent=smokeState;
@@ -325,9 +335,24 @@ async function hwRefresh(){
  return d;
 }
 $('hw-edit').onclick=async()=>{try{
- const d=await hwRefresh();if(Object.values(d.connected).some(Boolean))return;$('hw-rows').replaceChildren();$('hw-error').textContent='';
- for(const [role,label] of Object.entries(hwRoles)){const tr=document.createElement('tr');tr.insertCell().textContent=label;
- const node=d.nodes[role], inputs={};
+ const d=await hwRefresh();if(Object.values(d.connected).some(Boolean))return;
+ $('hw-error').textContent='';renderHardwareRows(d.nodes);$('hw-dialog').showModal()
+ }catch(e){settingsToast(e.message)}};
+function renderHardwareRows(nodes){
+ $('hw-rows').replaceChildren();
+ for(const [role,label] of Object.entries(hwRoles)){
+ const tr=document.createElement('tr'), optional=role==='jump', node=nodes[role], inputs={};
+ const name=document.createElement(optional?'label':'span');name.className='hw-node';
+ let toggle;
+ if(optional){
+   toggle=document.createElement('input');toggle.type='checkbox';toggle.name='use-jump';toggle.checked=Boolean(node);
+   toggle.setAttribute('aria-label','使用跳板机');name.append(toggle);
+ }else{
+   const mark=document.createElement('span');mark.className='hw-required';mark.setAttribute('aria-hidden','true');
+   const hint=document.createElement('span');hint.className='sr-only';hint.textContent='必选节点 ';
+   name.append(mark,hint);
+ }
+ name.append(label);tr.insertCell().append(name);
  for(const key of ['host','port','user','password']){
    const input=inputs[key]=document.createElement('input'),cell=tr.insertCell();
    input.name=role+'-'+key;input.setAttribute('aria-label',label+' '+key);
@@ -346,24 +371,26 @@ $('hw-edit').onclick=async()=>{try{
    });
    input.addEventListener('input',()=>{delete input.dataset.savedMask});
    function refresh(){
+     const enabled=!optional||toggle.checked;
+     for(const field of Object.values(inputs))field.disabled=!enabled;
      const saved=node?.password_saved && inputs.host.value.trim()===node.host && Number(inputs.port.value)===Number(node.port) && inputs.user.value.trim()===node.user;
      if(input.dataset.savedMask&&!saved){input.value='';delete input.dataset.savedMask}
      if(saved&&!hasFocused&&!input.value){input.value='000000';input.dataset.savedMask='1'}
      input.placeholder='输入密码';
      input.title=saved?'密码已保存，输入新密码可替换':'输入 SSH 密码';
      if(!hasFocused)input.type='password';
-     eye.disabled=!hasFocused;
+     eye.disabled=!enabled||!hasFocused;
      const visible=input.type==='text';
      eye.title=eye.disabled&&saved?'已保存的密码不可查看':visible?'隐藏本次输入':'显示本次输入';
      eye.setAttribute('aria-label',label+'：'+eye.title);eye.setAttribute('aria-pressed',String(visible));
      eye.querySelector('.slash').style.display=visible?'':'none';
    }
    tr.addEventListener('input',refresh);eye.onclick=()=>{input.type=input.type==='text'?'password':'text';refresh()};
+   if(optional)toggle.onchange=refresh;
    wrap.append(input,eye);cell.append(wrap);refresh();
  }
  $('hw-rows').append(tr)}
- $('hw-dialog').showModal()
- }catch(e){settingsToast(e.message)}};
+}
 function dialogToast(id){
  const element=$(id);
  let timer;
@@ -378,14 +405,18 @@ $('hw-cancel').onclick=()=>$('hw-dialog').close();
 $('hw-dialog').onclose=()=>{$('hw-rows').replaceChildren()};
 $('hw-form').onsubmit=async e=>{e.preventDefault();if(hwBusy)return;hwBusy=true;renderHwButtons();
  const op=e.submitter===$('hw-save')?'save':'connect',nodes={};
- for(const r of Object.keys(hwRoles)){nodes[r]={};for(const k of ['host','port','user','password']){const field=$('hw-form').elements[r+'-'+k];nodes[r][k]=field.dataset.savedMask?'':field.value}}
+ for(const r of Object.keys(hwRoles)){
+   if(r==='jump'&&!$('hw-form').elements['use-jump'].checked)continue;
+   nodes[r]={};for(const k of ['host','port','user','password']){const field=$('hw-form').elements[r+'-'+k];nodes[r][k]=field.dataset.savedMask?'':field.value}
+ }
  let saved=false;
  try{
    hwSavedToast.clear();
    $('hw-error').textContent='正在保存配置…';
-   await api('settings/hardware/save',{nodes});
+   const profile=await api('settings/hardware/save',{nodes});
    saved=true;
    if(op==='save'){
+     renderHardwareRows(profile.nodes);
      $('hw-error').textContent='';
      hwSavedToast.show('配置已保存',2200);
 
@@ -422,8 +453,11 @@ setInterval(async()=>{
   if(document.activeElement!==$('execution-engine-select')) await api('settings').then(refreshExecutionEngineSelector).catch(()=>{});
  }
 },5000);
+let modelSettings,settingsRequest=0;
 async function loadSettings(probe=true){
+ const request=++settingsRequest;
  const config=probe?await api('settings/probe',{}):await api('settings?models=1');
+ if(request!==settingsRequest)return;
  refreshExecutionEngineSelector(config);
  loadModels(config);
  $('display-theme').value=readPreference('rasbot.theme','system');
@@ -445,14 +479,22 @@ function refreshExecutionEngineSelector(config){
  $('execution-engine-selection-state').textContent=config.blocked||selector.selectedOptions[0]?.textContent||'';
 }
 $('execution-engine-select').onchange=async function(){
+ ++settingsRequest;
  this.disabled=true;
+ $('model-selection').disabled=$('reasoning-effort').disabled=true;
  try{await api('settings/engine',{engine_id:this.value})}catch(e){settingsToast(e.message)}
  finally{await loadSettings(false);await refreshEngineStatus()}
 };
 let settingsToastTimer;
 function settingsToast(text,duration=1000){clearTimeout(settingsToastTimer);$('settings-toast').textContent=text;settingsToastTimer=setTimeout(()=>$('settings-toast').textContent='',duration)}
 
-async function refresh(){state=businessState(await api('state'));$('tasks').replaceChildren();state.tasks.forEach(t=>{let li=document.createElement('li'),b=document.createElement('button');const label=document.createElement('span');label.className='task-name';label.textContent=operatorName(t.slug,t.title);const sub=document.createElement('span');sub.className='task-id';sub.textContent=t.agent_name+' · '+t.id.slice(0,8)+' · 版本 '+(t.version||'未记录').slice(0,8);label.append(sub);b.dataset.taskId=t.id;b.append(label,statusBadge(t.state));li.dataset.agent=t.agent_id;li.dataset.search=(operatorName(t.slug,t.title)+' '+t.agent_name+' '+t.id).toLowerCase();b.onclick=()=>run(()=>show(t.id));li.append(b);$('tasks').append(li)});renderOverview();refreshEngineStatus().catch(e=>$('message').textContent='连接状态加载失败：'+e.message);loadAgentControls().catch(e=>$('message').textContent='Agent 配置加载失败：'+e.message)}
+function showPageMessage(text){
+ const notice=document.createTextNode(text);
+ $('message').replaceChildren(notice);
+ setTimeout(()=>notice.remove(),3000);
+}
+
+async function refresh(){state=businessState(await api('state'));$('tasks').replaceChildren();state.tasks.forEach(t=>{let li=document.createElement('li'),b=document.createElement('button');const label=document.createElement('span');label.className='task-name';label.textContent=operatorName(t.slug,t.title);const sub=document.createElement('span');sub.className='task-id';sub.textContent=t.agent_name+' · '+t.id.slice(0,8)+' · 版本 '+(t.version||'未记录').slice(0,8);label.append(sub);b.dataset.taskId=t.id;b.append(label,statusBadge(t.state));li.dataset.agent=t.agent_id;li.dataset.search=(operatorName(t.slug,t.title)+' '+t.agent_name+' '+t.id).toLowerCase();b.onclick=()=>run(()=>show(t.id));li.append(b);$('tasks').append(li)});renderOverview();refreshEngineStatus().catch(e=>showPageMessage('连接状态加载失败：'+e.message));loadAgentControls().catch(e=>showPageMessage('Agent 配置加载失败：'+e.message))}
 let activeWorkflow=null, pollingDetail=false, detailRequest=0;
 async function pollTaskDetail(){
  if($('dashboard').hidden||document.hidden||!activeWorkflow||selected!==activeWorkflow||busy||pollingDetail)return;
@@ -462,7 +504,7 @@ async function pollTaskDetail(){
 setInterval(pollTaskDetail,5000);
 document.addEventListener('visibilitychange',pollTaskDetail);
 async function show(id){selected=id;const request=++detailRequest,t=await api('tasks/'+id);if(request!==detailRequest||selected!==id||(dashboardAgent&&dashboardAgent!==t.agent_id))return;$('detail').textContent=JSON.stringify(t,null,2);renderDetail(t);activeWorkflow=t.workflow&&!['inconclusive','task_succeeded'].includes(t.workflow.state)?id:null}
-async function run(fn){if(busy)return;busy=true;$('message').textContent='';try{await fn()}catch(e){$('message').textContent=tr('操作未完成：')+e.message}finally{busy=false}}
+async function run(fn){if(busy)return;busy=true;$('message').textContent='';try{await fn()}catch(e){showPageMessage(tr('操作未完成：')+e.message)}finally{busy=false}}
 
 const stateNames={
  pending:'待执行', running:'运行中', cancelling:'取消中',
@@ -481,7 +523,7 @@ function statusBadge(state){
   state==='succeeded'?'good':activeTaskStates.has(state)?'active':'wait';
  return node('span',tr(taskStateLabel(state)),'status '+style)
 }
-function renderOverview(){const tasks=state.tasks.filter(t=>!dashboardAgent||t.agent_id===dashboardAgent);$('stat-total').textContent=tasks.length;$('stat-active').textContent=tasks.filter(t=>activeTaskStates.has(t.state)).length;$('stat-wait').textContent=tasks.filter(t=>t.state==='pending').length;$('stat-version').textContent=state.versions.filter(v=>!dashboardAgent||versionAgent(v)===dashboardAgent).length;filterTasks()}
+function renderOverview(){const tasks=state.tasks.filter(t=>!dashboardAgent||t.agent_id===dashboardAgent);$('stat-total').textContent=tasks.length;$('stat-active').textContent=tasks.filter(t=>activeTaskStates.has(t.state)).length;$('stat-wait').textContent=tasks.filter(t=>t.state==='pending').length;$('stat-version').textContent=state.versions.filter(v=>!dashboardAgent||v.agent_id===dashboardAgent).length;filterTasks()}
 function filterTasks(){const q=$('search').value.toLowerCase();document.querySelectorAll('#tasks li').forEach(li=>li.hidden=!!(dashboardAgent&&li.dataset.agent!==dashboardAgent)||!li.dataset.search.includes(q));let empty=$('task-empty');if(!empty){empty=node('p','','empty');empty.id='task-empty';$('tasks').after(empty)}const agent=state.agents.find(a=>a.id===dashboardAgent);empty.textContent=agent&&!agent.available?'该 Agent 尚未接入，暂无任务':tr('当前范围没有匹配的任务');empty.hidden=[...document.querySelectorAll('#tasks li')].some(li=>!li.hidden)}
 function taskTimeline(t){
  const precision=t.agent_id==='precision' && t.workflow;
@@ -632,15 +674,13 @@ async function createOrdinaryTask(){
   created=await api('tasks',{agent_id:agent,task_key:slug,request_id:requestId});
   sessionStorage.removeItem(key);
   dialog.close();
-  $('message').textContent='任务已创建 · '+created.id.slice(0,8);
+  showPageMessage('任务已创建 · '+created.id.slice(0,8));
   await refresh();
   selectDashboardAgent(agent);
   await show(created.id);
  }catch(e){
-  if(created)$('message').textContent='任务已创建，详情加载失败：'+e.message;
-  else if(agent==='precision'&&['请在平台设置中连接硬件环境','请先连接硬件环境，再检查队列路径'].includes(e.message)){
-   if(dialog.open)createToast.show('创建失败，请先配置环境',3000);
-  }else if(dialog.open)createToast.show('创建失败：'+e.message,3000);
+  if(created)showPageMessage('任务已创建，详情加载失败：'+e.message);
+  else if(dialog.open)createToast.show('创建失败：'+e.message,3000);
  }finally{creatingTask=false;updateFullEntry()}
 }
 $('create').onclick=createOrdinaryTask;
@@ -694,6 +734,7 @@ function applyTheme(){const choice=readPreference('rasbot.theme','system');docum
 colorScheme.addEventListener('change',applyTheme);
 $('display-theme').onchange=e=>{savePreference('rasbot.theme',e.target.value);applyTheme()};
 function loadModels(config){
+ modelSettings=config;
  const select=$('model-selection');
  select.replaceChildren();
  option(select,'',tr('跟随当前执行引擎'));
@@ -709,9 +750,34 @@ function loadModels(config){
   option(select,saved,config.model.providerID+' / '+config.model.id+' （模型不可用）',true);
  }
  select.value=saved;
- select.dataset.saved=saved;
+ const effort=$('reasoning-effort');
+ const levels=(config.reasoning_options||[]).filter(level=>level.value!=='');
+ effort.replaceChildren();
+ let hint=config.models.length?'当前模型未提供可选档位':'无可用模型';
+ if(config.reasoning_error)hint='推理强度读取失败';
+ if(!config.reasoning_options)hint='重启 RASBot 后可设置';
+ option(effort,'',levels.length?'跟随执行引擎':hint);
+ for(const level of levels)option(effort,level.value,level.name);
+ if(config.reasoning_effort&&!levels.some(level=>level.value===config.reasoning_effort)){
+  option(effort,config.reasoning_effort,config.reasoning_effort+'（不可用）',true);
+ }
+ effort.value=config.reasoning_effort||'';
+ effort.disabled=!levels.length&&!config.reasoning_effort;
+ effort.title=config.reasoning_error||'';
 }
-$('model-selection').onchange=async e=>{const select=e.target;select.disabled=true;try{await api('settings/model',{model:select.value?JSON.parse(select.value):null});select.dataset.saved=select.value}catch(error){select.value=select.dataset.saved||'';settingsToast(error.message)}finally{select.disabled=false}};
+async function saveModelSettings(event){
+ const request=++settingsRequest,previous=modelSettings;
+ const model=$('model-selection'),effort=$('reasoning-effort');
+ model.disabled=effort.disabled=true;
+ try{
+  const config=await api('settings/model',{engine_id:previous.engine_id,model:model.value?JSON.parse(model.value):null,
+   reasoning_effort:event.target===model?null:effort.value||null});
+  if(request===settingsRequest)loadModels(config.models?config:{...previous,...config});
+ }catch(error){
+  if(request===settingsRequest){loadModels(previous);settingsToast(error.message)}
+ }
+}
+$('model-selection').onchange=$('reasoning-effort').onchange=saveModelSettings;
 
 $('task-notifications').onchange=async e=>{const select=e.target;const previous=readPreference('rasbot.notifications','off');select.disabled=true;try{if(select.value==='desktop'&&(!('Notification' in window)||await Notification.requestPermission()!=='granted')){select.value=previous;settingsToast(tr('浏览器未允许桌面通知，请选择页面内通知。'));return}savePreference('rasbot.notifications',select.value);notificationStates=null;await checkNotifications()}finally{select.disabled=false}};
 let notificationStates=null,notificationBusy=false;
@@ -728,7 +794,7 @@ function analysisCell(id,taskButton){
  output.id='analysis-'+id;output.hidden=true;output.setAttribute('aria-live','polite');toggle.setAttribute('aria-controls',output.id);toggle.setAttribute('aria-expanded','false');
  const labels={task_succeeded:'任务成功',validation_failure:'产物验证失败',execution_failure:'执行失败',interrupted:'已中断',in_progress:'进行中',available:'可读取',unavailable:'暂无证据',unreadable:'无法读取',observed:'已检查',invalid:'格式无效',unavailable_or_invalid:'产物缺失或格式无效',unsupported:'此 Agent 暂不支持','task.created':'任务已创建'};
  const label=k=>labels[k]||taskStateLabel(k);
- async function load(){toggle.disabled=true;delete output.dataset.failed;output.textContent='正在读取诊断…';try{const a=await api('analysis?task_id='+encodeURIComponent(id)),d=a.diagnosis,q=a.quality;output.replaceChildren(node('p','诊断分类：'+label(d.category)+' · 轨迹证据：'+label(d.context_status)),node('p','验证原因：'+(d.validation_reason||'未记录')),node('p','工具失败：'+(Object.entries(d.tool_failures).map(([k,v])=>k+' × '+v).join('；')||'无已记录失败')),node('p','已结束阶段耗时：'+(Object.entries(d.phase_seconds).map(([k,v])=>label(k)+' '+v+' 秒').join('；')||'暂无')),node('p','用例与账本一致性：'+label(q.status)+(q.issue_count!==undefined?' · '+q.issue_count+' 项问题':'')),node('p','以下为当前产物的重新诊断。阶段耗时包含等待。'));if(a.meta_evaluation){const m=a.meta_evaluation,qm=m.quality;output.append(node('p','诊断发现（当前产物重新检查）'),node('p','证据完整性：'+(m.validity.eligible===true?'当前完整性检查通过':m.validity.eligible===false?'无效':'证据不足')));const names={valid_rules:'规则可物化率',risk_coverage:'固定风险设计检查',deliverables:'交付项完整度',evidence_consistency:'声明关联一致性',diversity:'输入规格多样性'};for(const [k,v] of Object.entries(qm.metrics))output.append(node('p',names[k]+'：'+(v===null?'未测':(100*v).toFixed(1)+'%')));output.append(node('p','生成质量与风险探针用于诊断。晋升依据固定任务和独立验证任务的 benchmark 成绩单，先检查候选的晋升红线，再按能力分 Q、硬件效率分 E 和综合增益 G 决策。'))}for(const f of a.formal_evaluations||[]){const saved=node('details');saved.append(node('summary','演进任务的产物诊断与决策 · '+f.run_id+' · '+f.role),node('pre',JSON.stringify(f,null,2)));output.append(saved)}if(a.evidence){const i=a.evidence.generation_integrity;output.append(node('p','生成证据完整性：'+({verified:'哈希一致',invalid:'缺失或已改变',not_recorded:'未记录摘要，尚未核验'}[i.status]||i.status)),node('p',a.evidence.hardware_status==='workflow_completed'?'真机工作流已完成，逐例精度结果见 ATK 报告。':'尚无已完成的真机工作流回执。'));for(const issue of i.issues)output.append(node('p',issue))}for(const issue of q.issues||[])output.append(node('p',issue.code+' · '+issue.subject))}catch(e){output.dataset.failed='true';output.textContent='读取失败：'+e.message+'。收起后重新展开可重试。'}finally{toggle.disabled=false}}
+ async function load(){toggle.disabled=true;delete output.dataset.failed;output.textContent='正在读取诊断…';try{const a=await api('analysis?task_id='+encodeURIComponent(id)),d=a.diagnosis,q=a.quality;output.replaceChildren(node('p','诊断分类：'+label(d.category)+' · 轨迹证据：'+label(d.context_status)),node('p','验证原因：'+(d.validation_reason||'未记录')),node('p','工具失败：'+(Object.entries(d.tool_failures).map(([k,v])=>k+' × '+v).join('；')||'无已记录失败')),node('p','已结束阶段耗时：'+(Object.entries(d.phase_seconds).map(([k,v])=>label(k)+' '+v+' 秒').join('；')||'暂无')),node('p','用例与账本一致性：'+label(q.status)+(q.issue_count!==undefined?' · '+q.issue_count+' 项问题':'')),node('p','以下为当前产物的重新诊断。阶段耗时包含等待。'));if(a.meta_evaluation){const m=a.meta_evaluation,qm=m.quality;output.append(node('p','诊断发现（当前产物重新检查）'),node('p','证据完整性：'+(m.validity.eligible===true?'当前完整性检查通过':m.validity.eligible===false?'无效':'证据不足')));const names={valid_rules:'规则可物化率',risk_coverage:'固定风险设计检查',deliverables:'交付项完整度',evidence_consistency:'声明关联一致性',diversity:'输入规格多样性'};for(const [k,v] of Object.entries(qm.metrics))output.append(node('p',names[k]+'：'+(v===null?'未测':(100*v).toFixed(1)+'%')));output.append(node('p','生成质量与风险探针用于诊断。晋升依据固定验证算子和独立验证算子的 benchmark 成绩单，先检查候选的晋升红线，再按能力分 Q、硬件效率分 E 和综合增益 G 决策。'))}for(const f of a.formal_evaluations||[]){const saved=node('details');saved.append(node('summary','演进任务的产物诊断与决策 · '+f.run_id+' · '+f.role),node('pre',JSON.stringify(f,null,2)));output.append(saved)}if(a.evidence){const i=a.evidence.generation_integrity;output.append(node('p','生成证据完整性：'+({verified:'哈希一致',invalid:'缺失或已改变',not_recorded:'未记录摘要，尚未核验'}[i.status]||i.status)),node('p',a.evidence.hardware_status==='workflow_completed'?'真机工作流已完成，逐例精度结果见 ATK 报告。':'尚无已完成的真机工作流回执。'));for(const issue of i.issues)output.append(node('p',issue))}for(const issue of q.issues||[])output.append(node('p',issue.code+' · '+issue.subject))}catch(e){output.dataset.failed='true';output.textContent='读取失败：'+e.message+'。收起后重新展开可重试。'}finally{toggle.disabled=false}}
  toggle.onclick=()=>{output.hidden=!output.hidden;toggle.textContent=output.hidden?'查看诊断 ▾':'收起诊断 ▴';toggle.setAttribute('aria-expanded',String(!output.hidden));if(!output.hidden&&(!output.childNodes.length||output.dataset.failed==='true'))load()};
  cell.append(taskButton,toggle,output);analysisCells.set(id,cell);return cell;
 }
@@ -769,16 +835,21 @@ let activeEvolutionAgents=new Set(), submittingEvolutionAgents=new Set(), evolut
 function formatBenchmarkScore(value){return Number.isFinite(value)?value.toFixed(2):'待判'}
 function benchmarkSummary(decision){
  const fmt=formatBenchmarkScore;
- return '能力 Q '+fmt(decision.q.baseline)+' → '+fmt(decision.q.candidate)+' · 硬件效率 E '+fmt(decision.e)+' · 综合增益 G '+fmt(decision.g);
+ const bounds=decision.g_bounds;
+ const gain=decision.g==null&&bounds?'范围 ['+[bounds.lower,bounds.upper].map(v=>Number(v.toPrecision(6))).join(', ')+']':fmt(decision.g);
+ return '能力分 Q '+fmt(decision.q.baseline)+' → '+fmt(decision.q.candidate)+' · 硬件效率分 E '+fmt(decision.e)+' · 综合增益 G '+gain;
 }
-async function loadEvolution(){const request=++evoRequest;const data=await api('evolution?page='+evoPage+'&page_size='+$('evo-page-size').value);if(request!==evoRequest)return;activeEvolutionAgents=new Set(data.active_agents||[]);evolutionStatusKnown=true;renderSelection();evoPage=data.page;evoPages=data.pages;const expanded=new Set([...$('evo-runs').querySelectorAll('article')].flatMap(a=>[...a.querySelectorAll('details')].map((d,i)=>d.open?a.dataset.runId+':'+i:null).filter(Boolean)));$('evo-runs').replaceChildren();for(const r of data.runs){const box=node('article');box.dataset.runId=r.id;box.append(node('h3',(r.agent_name||'Agent')+' · '+r.id+' · '+[evolutionStages[r.stage],evolutionLabels[r.state]||r.state].filter(Boolean).join(' · ')),node('p',r.agent_name+' · 对照基线 '+r.baseline+' → '+(r.candidate||(['failed','cancelled','rejected','inconclusive'].includes(r.state)?'未生成候选':'等待候选'))),node('p','评价器 '+r.evaluator_id.slice(0,12)+' · '+r.model.providerID+'/'+r.model.id));if(r.evolution_goal)box.append(node('p','改进目标：'+r.evolution_goal));if(r.state==='cancelling')box.append(node('p','正在停止并收集证据，等待执行引擎确认。'));if(r.development){const dev=node('details');dev.append(node('summary','候选开发 · '+(r.development.status==='frozen'?'已冻结':evolutionLabels[r.state]||({ready:'就绪',failed:'失败'}[r.development.status]||r.development.status))),node('p','开发目录：'+r.development.root),node('p','开发会话：'+(r.development.session_id||'待创建')),node('p','源码冻结：'+(r.development.frozen||'尚未冻结')),node('p','平台基础验收：'+(r.development.delivery?'通过':r.development.delivery_feedback||'等待引擎交付')));box.append(developmentActivities(r.development),dev)}for(const t of r.trials||[]){if(t.evaluation){const j=t.evaluation;const d=node('details');d.append(node('summary','证据核验 · '+t.slug+' · '+(evolutionLabels[j.state]||j.state)),node('pre',JSON.stringify({evaluation:j,source_task:t.task_id,suites:t.suite_jobs},null,2)));box.append(d)}}if(r.decision?.pairs){const scores=node('details');scores.append(node('summary','benchmark 成绩单与晋升依据'),node('pre',JSON.stringify(r.decision,null,2)));box.append(scores)}if(r.decision)box.append(node('p','决策依据：'+r.decision.reason));if(r.scores)box.append(node('p',`基线 ${r.scores.baseline_passes}/${r.scores.tasks_per_arm} · 候选 ${r.scores.candidate_passes}/${r.scores.tasks_per_arm}`));if(r.state==='promoted'){const b=node('button','回滚此次晋升');b.onclick=async()=>{try{await api('evolution/rollback',{id:r.id});await loadEvolution()}catch(e){$('evo-message').textContent=e.message}};box.append(b)}if(r.reason||r.last_error)box.append(node('p',r.reason||r.last_error));const timeline=node('details');timeline.append(node('summary','执行时间线 · '+r.timeline.length+' 个事件'));for(const t of r.timeline){const e=node('div',undefined,'event');e.append(node('strong',t.event),node('small',new Date(t.time).toLocaleString(uiLanguage)));timeline.append(e)}box.append(timeline);const tasks=node('div',undefined,'evolution-task-pairs');for(const slug of new Set(r.trials.map(t=>t.slug))){const pair=node('div',undefined,'evolution-task-pair');for(const role of ['baseline','candidate']){const t=r.trials.find(t=>t.slug===slug&&t.role===role);if(!t){pair.append(node('div',role+' · 暂无任务','notice'));continue}const header=node('div',undefined,'trial-header'),meta=node('div',undefined,'trial-meta'),status=t.terminal_state||(r.state==='cancelled'?'cancelled':'pending'),badge=!t.terminal_state&&status==='pending'?node('span','等待 / 执行中','status wait'):statusBadge(status);meta.append(node('span',t.role==='baseline'?'基线版本':'候选版本','trial-role'),badge);const title=node('h4',operatorName(t.slug,r.task_titles?.[t.slug])),b=node('button','打开执行会话 ↗','trial-session');b.onclick=()=>{location.hash='#execution-engine';connectPanel(t.task_id)};header.append(meta,title,b);pair.append(analysisCell(t.task_id,header))}tasks.append(pair)}box.append(tasks);if(!['promoted','rejected','failed','cancelled','inconclusive'].includes(r.state)){const b=node('button','停止演进');b.onclick=async()=>{try{await api('evolution/cancel',{id:r.id});await loadEvolution()}catch(e){$('evo-message').textContent=e.message}};box.append(b)}box.append(sourceEvidence(r));const heading=box.querySelector('h3');const result=node('div',undefined,'evo-result');result.append(node('p',evolutionSummary(r)));const latest=r.development?.activities?.at(-1);if(latest)result.append(node('p','最近开发活动：'+developmentActivityText(latest)+' · 更新于 '+new Date(latest.time).toLocaleString(uiLanguage)));else if(r.development)result.append(node('p','最近开发活动：暂无记录'));result.append(node('p','候选 '+Number(!!r.candidate)+'/1 · 已启动任务 '+r.trials.length+'/'+(2*r.slugs.length)+(r.policy.hardware?.protocol==='native-cycle'?' · 原生流程 '+r.trials.filter(t=>t.report_status).length+'/'+(2*r.slugs.length):'')));if(r.policy.hardware){result.append(node('p','当前任务算子：'+r.slugs.map(operatorName).join('、')))}if(r.paired_evidence_issue){result.append(node('p',r.paired_evidence_issue))}else if(r.decision?.benchmark_schema){
+async function loadEvolution(){const request=++evoRequest;const data=await api('evolution?page='+evoPage+'&page_size='+$('evo-page-size').value);if(request!==evoRequest)return;activeEvolutionAgents=new Set(data.active_agents||[]);evolutionStatusKnown=true;renderSelection();evoPage=data.page;evoPages=data.pages;const expanded=new Set([...$('evo-runs').querySelectorAll('article')].flatMap(a=>[...a.querySelectorAll('details')].map((d,i)=>d.open?a.dataset.runId+':'+i:null).filter(Boolean)));$('evo-runs').replaceChildren();for(const r of data.runs){const box=node('article');box.dataset.runId=r.id;box.append(node('h3',(r.agent_name||'Agent')+' · '+r.id+' · '+[evolutionStages[r.stage],evolutionLabels[r.state]||r.state].filter(Boolean).join(' · ')),node('p',r.agent_name+' · 对照基线 '+r.baseline+' → '+(r.candidate||(['failed','cancelled','rejected','inconclusive'].includes(r.state)?'未生成候选':'等待候选'))),node('p','评价器 '+r.evaluator_id.slice(0,12)+' · '+r.model.providerID+'/'+r.model.id));if(r.evolution_goal)box.append(node('p','改进目标：'+r.evolution_goal));if(r.state==='cancelling')box.append(node('p','正在停止并收集证据，等待执行引擎确认。'));if(r.development){const dev=node('details');dev.append(node('summary','候选开发 · '+(r.development.status==='frozen'?'已冻结':evolutionLabels[r.state]||({ready:'就绪',failed:'失败'}[r.development.status]||r.development.status))),node('p','开发目录：'+r.development.root),node('p','开发会话：'+(r.development.session_id||'待创建')),node('p','源码冻结：'+(r.development.frozen||'尚未冻结')),node('p','平台基础验收：'+(r.development.delivery?'通过':r.development.delivery_feedback||'等待引擎交付')));box.append(developmentActivities(r.development),dev)}for(const t of r.trials||[]){if(t.evaluation){const j=t.evaluation;const d=node('details');d.append(node('summary','证据核验 · '+t.slug+' · '+(evolutionLabels[j.state]||j.state)),node('pre',JSON.stringify({evaluation:j,source_task:t.task_id,suites:t.suite_jobs},null,2)));box.append(d)}}if(r.decision?.pairs){const scores=node('details');scores.append(node('summary','benchmark 成绩单与晋升依据'),node('pre',JSON.stringify(r.decision,null,2)));box.append(scores)}if(r.decision)box.append(node('p','决策依据：'+r.decision.reason));if(r.scores)box.append(node('p',`基线 ${r.scores.baseline_passes}/${r.scores.tasks_per_arm} · 候选 ${r.scores.candidate_passes}/${r.scores.tasks_per_arm}`));if(r.state==='promoted'){const b=node('button','回滚此次晋升');b.onclick=async()=>{try{await api('evolution/rollback',{id:r.id});await loadEvolution()}catch(e){$('evo-message').textContent=e.message}};box.append(b)}if(r.reason||r.last_error)box.append(node('p',r.reason||r.last_error));const timeline=node('details');timeline.append(node('summary','执行时间线 · '+r.timeline.length+' 个事件'));for(const t of r.timeline){const e=node('div',undefined,'event');e.append(node('strong',t.event),node('small',new Date(t.time).toLocaleString(uiLanguage)));timeline.append(e)}box.append(timeline);const tasks=node('div',undefined,'evolution-task-pairs');for(const slug of new Set(r.trials.map(t=>t.slug))){const pair=node('div',undefined,'evolution-task-pair');for(const role of ['baseline','candidate']){const t=r.trials.find(t=>t.slug===slug&&t.role===role);if(!t){pair.append(node('div',role+' · 暂无任务','notice'));continue}const header=node('div',undefined,'trial-header'),meta=node('div',undefined,'trial-meta'),status=t.terminal_state||(r.state==='cancelled'?'cancelled':'pending'),badge=!t.terminal_state&&status==='pending'?node('span','等待 / 执行中','status wait'):statusBadge(status);meta.append(node('span',t.role==='baseline'?'基线版本':'候选版本','trial-role'),badge);const title=node('h4',operatorName(t.slug,r.task_titles?.[t.slug])),b=node('button','打开执行会话 ↗','trial-session');b.onclick=()=>{location.hash='#execution-engine';connectPanel(t.task_id)};header.append(meta,title,b);pair.append(analysisCell(t.task_id,header))}tasks.append(pair)}box.append(tasks);if(!['promoted','rejected','failed','cancelled','inconclusive'].includes(r.state)){const b=node('button','停止演进');b.onclick=async()=>{try{await api('evolution/cancel',{id:r.id});await loadEvolution()}catch(e){$('evo-message').textContent=e.message}};box.append(b)}box.append(sourceEvidence(r));const heading=box.querySelector('h3');const result=node('div',undefined,'evo-result');result.append(node('p',evolutionSummary(r)));const latest=r.development?.activities?.at(-1);if(latest)result.append(node('p','最近开发活动：'+developmentActivityText(latest)+' · 更新于 '+new Date(latest.time).toLocaleString(uiLanguage)));else if(r.development)result.append(node('p','最近开发活动：暂无记录'));result.append(node('p','候选 '+Number(!!r.candidate)+'/1 · 已启动任务 '+r.trials.length+'/'+(2*r.slugs.length)+(r.policy.hardware?.protocol==='native-cycle'?' · 原生流程 '+r.trials.filter(t=>t.report_status).length+'/'+(2*r.slugs.length):'')));if(r.policy.hardware){result.append(node('p','当前任务算子：'+r.slugs.map(operatorName).join('、')))}if(r.paired_evidence_issue){result.append(node('p',r.paired_evidence_issue))}else if(r.decision?.schema==='precision-benchmark'){
  const d=r.decision, fmt=formatBenchmarkScore;
  result.append(node('p',benchmarkSummary(d)));
- for(const [key,label] of [['design','用例设计 D'],['discovery','异常发现 F'],['judgment','结果判读 J'],['independent','独立算子']]){if(d.breakdown)result.append(node('p',label+' '+fmt(d.breakdown.baseline?.[key])+' → '+fmt(d.breakdown.candidate?.[key])))}
+ if('efficiency_gain' in d)result.append(node('p','效率增益（加权前） '+fmt(d.efficiency_gain)+' · 对称死区 ±'+d.efficiency_deadband+' 分'));
+ for(const [key,label] of [['design','用例设计 D'],['discovery','异常发现 F'],['judgment','结果判读 J'],['fixed','固定验证算子能力分'],['independent','独立验证算子平均分']]){if(d.breakdown)result.append(node('p',label+' '+fmt(d.breakdown.baseline?.[key])+' → '+fmt(d.breakdown.candidate?.[key])))}
  for(const p of d.pairs){
   result.append(node('p',operatorName(p.slug)+' · 能力 '+fmt(p.baseline.score)+' → '+fmt(p.candidate.score)));
   if(p.mandatory){
-   if('e' in p)result.append(node('small','本题效率分 '+fmt(p.e)+' '));
+   if('e' in p)result.append(node('small','本题实测效率分 '+fmt(p.e)+' '));
+   if('efficiency_delta' in p)result.append(node('small','计入两题平均的效率增量 '+fmt(p.efficiency_delta)+' '));
+   for(const reason of p.efficiency_limits||[])result.append(node('small',reason+'，本题仅保留非正效率增量。 '));
    for(const [key,label] of [['card_hours','NPU 卡时'],['case_count','用例数'],['retries','自身重试次数'],['queue_seconds','排队秒数']]){
     result.append(node('small',label+' '+fmt(p.baseline[key])+' → '+fmt(p.candidate[key])+' '));
    }
@@ -810,17 +881,16 @@ loadEvolution().catch(()=>{});
 let auditVersions=[],auditSelected=null;
 
 let dashboardAgent='';
-function businessState(snapshot){return {...snapshot,agents:snapshot.agents.filter(a=>a.id!=='demo'),tasks:snapshot.tasks.filter(t=>t.agent_id!=='demo'),versions:snapshot.versions.filter(v=>snapshot.agents.some(a=>a.id!=='demo'&&a.id===versionAgent(v)))}}
-function versionAgent(v){return v.agent_id||(typeof v.body==='string'?JSON.parse(v.body):v.body)?.agent_id}
+function businessState(snapshot){return {...snapshot,agents:snapshot.agents.filter(a=>a.id!=='demo'),tasks:snapshot.tasks.filter(t=>t.agent_id!=='demo'),versions:snapshot.versions.filter(v=>snapshot.agents.some(a=>a.id!=='demo'&&a.id===v.agent_id))}}
 function populateAgentFilter(id,agents){const select=$(id),value=select.value;select.replaceChildren();option(select,'','全部 Agents');for(const a of agents)option(select,a.id,a.name+(!a.available&&a.available!==undefined?'（未接入）':''));if([...select.options].some(o=>o.value===value))select.value=value}
 function renderAgentCards(){const cards=$('agent-cards');cards.replaceChildren();for(const a of [{id:'',name:'全部 Agents',available:true},...state.agents]){const card=node('button'),title=node('span',a.name,'task-name');card.type='button';card.setAttribute('aria-pressed',String(dashboardAgent===a.id));card.append(title,node('span',a.id?(a.available?'已接入':'未接入'):'全部任务','status '+(a.available?'good':'')));card.onclick=()=>selectDashboardAgent(a.id);cards.append(card)}}
-function selectDashboardAgent(id){dashboardAgent=id;renderAgentCards();renderOverview();const task=state.tasks.find(t=>t.id===selected);if(task&&id&&task.agent_id!==id){selected=null;for(const key of ['detail-status','timeline','detail'])$(key).replaceChildren();$('summary').replaceChildren(node('p','选择左侧任务，查看执行轨迹。','empty'))}if(id&&state.agents.some(a=>a.id===id&&a.available)){$('task-agent').value=id;loadAgentCatalog().catch(e=>$('message').textContent=e.message)}}
+function selectDashboardAgent(id){dashboardAgent=id;renderAgentCards();renderOverview();const task=state.tasks.find(t=>t.id===selected);if(task&&id&&task.agent_id!==id){selected=null;for(const key of ['detail-status','timeline','detail'])$(key).replaceChildren();$('summary').replaceChildren(node('p','选择左侧任务，查看执行轨迹。','empty'))}if(id&&state.agents.some(a=>a.id===id&&a.available)){$('task-agent').value=id;loadAgentCatalog().catch(e=>showPageMessage(e.message))}}
 $('version-agent').onchange=renderVersions;
 $('panel-agent').onchange=()=>{filterPanelTasks();const row=[...$('panel-tasks').children].find(li=>li.querySelector('button').dataset.id===panelTask);if(panelTask&&$('panel-agent').value&&(!row||row.dataset.agent!==$('panel-agent').value)){panelDrafts.set(panelTask,$('panel-input').value);panelTask='';panelData=null;panelConnecting=false;++panelRequest;['panel-input','panel-send','panel-stop'].forEach(id=>$(id).disabled=true);$('panel-input').value='';$('panel-feedback').textContent='';$('panel-context').textContent='';$('panel-messages').replaceChildren(node('p','请选择当前 Agent 的任务','empty'));markPanelTask()}};
 
 const evolutionStages={development:'候选开发',evaluation:'评测验收'};
 const evolutionLabels={development_reconnecting:'连接恢复中',development_preparing:'正在准备开发工作区',native_cell:'对照任务执行中',native_evaluation:'证据核验中',planned:'待执行',development_ready:'候选开发就绪',development_feedback_ready:'正在自动反馈验收问题',development_starting:'连接开发会话',development_unknown:'开发请求待核实',developing:'候选开发中',evaluating:'准备对照任务',promoted:'已晋升',rejected:'未晋升',inconclusive:'无结论',failed:'失败',cancelled:'已取消',cancelling:'取消中'};
-async function loadVersions(){const d=await api('versions');auditVersions=d.versions.filter(v=>versionAgent(v)!=='demo');populateAgentFilter('version-agent',state?.agents||[...new Map(auditVersions.map(v=>[versionAgent(v),{id:versionAgent(v),name:v.agent_name||versionAgent(v)}])).values()]);
+async function loadVersions(){const d=await api('versions');auditVersions=d.versions.filter(v=>v.agent_id!=='demo');populateAgentFilter('version-agent',state?.agents||[...new Map(auditVersions.map(v=>[v.agent_id,{id:v.agent_id,name:v.agent_name||v.agent_id}])).values()]);
  const [page,query]=location.hash.split('?');
  const target=page==='#version-panel'&&new URLSearchParams(query).get('version');
  if(target){$('version-agent').value='';auditSelected=target}
@@ -835,7 +905,7 @@ async function loadVersions(){const d=await api('versions');auditVersions=d.vers
   }
  }
 }
-function renderVersions(){const visible=auditVersions.filter(v=>!$('version-agent').value||versionAgent(v)===$('version-agent').value);$('versions').replaceChildren();for(const v of visible){const li=node('li'),b=node('button',`${v.parent?v.parent.slice(0,8):'ROOT'} → ${v.id.slice(0,8)} · ${v.agent_name} · ${v.adopted?'当前采用':'未采用'}`);b.dataset.version=v.id;b.onclick=()=>showVersion(v.id);li.append(b);$('versions').append(li)}if(visible.length)showVersion(visible.some(v=>v.id===auditSelected)?auditSelected:visible[0].id);else {auditSelected=null;$('versions').append(node('p','该 Agent 暂无版本','empty'));$('version-detail').replaceChildren(node('p','当前范围没有可审计的版本'))}}
+function renderVersions(){const visible=auditVersions.filter(v=>!$('version-agent').value||v.agent_id===$('version-agent').value);$('versions').replaceChildren();for(const v of visible){const li=node('li'),b=node('button',`${v.parent?v.parent.slice(0,8):'ROOT'} → ${v.id.slice(0,8)} · ${v.agent_name} · ${v.adopted?'当前采用':'当前未采用'}`);b.dataset.version=v.id;b.onclick=()=>showVersion(v.id);li.append(b);$('versions').append(li)}if(visible.length)showVersion(visible.some(v=>v.id===auditSelected)?auditSelected:visible[0].id);else {auditSelected=null;$('versions').append(node('p','该 Agent 暂无版本','empty'));$('version-detail').replaceChildren(node('p','当前范围没有可审计的版本'))}}
 function auditSection(container,label,expanded=true){
  const section=node('details',undefined,'audit-section');
  const title=node('summary');
@@ -853,7 +923,6 @@ function showVersion(id){auditSelected=id;document.querySelectorAll('#versions b
  }
  const evaluations=auditSection(box,'关联评测验收记录',false);if(!v.evaluations.length)evaluations.append(node('p','暂无关联自主对照记录'));for(const e of v.evaluations){const card=node('article');card.append(node('p',e.id+' · '+e.roles.map(x=>x==='baseline'?'基线':'候选').join('/')+' · '+(evolutionLabels[e.state]||e.state)),node('small','评价器：'+e.evaluator_id));if(e.decision)card.append(node('p',benchmarkSummary(e.decision)));else if(e.scores)card.append(node('p',`基线 ${e.scores.baseline_passes}/${e.scores.tasks_per_arm} · 候选 ${e.scores.candidate_passes}/${e.scores.tasks_per_arm}`));const tasks=node('div',undefined,'audit-task-options');for(const t of e.trials){const b=node('button',operatorName(t.slug,t.title)+' · '+(taskStateLabel(t.terminal_state)||(e.state==='cancelled'?'已取消':'待完成')));b.onclick=()=>{location.hash='#execution-engine';connectPanel(t.task_id)};tasks.append(b)}card.append(tasks);evaluations.append(card)}}
 $('versions-refresh').onclick=()=>loadVersions().catch(e=>$('version-detail').textContent=e.message);
-loadVersions().catch(e=>$('version-detail').textContent=e.message);
 
 let evolutionChoices=null,choicesLoading=false;
 
@@ -866,7 +935,7 @@ function evaluationSelection(){
 }
 function refreshIndependentOptions(initial=false, preferred){
  const {sources,independent}=evaluationSelection();
- const diagnosis=new Set(sources.map(t=>t.slug));
+ const diagnosis=new Set(sources.flatMap(t=>t.independent_exclusions||[t.slug]));
  const list=$('evo-slugs');
  list.replaceChildren();
  for(const slug of evolutionChoices.pool){
@@ -906,8 +975,8 @@ function renderSelection(){
  if(evolutionChoices.benchmark_ready===false){
   summary.append(node('span',evolutionChoices.reason));
  }else if(evolutionChoices.benchmark_fixed){
-  const fixedNames=Object.values(evolutionChoices.benchmark_fixed).flat().map(slug=>slug.replace(/^ops-.+?-v[0-9]+-(?=aclnn)/,''));
-  if(fixedNames.length)summary.append(node('span','固定算子任务：'+fixedNames.join('、')));
+  const fixedNames=evolutionChoices.benchmark_fixed.map(slug=>slug.replace(/^ops-.+?-v[0-9]+-(?=aclnn)/,''));
+  if(fixedNames.length)summary.append(node('span','固定验证算子：'+fixedNames.join('、')));
  }
 
  $('evo-start').disabled=busy||!evolutionStatusKnown||choicesLoading||!!invalid||independent.length<1||independent.length>2||!$('evo-goal').value.trim();

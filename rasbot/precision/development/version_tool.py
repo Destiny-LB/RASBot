@@ -12,7 +12,6 @@ for p in sorted(candidate.rglob('*')):
     if p.is_file() and '__pycache__' not in p.parts:
         files[p.relative_to(candidate).as_posix()]=hashlib.sha256(p.read_bytes()).hexdigest()
 version=hashlib.sha256(json.dumps(files,sort_keys=True,separators=(',',':')).encode('utf8')).hexdigest()
-(root/'reviewed-version.json').write_text(json.dumps({'version':version,'file_hashes':files},indent=2),encoding='utf8')
 print(version)
 '''
 

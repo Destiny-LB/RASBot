@@ -32,6 +32,8 @@ def prompt(evo, run):
         '任务版本及 matches_development_baseline 在下方诊断材料列表中查看，不要到源码快照或平台运行记录中猜测这些字段。'
         '本次开发目录中的 context.json 是平台持续写入的会话观察记录，不属于所选历史任务的执行证据，也不是任务配置，不需要读取；索引明确引用的历史会话记录仍可用于诊断。'
         f'历史演进经验索引：{history}。按需查阅以往尝试的目标、改动、结果和开发目录。'
+        '有正式 Benchmark 评分的历史条目通过 scorecard_path 指向只读成绩单。开发器和检查器均可按需读取，'
+        '对照当轮基线与候选的分题得失、卡时、红线和缺失证据，自主判断与本轮目标的关系。'
         '创建开发器和检查器时，向两者传递本轮改进目标、历史任务证据索引及历史演进经验索引的确切路径。'
         '诊断来自选定的历史运行，version 是当时的实际版本；matches_development_baseline 为 false 时须对照当前源码核实问题是否仍存在，不能将历史失败直接归因于当前版本。\n' +
         adapter.development_prompt(dev) + '\n诊断材料：' + json.dumps(run['evidence'], ensure_ascii=False) +
@@ -40,12 +42,13 @@ def prompt(evo, run):
 
 
 
-def source_version(files):
+def version_from_hashes(file_hashes):
     import hashlib
-    return hashlib.sha256(json.dumps(hashes(files), sort_keys=True, separators=(',', ':')).encode('utf8')).hexdigest()
+    manifest = json.dumps(file_hashes, sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(manifest.encode('utf8')).hexdigest()
 
 
-def validate_delivery(report, files, context=None):
+def validate_delivery(report, expected_version):
     """Validate delivery version consistency, not review execution or test sufficiency."""
     result = json.loads(report.strip())
     if not isinstance(result, dict): raise ValueError('交付必须是 JSON 对象')
@@ -55,7 +58,7 @@ def validate_delivery(report, files, context=None):
     review = result.get('review')
     if not isinstance(review, dict) or review.get('status') != 'passed' or not isinstance(review.get('findings'), str) or not review['findings'].strip():
         raise ValueError('缺少检查通过结论和依据')
-    if review.get('version') != source_version(files):
+    if review.get('version') != expected_version:
         raise ValueError('检查版本与交付源码不一致')
     return result
 
@@ -205,7 +208,7 @@ def advance(evo, run):
         if not evo.unchanged(run): raise ValueError('固定的评价器或任务资产发生变化，必须恢复原样')
         file_hashes = hashes(files)
         dev['source_changes'] = adapter.observe_development(dev, file_hashes)
-        delivery = validate_delivery(dev['last_report'], files, context)
+        delivery = validate_delivery(dev['last_report'], version_from_hashes(file_hashes))
     except (ValueError, OSError, TypeError) as error:
         dev['delivery_feedback'] = str(error)
         dev['rejected_context_digest'] = context_digest(context)

@@ -3,7 +3,6 @@ import logging
 import base64
 import ctypes
 import os
-import json
 import sqlite3
 from .engines.catalog import DEFAULT_ENGINE, ENGINES, installed
 import threading
@@ -47,16 +46,15 @@ class Settings:
 
     def blocker(self):
         from .task_management.states import TASK_STATES
-        from .evolution.runner import TERMINAL
+        from .evolution.states import active_runs
         with self.store.connect() as c:
             for row in c.execute('SELECT id,state FROM tasks'):
                 if TASK_STATES.get(row['state']) not in ('succeeded','failed','cancelled'):
                     return '任务 '+row['id']+' 尚未结束'
             if c.execute("SELECT 1 FROM sqlite_master WHERE name='evolution_runs'").fetchone():
-                for row in c.execute('SELECT body FROM evolution_runs'):
-                    run = json.loads(row[0])
-                    if run['state'] not in TERMINAL:
-                        return '演进任务 '+run['id']+' 尚未结束'
+                run = active_runs(c).fetchone()
+                if run:
+                    return '演进任务 '+run['id']+' 尚未结束'
         for check in self.environment_blockers:
             reason = check()
             if reason:
@@ -173,16 +171,25 @@ class Settings:
         return ENGINES[self.selected].label if self.selected else ''
 
     def public(self, *, refresh=False, include_models=False):
-        from .engines.models import model_selection
+        from .engines.models import model_preferences
         with self.lock:
             if refresh:
                 self.discover()
+            prefs = model_preferences(self.store, self.selected)
+            model = prefs.get('model')
             result = {
                 'engine_id': self.selected,
                 'engines': [{'id': key, 'label': spec.label, 'available': key in self.catalogs}
                             for key, spec in ENGINES.items()],
-                'blocked': self.blocker(), 'model': model_selection(self.store, self.selected),
+                'blocked': self.blocker(), 'model': model, 'reasoning_effort': prefs.get('reasoning_effort'),
             }
             if include_models:
                 result['models'] = self.catalogs.get(self.selected, [])
+                result['reasoning_options'] = []
+                if result['models'] and (model is None or any(
+                        all(m.get(k) == model.get(k) for k in ('id', 'providerID')) for m in result['models'])):
+                    try:
+                        result['reasoning_options'] = self.client().reasoning_options(model)
+                    except (ValueError, RuntimeError, OSError) as error:
+                        result['reasoning_error'] = str(error)
             return result

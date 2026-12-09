@@ -85,8 +85,9 @@ class EngineSelectionTests(unittest.TestCase):
 
     def test_active_evolution_task_blocks_switch_between_tasks(self):
         with self.store.connect() as c:
-            c.execute('CREATE TABLE evolution_runs(body TEXT)')
-            c.execute('INSERT INTO evolution_runs VALUES(?)',(json.dumps({'id':'evolution-task','state':'planned'}),))
+            c.execute('CREATE TABLE evolution_runs(id TEXT PRIMARY KEY, body TEXT, created TEXT)')
+            c.execute('INSERT INTO evolution_runs VALUES(?,?,?)',
+                      ('evolution-task', json.dumps({'agent_id':'precision','state':'planned'}), 'now'))
         with self.assertRaisesRegex(ValueError,'evolution-task'):
             self.settings.select(self.engine,'opencode')
         self.assertEqual(self.settings.selected,'dsh')

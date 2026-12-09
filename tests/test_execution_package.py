@@ -1,7 +1,6 @@
-from pathlib import Path
 import unittest
 
-from rasbot.precision.package import validate_files, materialize, intact
+from rasbot.precision.package import validate_files
 
 
 class PackageTests(unittest.TestCase):
@@ -12,12 +11,3 @@ class PackageTests(unittest.TestCase):
                            ('../escape.md', 'changed')]:
             with self.subTest(name=name), self.assertRaises(ValueError):
                 validate_files({name: code})
-
-    def test_materialization_and_tamper_detection(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as root:
-            target = Path(root) / 'package'
-            expected = materialize(target, {'scripts/generation/helper.py': 'print(1)\n'})
-            self.assertTrue(intact(target, expected))
-            (target / 'scripts/generation/helper.py').write_text('print(2)')
-            self.assertFalse(intact(target, expected))

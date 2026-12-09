@@ -1,7 +1,29 @@
 """Versioned execution sources, separate from the platform's trusted evaluator."""
 import hashlib
+import os
+import shutil
 from pathlib import Path, PurePosixPath
 from rasbot import source_package as package
+
+
+def git_executable():
+    executable = shutil.which('git')
+    if executable:
+        return executable
+    if os.name == 'nt':
+        import winreg
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+                try:
+                    with winreg.OpenKey(hive, r'SOFTWARE\GitForWindows', 0, winreg.KEY_READ | view) as key:
+                        location, _ = winreg.QueryValueEx(key, 'InstallPath')
+                except OSError:
+                    continue
+                if isinstance(location, str) and Path(location).is_absolute():
+                    git = Path(location) / 'cmd' / 'git.exe'
+                    if git.is_file():
+                        return str(git)
+    raise ValueError('RASBot 找不到 Git，无法读取 PrecisionTesting 仓库。请安装 Git 或将其加入启动 RASBot 的进程 PATH。')
 
 
 SCOPE = 'precision-generation-toolchain'
@@ -72,66 +94,3 @@ hashes = package.hashes
 def materialize(root, files):
     validate_files(files)
     return package.materialize(root, files)
-
-
-def materialize_references(root, repo, slug=None):
-    """Runtime dependencies are fixed references, never candidate-editable sources."""
-    references = {}
-    if slug is not None:
-        if not isinstance(slug, str) or Path(slug).name != slug or '/' in slug or '\\' in slug or slug in ('.', '..'):
-            raise ValueError('Invalid reference task slug')
-        folder = Path(repo) / 'tasks' / slug / '02_atk_run/atk_runnable'
-        if not folder.is_dir() and (Path(root) / 'scripts/prepare_atk_submission.py').is_file():
-            raise ValueError('Required runnable reference is missing')
-        for file in folder.rglob('*'):
-            if file.is_symlink() or (hasattr(file, 'is_junction') and file.is_junction()):
-                raise ValueError('Linked reference rejected')
-            if file.is_file() and '__pycache__' not in file.parts and file.suffix != '.pyc':
-                name = file.relative_to(repo).as_posix()
-                references[name] = file.read_bytes()
-        # Supply the selected operator's fixed assets alongside the version's sources.
-        for name in (f'tasks/{slug}/02_atk_run/atk_run_config.json', f'prompts/{slug}.md'):
-            path = Path(repo).resolve() / name
-            if path.is_file() and not editable(name):
-                if path.resolve() != path:
-                    raise ValueError('Linked reference rejected')
-                references[name] = path.read_bytes()
-    source = Path(repo) / 'docs/trigger_library.md'
-    if not source.is_file():
-        if (Path(root) / 'scripts/verify_trigger_coverage.py').is_file():
-            raise ValueError('Required trigger library reference is missing')
-        return package.materialize_references(root, references)
-    if not (Path(root)/'docs/trigger_library.md').exists():
-        references['docs/trigger_library.md'] = source.read_bytes()
-    return package.materialize_references(root, references)
-
-
-def references_intact(root, expected):
-    root=Path(root)
-    try:
-        actual={}
-        for folder in ('docs','tasks','prompts'):
-            if package.linked(root/folder):return False
-            for p in (root/folder).rglob('*'):
-                if package.linked(p):return False
-                if p.is_file():
-                    name=p.relative_to(root).as_posix()
-                    if name in expected:actual[name]=hashlib.sha256(p.read_bytes()).hexdigest()
-        return actual==expected
-    except OSError:return False
-
-
-def intact(root, expected, references=()):
-    root=Path(root)
-    if not root.is_dir() or package.linked(root):return False
-    try:
-        actual={}
-        for p in root.rglob('*'):
-            if package.linked(p):return False
-            if not p.is_file() or '__pycache__' in p.parts:continue
-            name=p.relative_to(root).as_posix()
-            if name.startswith('tasks/') or name in references:continue
-            if name=='docs/trigger_library.md' and name not in expected:continue
-            actual[name]=hashlib.sha256(p.read_bytes()).hexdigest()
-        return actual==expected
-    except OSError:return False

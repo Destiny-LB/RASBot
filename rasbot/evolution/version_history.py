@@ -2,6 +2,8 @@
 import difflib
 import json
 
+from rasbot.precision.benchmark.catalog import SCHEMA as PRECISION_BENCHMARK
+
 
 def compare_sources(previous, current, snapshot):
     if snapshot:
@@ -38,7 +40,7 @@ def version_history(store, adopted_by_agent, runs):
                               created=run['created'], trials=[
                                   {k: t[k] for k in ('task_id', 'role', 'slug', 'terminal_state') if k in t}
                                   for t in run['trials'] if t['role'] in roles])
-            if decision.get('benchmark_schema'):
+            if decision.get('schema') == PRECISION_BENCHMARK:
                 evaluation['decision'] = {key: decision[key] for key in ('q', 'e', 'g')}
             elif run.get('scores'):
                 evaluation['scores'] = run['scores']

@@ -8,7 +8,7 @@ from rasbot.evolution import evaluation
 from .. import promotion
 from ..benchmark import scoring
 from . import verification
-from ..selection import pool, recommend, start_pool
+from ..selection import pool, recommend
 
 from ..execution.inputs import PrecisionExecutionInputs
 from ..execution.workflow import execution_result
@@ -138,9 +138,9 @@ states = {'native_cell', 'native_evaluation'}
 evaluator_modules = ('task_management/analysis.py',) + tuple(
     f'precision/{name}.py' for name in (
         '__init__', 'agent', 'analysis', 'evaluation_policy', 'package',
-        'promotion', 'promotion_evidence', 'quality',
+        'promotion', 'quality',
         'benchmark/__init__', 'benchmark/catalog', 'benchmark/capability',
-        'benchmark/efficiency', 'benchmark/rubric', 'benchmark/design', 'benchmark/report_claims', 'benchmark/scoring',
+        'benchmark/efficiency', 'benchmark/rubric', 'benchmark/structural', 'benchmark/design', 'benchmark/report_claims', 'benchmark/scoring',
         'evaluation/__init__', 'evaluation/protocol', 'evaluation/verification',
         'evaluation/native_metrics', 'evaluation/tensor_outputs', 'evaluation/submitted_input', 'evaluation/provenance', 'evaluation/worker', 'evaluation/evidence', 'benchmark/observations',
         'development/__init__', 'development/diagnostics', 'development/risk_profile',
@@ -169,25 +169,24 @@ def promotion_valid(run):
 def initialize(evo, run):
     root = Path(run['root'])
     paths = [freeze_trial_inputs(evo.runtime.repo, root, slug) for slug in run['slugs']]
-    from ..benchmark.rubric import derive
+    from ..benchmark.catalog import independent_points
     from rasbot.core import _io_path
     for task in run['benchmark']['tasks']:
         if not task['mandatory']:
             slug = task['slug']
-            task['semantic_points'] = derive(_io_path(root / 'fixed' / slug / 'tasks' / slug))
+            task['semantic_points'] = independent_points(_io_path(root / 'fixed' / slug / 'tasks' / slug))
+            if not task['semantic_points']:
+                raise ValueError(f'冻结接口与独立题评分规则不匹配：{slug}')
     paths.append(evo.store.root / 'hardware.json')
-    from ..benchmark.catalog import path
-    paths.append(path(evo.store))
     for path in paths:
         run['assets'][str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
     run['policy']['hardware'] = {'protocol': 'native-cycle'}
     run.update(state='planned', stage='development')
 
 def validate_selection(slugs, source_ids):
-    if not isinstance(source_ids, list) or not source_ids or len(set(source_ids)) != len(source_ids):
+    if (not isinstance(source_ids, list) or not source_ids or not all(isinstance(s, str) for s in source_ids)
+            or len(set(source_ids)) != len(source_ids)):
         raise ValueError('请选择要诊断的已结束历史任务')
-    if not isinstance(slugs, list) or len(slugs) < 1 or len(set(slugs)) != len(slugs):
-        raise ValueError('请选择要诊断的历史任务，以及至少一个与这些任务算子不同的独立验证算子。')
 
 def stop_evaluation(evo, trial):
     from .worker import stop
@@ -195,6 +194,6 @@ def stop_evaluation(evo, trial):
 
 
 def plan_benchmark(evo, independent, diagnosis):
-    from ..benchmark.catalog import load, select
+    from ..benchmark.catalog import select
     agent = evo.runtime.registry.get('precision')
-    return select(load(evo.store), independent, diagnosis, agent.catalog())
+    return select(independent, diagnosis, agent.catalog(), evo.runtime.repo)
