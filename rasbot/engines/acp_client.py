@@ -6,7 +6,17 @@ import threading
 import time
 from pathlib import Path
 from .acp_transport import RequestUnconfirmed
-from .contract import PromptNotSent, PromptUnconfirmed
+from .contract import PromptNotSent, PromptUnconfirmed, turn_receipt
+
+
+def effort_option(response):
+    return next((o for o in response.get('configOptions', [])
+                 if o.get('category') == 'thought_level' and o.get('type') == 'select'), {})
+
+
+def choices(option):
+    return [{'value': item['value'], 'name': item.get('name', item['value'])}
+            for group in option.get('options', []) for item in group.get('options', [group])]
 
 
 class AcpClient:
@@ -15,6 +25,9 @@ class AcpClient:
     def start_transport(self):
         raise NotImplementedError
 
+    def prepare_execution_directory(self, directory):
+        pass
+
     def __init__(self, root, instance):
         self.root = root
         self.url = self.engine_id + ':' + instance.resolve().as_posix()
@@ -22,6 +35,7 @@ class AcpClient:
         self.transport = None
         self.active = set()
         self.model_options = None
+        self.efforts_by_model = {}
         self.start_lock = threading.Lock()
         self.release_lock = threading.Lock()
         self.receipt_lock = threading.Lock()
@@ -40,6 +54,7 @@ class AcpClient:
             self.transport = self.start_transport()
             self.active.clear()
             self.model_options = None
+            self.efforts_by_model.clear()
 
     def stop(self):
         if self.transport:
@@ -160,6 +175,8 @@ class AcpClient:
             self.close_session(sid)
             raise
         self.model_options = next((v for v in r.get('configOptions',[]) if v.get('category')=='model' or v.get('id')=='model'),None)
+        if self.model_options:
+            self.efforts_by_model[self.model_options.get('currentValue')] = choices(effort_option(r))
         return sid
 
     def context(self, sid):
@@ -268,10 +285,9 @@ class AcpClient:
             if messages[index]['type'] == 'user':
                 turn = messages[index:]
                 # A late progress notification cannot revoke a confirmed prompt reply.
-                for end in range(len(turn) - 1, 0, -1):
-                    message = turn[end]
-                    if message['type'] == 'idle' and message.get('outcome') in ('succeeded', 'interrupted', 'failed'):
-                        return message['outcome'], turn[:end + 1]
+                receipt = turn_receipt(turn)
+                if receipt and receipt.get('outcome') in ('succeeded', 'interrupted', 'failed'):
+                    return receipt['outcome'], turn[:turn.index(receipt) + 1]
                 return 'unknown', turn
         return 'unknown', []
 
@@ -292,7 +308,8 @@ class AcpClient:
         if not users:
             return 'unseen'
         turn = context[users[-1]+1:]
-        return turn[-1].get('outcome', 'unknown') if turn and turn[-1].get('type') == 'idle' else 'running'
+        receipt = turn_receipt(turn)
+        return receipt.get('outcome', 'unknown') if receipt else 'running'
 
     def send_prompt(self, sid, text) -> None:
         try:
@@ -328,11 +345,23 @@ class AcpClient:
             self.close_session(sid)
             self.forget(sid)
         opt = self.model_options or {}
-        values = []
-        for group in opt.get('options',[]):
-            for v in group.get('options',[group]):
-                values.append({**self.model_identity(v['value']), 'name':v.get('name', v['value'])})
+        values = [{**self.model_identity(v['value']), 'name': v['name']} for v in choices(opt)]
         return opt.get('currentValue'),values
+
+    def reasoning_options(self, model):
+        value = self.model_value(model) if model else self.catalog()[0]
+        if value not in self.efforts_by_model:
+            workspace = self.root / (self.engine_id + '-model-catalog')
+            workspace.mkdir(exist_ok=True)
+            sid = self.open_session(workspace)
+            try:
+                response = self.transport.call('session/set_config_option',
+                    dict(sessionId=sid, configId='model', value=value))
+                self.efforts_by_model[value] = choices(effort_option(response))
+            finally:
+                self.close_session(sid)
+                self.forget(sid)
+        return self.efforts_by_model[value]
 
     def close_session(self,sid, *, fallback_cwd=None):
         if not self.session(sid)[1]:
@@ -417,7 +446,15 @@ class AcpClient:
 
     def set_model(self,sid,model):
         self.resume(sid)
-        self.transport.call('session/set_config_option',dict(sessionId=sid,configId='model',value=self.model_value(model)))
+        response = self.transport.call('session/set_config_option',dict(sessionId=sid,configId='model',value=self.model_value(model)))
+        effort = model.get('reasoning_effort')
+        if effort is not None:
+            option = effort_option(response)
+            if effort not in {v['value'] for v in choices(option)}:
+                raise ValueError('当前会话的模型不支持所选推理强度')
+            updated = self.transport.call('session/set_config_option', dict(sessionId=sid, configId=option['id'], value=effort))
+            if effort_option(updated).get('currentValue') != effort:
+                raise ValueError('执行引擎未确认所选推理强度')
 
 
 class AcpEngine:

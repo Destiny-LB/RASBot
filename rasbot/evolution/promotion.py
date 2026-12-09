@@ -13,10 +13,10 @@ def adopt(c, run, fallback):
     )
     if intervened:
         run.update(state='inconclusive', reason='演进试验存在人工会话干预')
-        run['decision'] = {'state': run['state'], 'reason': run['reason']}
+        run.setdefault('decision', {}).update(state=run['state'], reason=run['reason'])
     elif actual != run['baseline']:
         run.update(state='inconclusive', reason='Adopted version changed during experiment; promotion requires fresh comparison')
-        run['decision'] = {'state': 'inconclusive', 'reason': run['reason']}
+        run.setdefault('decision', {}).update(state=run['state'], reason=run['reason'])
     else:
         run['previous_champion'] = current[0] if current else None
         c.execute('INSERT INTO champions VALUES(?,?) ON CONFLICT(domain) DO UPDATE SET version=excluded.version', (agent, run['candidate']))

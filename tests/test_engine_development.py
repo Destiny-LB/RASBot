@@ -1,27 +1,23 @@
-from rasbot.evolution.engine_development import source_version
 import json
 import unittest
-from rasbot.evolution.engine_development import validate_delivery
+from rasbot.evolution.engine_development import validate_delivery, version_from_hashes
 from rasbot.source_package import hashes
 
 class DeliveryTests(unittest.TestCase):
     def setUp(self):
-        self.files = {'scripts/test.py':'print(1)'}
-        self.report = {'status':'completed','developer_id':'dev','checker_id':'check',
-            'review':{'status':'passed','findings':'tested boundary','version':source_version(self.files)},
-            'delegation_tool_ids':['call1']}
-        self.context = [{'content':[{'type':'tool','name':'Task','toolCallId':'call1','state':{'status':'completed'}}]}]
-    def test_accepts_linked_delivery(self):
-        self.assertEqual(validate_delivery(json.dumps(self.report), self.files, self.context), self.report)
+        self.report = {'status':'completed', 'review':{'status':'passed','findings':'tested boundary','version':'v1'}}
+    def test_accepts_review_and_matching_version(self):
+        self.assertEqual(validate_delivery(json.dumps(self.report), 'v1'), self.report)
     def test_rejects_wrong_version(self):
         with self.assertRaisesRegex(ValueError,'版本'):
-            validate_delivery(json.dumps(self.report), {'scripts/test.py':'print(2)'}, self.context)
-    def test_does_not_require_role_identifiers_or_tool_names(self):
-        self.report.pop('developer_id'); self.report.pop('checker_id'); self.report.pop('delegation_tool_ids')
-        self.assertEqual(validate_delivery(json.dumps(self.report), self.files), self.report)
+            validate_delivery(json.dumps(self.report), 'v2')
+    def test_requires_review_findings(self):
+        del self.report['review']['findings']
+        with self.assertRaisesRegex(ValueError, '依据'):
+            validate_delivery(json.dumps(self.report), 'v1')
     def test_blocked_does_not_require_delivery(self):
         with self.assertRaisesRegex(ValueError,'unavailable'):
-            validate_delivery(json.dumps({'status':'blocked','findings':'unavailable'}), self.files, [])
+            validate_delivery(json.dumps({'status':'blocked','findings':'unavailable'}), 'v1')
 
 class EngineFlowTests(unittest.TestCase):
     def setUp(self):
@@ -50,11 +46,11 @@ class EngineFlowTests(unittest.TestCase):
         history = Path(dev['history_index'])
         self.assertEqual(json.loads(history.read_text(encoding='utf8')), [])
         self.assertIn(str(history), self.client.send_prompt.call_args.args[1])
+        self.assertIn('scorecard_path', self.client.send_prompt.call_args.args[1])
         (Path(dev['package'])/'scripts/generation/helper.py').write_text('print(23)')
         adapter=self.runtime.registry.get('precision')
-        report={'status':'completed','developer_id':'dev','checker_id':'checker',
-                'review':{'status':'passed','findings':'independent review','version':source_version(adapter.collect_development(dev))},
-                'delegation_tool_ids':['child-call']}
+        version = version_from_hashes(hashes(adapter.collect_development(dev)))
+        report={'status':'completed','review':{'status':'passed','findings':'independent review','version':version}}
         self.client.session_context.return_value=[{'type':'assistant','content':[
             {'type':'tool','name':'Task','toolCallId':'child-call','state':{'status':'completed'}},
             {'type':'text','text':json.dumps(report)}]}, {'type':'idle','outcome':'succeeded'}]
@@ -71,9 +67,11 @@ class EngineFlowTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM versions WHERE parent=?',
                                         (run['baseline'],)).fetchone()[0], 0)
             db.execute('DROP TRIGGER fail_registration')
-        with patch.object(sources, 'collect', wraps=sources.collect) as collect:
+        with (patch.object(sources, 'collect', wraps=sources.collect) as collect,
+              patch('rasbot.evolution.engine_development.hashes', wraps=hashes) as hash_sources):
             run = self.evo.tick(run['id'])
             collect.assert_called_once()
+            hash_sources.assert_called_once()
         stored = self.evo.get(run['id'])
         self.assertEqual(stored['development']['status'], 'frozen')
         self.assertEqual((stored['state'], stored['candidate'], stored['trials']),
@@ -122,7 +120,7 @@ class EngineFlowTests(unittest.TestCase):
         baseline.write_bytes(original)
         (Path(dev['package'])/'scripts/generation/helper.py').write_text('print(29)')
         files = self.runtime.registry.get('precision').collect_development(dev)
-        report = {'status':'completed','review':{'status':'passed','findings':'rechecked','version':source_version(files)}}
+        report = {'status':'completed','review':{'status':'passed','findings':'rechecked','version':version_from_hashes(hashes(files))}}
         self.client.session_context.return_value = bad + [
             {'type':'assistant','content':[{'type':'text','text':json.dumps(report)}]},
             {'type':'idle','outcome':'succeeded'}]
@@ -168,11 +166,14 @@ class EngineFlowTests(unittest.TestCase):
 
         run = self.evo.create([self.task], ['holdout'], self.model, evolution_goal='Coverage')
         rollback = {'time': '2026-01-02', 'event': 'rolled back to initial Harness'}
+        scored = dict(schema='precision-benchmark', pairs=[{'slug': 'historical-operator'}],
+                      q={'baseline': 70, 'candidate': 80}, e=103, g=8.6)
         previous = [
             dict(id='adopted', agent_id='precision', state='promoted', timeline=[rollback],
-                 evolution_goal='Track coverage', baseline='v1', candidate='v2',
+                 evolution_goal='Track coverage', baseline='v1', candidate='v2', decision=scored,
                  development={'root': 'prior-development', 'source_changes': {'paths': ['check.py']}}),
-            dict(id='failed', agent_id='precision', state='failed', reason='engine unavailable'),
+            dict(id='failed', agent_id='precision', state='failed', reason='engine unavailable',
+                 decision={'schema': 'other-format'}),
             dict(id='pending', agent_id='precision', state='developing'),
             dict(id='other', agent_id='other', state='promoted'),
         ]
@@ -189,6 +190,18 @@ class EngineFlowTests(unittest.TestCase):
         self.assertEqual(entries['adopted']['changed_paths'], ['check.py'])
         self.assertIsNone(entries['failed']['goal'])
         self.assertEqual(entries['failed']['reason'], 'engine unavailable')
+        self.assertNotIn('scorecard_path', entries['failed'])
+        self.assertNotIn('historical-operator', path.read_text(encoding='utf8'))
+        card = Path(entries['adopted']['scorecard_path'])
+        self.assertTrue(card.is_absolute())
+        self.assertEqual(json.loads(card.read_text(encoding='utf8')), scored)
+        self.assertFalse(card.stat().st_mode & 0o222)
+        from rasbot.evolution.development_workspace import write_history_index
+        from unittest.mock import patch
+        next_index = path.with_name('next-index.json')
+        with patch('rasbot.evolution.evaluation.TemporaryDirectory', side_effect=AssertionError('rewrote scorecard')):
+            write_history_index(self.evo.store, run, next_index)
+        self.assertEqual(json.loads(next_index.read_text(encoding='utf8')), list(entries.values()))
         path.write_text('[]', encoding='utf8')
         self.assertIn(str(path), changes(dev)['modified'])
 
@@ -205,11 +218,11 @@ class SimplifiedMaterialTests(unittest.TestCase):
             tool=install(root)
             version=subprocess.check_output([sys.executable,'-B',str(tool)],text=True).strip()
             files=collect(candidate, [])
-            self.assertEqual(version,source_version(files))
+            self.assertEqual(set(root.iterdir()), {candidate, tool})
             report={'status':'completed','review':{'status':'passed','findings':'checked','version':version}}
-            validate_delivery(json.dumps(report),files)
+            validate_delivery(json.dumps(report),version_from_hashes(hashes(files)))
             (candidate/'custom/settings.yaml').write_text('enabled: false')
-            with self.assertRaises(ValueError): validate_delivery(json.dumps(report),collect(candidate, []))
+            with self.assertRaises(ValueError): validate_delivery(json.dumps(report),version_from_hashes(hashes(collect(candidate, []))))
     def test_index_preserves_raw_records_and_directory_entry_without_traversal(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path

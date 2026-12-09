@@ -466,8 +466,9 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                 self.assertEqual(client.open_session.call_args.args[0], str(store.root / "runs" / tid / "execution"))
                 sid, sent = client.send_prompt.call_args.args
                 self.assertEqual(sid, "test")
-                self.assertEqual(sent, "使用当前 Precision Harness 完成 tasks/sample 的精度测试。"
-                                       "本次工作区与运行配置见 ../task-context.md。")
+                self.assertEqual(sent, "请对 tasks/sample 下的算子执行精度测试。"
+                                       "本次工作区与运行配置见 ../task-context.md。"
+                                       "请在本轮中跟进尚在运行的测试作业，等结果收齐并写好报告后再结束本轮；若任务已无法继续，请说明原因。")
                 context = (store.root / "runs" / tid / "task-context.md").read_text(encoding="utf8")
                 from rasbot.precision.hardware import ssh_command
                 for expected in (str(Path(ssh_command.__file__).resolve()), "jump", "--server test-npu"):
@@ -500,7 +501,9 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                 self.assertEqual(json.loads(Path(snapshots[0]).read_bytes()), client.session_context.return_value)
                 kinds = [e["kind"] for e in task["events"]]
                 self.assertEqual(kinds.count("state." + task["state"]), 1)
-                self.assertEqual([c[0] for c in client.method_calls], ["open_session", "send_prompt", "session_context"])
+                self.assertEqual([c[0] for c in client.method_calls],
+                                 ["prepare_execution_directory", "open_session", "send_prompt", "session_context"])
+                client.prepare_execution_directory.assert_called_once_with(store.root / "runs" / tid / "execution")
                 self.assertEqual("report_url" in driver.detail(tid), has_report)
                 if has_report:
                     self.assertNotIn("report_verdict", task["result"])

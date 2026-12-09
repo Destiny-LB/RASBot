@@ -5,6 +5,8 @@ import re
 import shlex
 import time
 
+from . import CONNECT_ENVIRONMENT_HINT
+
 
 # Prefer checkout tools when installed, otherwise use the host PATH.
 QUEUE_PATH = 'PATH="$PWD/.venv/bin:$PATH"'
@@ -29,19 +31,19 @@ def read_and_check_config(store):
     try:
         config = json.loads(path.read_bytes())
     except (OSError, ValueError) as exc:
-        raise ValueError("请在平台设置中连接硬件并检查环境配置") from exc
+        raise ValueError("请在平台设置中连接精度测试环境并检查其配置") from exc
     if not isinstance(config, dict) or config.get("queue_role") not in ("jump", "npu", "gpu"):
-        raise ValueError("请先完成平台硬件环境配置")
+        raise ValueError("请先在平台设置中完成精度测试环境配置")
     if any(not isinstance(config.get(key), str) or not config[key].strip()
            for key in ("root", "server")):
         raise ValueError("队列配置缺少根目录或执行目标")
     bridge = store.root / "ssh-session.json"
     if config.get("bridge") != str(bridge) or not bridge.is_file():
-        raise ValueError("请在平台设置中连接硬件环境")
-    from .environment import ROLES
+        raise ValueError(CONNECT_ENVIRONMENT_HINT)
+    from .environment import valid_node_roles
     nodes = config.get("nodes")
-    if not isinstance(nodes, dict) or set(nodes) != set(ROLES):
-        raise ValueError("请重新配置三台设备的队列路径")
+    if not valid_node_roles(nodes) or config["queue_role"] not in nodes:
+        raise ValueError("请重新配置已选设备的队列路径")
     check_route(config)
     return config
 

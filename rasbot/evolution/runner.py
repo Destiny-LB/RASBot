@@ -7,6 +7,8 @@ import json
 import threading
 import uuid
 from .timing import elapsed
+from .states import TERMINAL, active_runs
+from .evaluation import history_scorecard
 from . import promotion
 from pathlib import Path
 from rasbot.core import now
@@ -14,14 +16,13 @@ from rasbot.source_package import safe_path
 from rasbot.engines.models import evolution_model
 
 LOCK = threading.RLock()
-TERMINAL = {'promoted', 'rejected', 'failed', 'cancelled', 'inconclusive'}
 # Dependencies used after task selection, from evolution task creation through promotion.
 EVOLUTION_TASK_MODULES = (
     'agents.py', 'runtime.py', 'source_package.py', 'task_management/sessions.py',
     'core.py',
     'task_management/__init__.py', 'task_management/lifecycle.py', 'task_management/service.py', 'task_management/states.py',
     'evolution/__init__.py', 'evolution/roles.py', 'evolution/requests.py', 'evolution/engine_development.py', 'evolution/development_workspace.py', 'evolution/promotion.py',
-    'evolution/runner.py', 'evolution/evaluation.py', 'evolution/timing.py', 'evolution/trials.py',
+    'evolution/runner.py', 'evolution/evaluation.py', 'evolution/states.py', 'evolution/timing.py', 'evolution/trials.py',
 )
 
 
@@ -106,7 +107,7 @@ class Evolution:
             if protocol and not protocol.promotion_valid(run):
                 adopt = False
                 run.update(state='inconclusive', reason='评价证据与注册的晋升策略不匹配')
-                run['decision'] = dict(state=run['state'], reason=run['reason'])
+                run.setdefault('decision', {}).update(state=run['state'], reason=run['reason'])
         fallback = self.runtime.baseline_for(run['agent_id']) if adopt else None
         with self.store.connect() as c:
             if candidate_body is not None:
@@ -119,8 +120,7 @@ class Evolution:
             c.execute('UPDATE evolution_runs SET body=? WHERE id=?',
                       (json.dumps(run, ensure_ascii=False), run['id']))
         if event and run['state'] in TERMINAL:
-            from .experience import Experience
-            Experience(self.store).record(run)
+            history_scorecard(self.store, run)
         return run
 
     def get(self, identity):
@@ -140,9 +140,7 @@ class Evolution:
         with self.store.connect() as c:
             c.execute('BEGIN')
             total = c.execute('SELECT COUNT(*) FROM evolution_runs').fetchone()[0]
-            active_agents = sorted({r['agent_id']
-                                    for row in c.execute('SELECT body FROM evolution_runs')
-                                    for r in [json.loads(row[0])] if r['state'] not in TERMINAL})
+            active_agents = sorted({row['agent_id'] for row in active_runs(c)})
             pages = max(1, (total + page_size - 1) // page_size)
             page = min(page, pages)
             runs = [json.loads(r[0]) for r in c.execute(
@@ -162,16 +160,15 @@ class Evolution:
             if not adapter.evolution: raise ValueError("Agent does not support evolution")
             if not getattr(adapter, 'file_evolution', False):
                 raise ValueError('Agent does not support candidate development')
-            if any(r['state'] not in TERMINAL and r['agent_id'] == agent_id for r in self.list()):
-                raise ValueError('当前 Agent 已有演进任务正在运行，请等待完成或停止后再启动。')
+            with self.store.connect() as db:
+                if active_runs(db, agent_id).fetchone():
+                    raise ValueError('当前 Agent 已有演进任务正在运行，请等待完成或停止后再启动。')
             protocol = getattr(adapter, 'trial_protocol', None)
             if protocol:
                 protocol.check_ready(self.store)
                 protocol.validate_selection(slugs, source_ids)
             elif not source_ids or not isinstance(slugs, list) or len(slugs) < 2 or len(set(slugs)) != len(slugs):
                 raise ValueError('Select historical task runs to diagnose and distinct evaluation operators')
-            if any(s not in adapter.catalog() for s in slugs):
-                raise ValueError('Unknown evaluation task')
             sources = [self.store.get(i) for i in source_ids]
             if any(t['domain'] != agent_id or t['state'] not in ('task_succeeded', 'validation_failed', 'execution_failed') for t in sources):
                 raise ValueError('Selected historical runs must be completed tasks belonging to this Agent')
@@ -185,6 +182,9 @@ class Evolution:
                 benchmark = planner(self, independent_slugs, diagnosis_slugs)
                 slugs = [t['slug'] for t in benchmark['tasks']]
             else:
+                available = adapter.catalog()
+                if any(s not in available for s in slugs):
+                    raise ValueError('Unknown evaluation task')
                 independent_slugs = [slug for slug in slugs if slug not in diagnosis_slugs]
                 if not 1 <= len(independent_slugs) <= 2:
                     raise ValueError('独立验证算子必须选择 1～2 个')
@@ -394,6 +394,4 @@ class Evolution:
             if run['state'] != 'promoted':
                 raise ValueError('Only a promoted run can be rolled back')
             promotion.rollback(self.store, run)
-            from .experience import Experience
-            Experience(self.store).record(run)
             return run

@@ -35,7 +35,7 @@ class VersionAuditTests(unittest.TestCase):
             scores = dict(q=dict(baseline=92, candidate=0), e=None, g=None)
             run = dict(id='r', baseline=base, candidate=child, state='inconclusive', created='today',
                        evaluator_id='fixed', trials=[],
-                       decision=dict(scores, benchmark_schema='precision-benchmark', pairs=[{'large': 'evidence'}]))
+                       decision=dict(scores, schema='precision-benchmark', pairs=[{'large': 'evidence'}]))
             for row in version_history(store, {}, [run]):
                 evaluation, = row['evaluations']
                 self.assertEqual(evaluation['decision'], scores)

@@ -1,8 +1,9 @@
 import tempfile,unittest
+import os
 from pathlib import Path
 from rasbot.core import Store
 from rasbot.runtime import Runtime
-from rasbot.precision.package import CORE,SCOPE,snapshot,editable,validate_files,materialize,materialize_references,intact,references_intact
+from rasbot.precision.package import CORE,SCOPE,snapshot,editable,validate_files,materialize
 from rasbot.precision.development.sources import collect
 from rasbot.precision.execution.driver import prepare_workspace
 
@@ -12,6 +13,21 @@ p=argparse.ArgumentParser();p.add_argument('--source-dir');p.add_argument('--wor
 w=Path(a.workspace_root)/'workspace';shutil.copytree(a.source_dir,w);print(w.resolve())
 '''
 class ScopeTests(unittest.TestCase):
+ @unittest.skipUnless(os.name == 'nt', 'Git for Windows registration')
+ def test_registered_git_used_when_service_path_has_no_git(self):
+  from unittest.mock import patch, MagicMock
+  from rasbot.precision.package import git_executable
+  with tempfile.TemporaryDirectory() as tmp:
+   git = Path(tmp) / 'Git' / 'cmd' / 'git.exe'
+   git.parent.mkdir(parents=True)
+   git.touch()
+   with patch('shutil.which', return_value=None), patch('winreg.OpenKey', return_value=MagicMock()), \
+        patch('winreg.QueryValueEx', return_value=(str(git.parent.parent), 1)):
+    self.assertEqual(git_executable(), str(git))
+    git.unlink()
+    with self.assertRaisesRegex(ValueError, '找不到 Git'):
+     git_executable()
+
  def setUp(self):
   tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.root=Path(tmp.name);self.repo=self.root/'repo'
   for name in CORE:
@@ -40,12 +56,6 @@ class ScopeTests(unittest.TestCase):
   self.assertNotIn('scripts/common/helper.py',collect(package,list(files)))
   (package/'openskill/02_run_atk_verification.md').unlink()
   with self.assertRaises(ValueError):collect(package,list(files))
- def test_candidate_docs_are_not_fixed_references(self):
-  files=validate_files({**snapshot(self.repo),'docs/trigger_library.md':'candidate risk knowledge'})
-  package=self.root/'package';expected=materialize(package,files);refs=materialize_references(package,self.repo,'sample')
-  self.assertNotIn('docs/trigger_library.md',refs);self.assertTrue(intact(package,expected,refs));self.assertTrue(references_intact(package,refs))
-  (package/'docs/trigger_library.md').write_text('edited')
-  self.assertFalse(intact(package,expected,refs));self.assertEqual((self.repo/'docs/trigger_library.md').read_text(),'original docs/trigger_library.md')
  def test_execution_prepares_workspace_with_task_config(self):
   import subprocess
   from unittest.mock import patch

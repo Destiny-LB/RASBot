@@ -22,14 +22,16 @@ class Selection:
         for key in ('source_ids', 'slugs'):
             if key in data and not isinstance(data[key], list):
                 raise ValueError('任务选择必须是列表')
+        if 'slugs' in data and hasattr(getattr(self.agent, 'trial_protocol', None), 'plan_benchmark'):
+            # The planner validates explicitly chosen tasks at round creation.
+            sources = data.get('source_ids')
+            if sources is None:
+                choices = diagnosis_choices(self.runtime.store, self.agent.id, self.pool())
+                sources = [choices[0]['id']] if choices else []
+            return sources, data['slugs']
         if 'source_ids' in data and 'slugs' in data:
             sources, slugs = data['source_ids'], data['slugs']
-            available = self.pool()
-            protocol = getattr(self.agent, 'trial_protocol', None)
-            if protocol:
-                available = protocol.start_pool(self.runtime, available)
-            else:
-                available = [s for s in available if self.agent.eligible(s)]
+            available = [s for s in self.pool() if self.agent.eligible(s)]
         else:
             choices = self.recommend(data)
             if not choices.get('benchmark_ready', True):
@@ -45,15 +47,19 @@ class Selection:
         return default_choices(self.agent, [s for s in self.pool() if self.agent.eligible(s)], self.runtime, requested)
 
 
+def diagnosis_choices(store, agent_id, pool):
+    available = set(pool)
+    with store.connect() as db:
+        rows = db.execute("""SELECT id, slug, state, created, version FROM tasks
+                             WHERE domain=? AND state IN ('task_succeeded','validation_failed','execution_failed')
+                               AND json_extract(result, '$.session_id') != ''
+                             ORDER BY created DESC, rowid DESC""", (agent_id,))
+        return [dict(row) for row in rows if row['slug'] in available]
+
+
 def default_choices(agent, pool, runtime, requested=None):
     requested = requested or {}
-    choices=[]
-    for task in runtime.store.snapshot()['tasks']:
-        result=task['result']
-        if isinstance(result,str): result=json.loads(result)
-        if task['domain']==agent.id and task['slug'] in pool and task['state'] in ('task_succeeded','validation_failed','execution_failed') and result.get('session_id'):
-            choices.append({k:task[k] for k in ('id','slug','state','created','version')})
-    choices.sort(key=lambda t:t['created'],reverse=True)
+    choices = diagnosis_choices(runtime.store, agent.id, pool)
     source_ids = requested.get('source_ids', [choices[0]['id']] if choices else [])
     diagnosis = list(dict.fromkeys(t['slug'] for t in choices if t['id'] in source_ids))
     independent = next((s for s in pool if s not in diagnosis), None)

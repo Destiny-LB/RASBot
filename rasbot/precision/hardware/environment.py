@@ -1,4 +1,4 @@
-"""Three-node SSH environment shared by configuration sessions and precision tasks."""
+"""SSH environment for NPU, GPU and an optional jump host."""
 import re
 import ipaddress
 import json
@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from multiprocessing import AuthenticationError
 from multiprocessing.connection import Client, Listener
 from pathlib import Path
-from . import SSH_COMMAND
+from . import CONNECT_ENVIRONMENT_HINT, SSH_COMMAND
 from rasbot.engines.contract import PromptNotSent, PromptUnconfirmed, owns_session
 
 from rasbot.settings import protect
@@ -24,6 +24,23 @@ ENGINE_SWITCH_BLOCKERS = {
     "cancelling": "精度测试环境正在取消配置",
     "smoke": "精度测试环境正在运行冒烟测试",
 }
+
+
+def valid_node_roles(nodes):
+    return isinstance(nodes, dict) and {"npu", "gpu"} <= nodes.keys() <= set(ROLES)
+
+
+def configuration_result(text):
+    """Read the final JSON object after any ACP progress messages."""
+    text = text.strip().removesuffix("```").rstrip()
+    if text.endswith("}"):
+        start = text.rfind("{")
+        while start >= 0:
+            try:
+                return json.loads(text[start:])
+            except json.JSONDecodeError:
+                start = text.rfind("{", 0, start)
+    raise ValueError("配置回复末尾缺少完整的队列 JSON 对象（queue_role、root、server）")
 
 
 def node_topology(nodes):
@@ -86,12 +103,12 @@ class Environment:
 
     def discover_route(self):
         from .atk_queue import check_route
-        if set(self.clients) != set(ROLES):
-            raise ValueError("请先连接硬件环境，再检查队列路径")
+        if not valid_node_roles(self.clients):
+            raise ValueError(CONNECT_ENVIRONMENT_HINT)
         nodes = node_topology(self.nodes)
         script = Path(__file__).with_name("queue_probe.py").read_bytes()
         routes, proven, errors = [], [], []
-        for role in ROLES:
+        for role in self.clients:
             try:
                 roots = json.loads(remote_call(str(self.bridge), role, "python3 - discover", script, timeout=8))
             except (RuntimeError, OSError, EOFError, ValueError) as exc:
@@ -126,15 +143,15 @@ class Environment:
                          for role, c in self.clients.items()}
             return {"nodes": {r: dict(host=n["host"], port=n["port"], user=n["user"],
                                       password_saved=bool(saved.get(r, {}).get("secret"))) for r, n in nodes.items()},
-                    "connected": connected, "run": dict(self.run)}
+                    "connected": connected, "all_connected": valid_node_roles(connected) and all(connected.values()),
+                    "run": dict(self.run)}
 
     def parse(self, rows):
-        if not isinstance(rows, dict) or set(rows) != set(ROLES):
-            raise ValueError("请填写三台设备")
+        if not valid_node_roles(rows):
+            raise ValueError("请填写 NPU 和 GPU 的连接信息，跳板机可选")
         saved = self.saved()
         result = {}
-        for role in ROLES:
-            row = rows[role]
+        for role, row in rows.items():
             ip = str(ipaddress.ip_address(row["host"].strip()))
             port = int(row["port"])
             user = row["user"].strip()
@@ -299,19 +316,18 @@ class Environment:
             self.update(cleanup=[item for item in self.run["cleanup"] if item != entry])
 
     def check_queue_change(self):
+        from rasbot.evolution.states import active_runs
         store = self.runtime.store
         with store.connect() as db:
             busy = db.execute("SELECT 1 FROM task_workflows w JOIN tasks t ON t.id=w.task_id WHERE w.active=1 AND t.domain='precision' LIMIT 1").fetchone()
-            evolving = db.execute("""SELECT 1 FROM evolution_runs WHERE json_extract(body,'$.agent_id')='precision'
-                AND json_extract(body,'$.state') NOT IN ('promoted','rejected','failed','cancelled','inconclusive') LIMIT 1""").fetchone()
+            evolving = active_runs(db, 'precision').fetchone()
         if busy or evolving:
             raise ValueError("精度任务或演进正在使用当前环境，结束后可切换环境")
 
     def configure(self):
         with self.lock:
-            connected = self.public()["connected"]
-            if not all(connected.get(r) for r in ROLES):
-                raise ValueError("请先连接三台设备")
+            if not self.public()["all_connected"]:
+                raise ValueError(CONNECT_ENVIRONMENT_HINT)
             if self.engine_switch_blocker():
                 raise ValueError("验证正在进行")
             client = self.engine.client
@@ -323,15 +339,22 @@ class Environment:
             self.run = {}
             self.update(state="configuring", cleanup=cleanup, session=sid, engine_url=client.url, engine_id=client.engine_id, request=uuid.uuid4().hex, nodes=node_topology(self.nodes))
             self.cleanup_previous()
+            from rasbot.engines.models import apply_model
+            try:
+                apply_model(self.runtime.store, client, sid)
+            except (ValueError, RuntimeError, OSError) as error:
+                self.update(state="failed", reason=str(error))
+                return self.public()
+            roles = "、".join(self.nodes)
             prompt = ("按照 docs/NEW_USER_SETUP.md、ATK 手册配置 NPU、GPU 双标杆和 atk_queue。"
-                      "保持已有可用环境。跳板机、NPU、GPU 的已认证命令入口分别使用 jump、npu、gpu。"
+                      f"保持已有可用环境。可用的 SSH 角色为 {roles}。"
                       "用下列命令执行远端 shell；使用 --stdin 可通过标准输入传输文件。无需读取凭据。"
                       f'\n& "{sys.executable}" "{SSH_COMMAND}" "{self.bridge}" ROLE "COMMAND"'
-                      "先检查三台设备的现有部署，优先复用已验证的队列、worker 和 NPU 执行目标。"
+                      "先检查已连接设备的现有部署，优先复用已验证的队列、worker 和 NPU 执行目标。"
                       "如发现多套部署，以已有完整精度任务的成功回执和当前可达性选择队列。"
                       "核对队列主机上的 worker 使用的目录，并从该主机确认执行目标指向连接的 NPU。"
                       "保留其他队列及作业。完成后只返回 JSON 对象，queue_role 为实际队列主机的角色"
-                      "（jump、npu 或 gpu），root 为该主机上包含 .atk_queue 的仓库绝对路径，"
+                      f"（从 {roles} 中选择），root 为该主机上包含 .atk_queue 的仓库绝对路径，"
                       "server 为从队列主机提交给 ATK 的实际 NPU 执行目标。")
             self.send_configuration_prompt(prompt)
             return self.public()
@@ -347,8 +370,8 @@ class Environment:
     def start_smoke(self):
         with self.lock:
             status = self.public()
-            if not all(status["connected"].get(role) for role in ROLES):
-                raise ValueError("请先连接三台设备")
+            if not status["all_connected"]:
+                raise ValueError(CONNECT_ENVIRONMENT_HINT)
             if self.engine_switch_blocker():
                 raise ValueError("验证正在进行")
             request = self.run.get("smoke_request") or uuid.uuid4().hex
@@ -400,7 +423,7 @@ class Environment:
                 if not self.clients:
                     if cancelling:
                         return self.update(state="inconclusive", reason="取消前配置会话已完成，硬件未连接，结果未经核验")
-                    reason = "配置会话已完成，请连接硬件以核验结果"
+                    reason = "配置会话已完成，请连接精度测试环境以核验结果"
                     if self.run.get("reason") != reason:
                         self.update(reason=reason)
                     return
@@ -408,11 +431,9 @@ class Environment:
                 try:
                     message = next((m for m in reversed(ctx) if m.get("type") == "assistant"), {})
                     text = "".join(p.get("text", "") for p in message.get("content", []) if p.get("type") == "text").strip()
-                    route = json.loads(text.removeprefix("```json").removesuffix("```").strip())
-                    if not isinstance(route, dict):
-                        raise ValueError("缺少队列部署结果")
+                    route = configuration_result(text)
                     role, root, server = (route.get(k) for k in ("queue_role", "root", "server"))
-                    if role not in ROLES or not isinstance(root, str) or not root.startswith("/") or not isinstance(server, str) or not re.fullmatch(r"[\w@.:-]+", server) or server.startswith("-"):
+                    if not isinstance(role, str) or role not in self.nodes or not isinstance(root, str) or not root.startswith("/") or not isinstance(server, str) or not re.fullmatch(r"[\w@.:-]+", server) or server.startswith("-"):
                         raise ValueError("请返回有效的 queue_role、root 和 server")
                     target = dict(queue_role=role, root=root, server=server,
                                   nodes=self.run["nodes"], bridge=str(self.bridge))

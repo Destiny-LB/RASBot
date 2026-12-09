@@ -2,6 +2,8 @@ from rasbot.precision.execution.workflow import create_workflow
 import http.client
 import json
 import re
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -25,7 +27,11 @@ class WebAccessTests(unittest.TestCase):
         def make_server(address, handler):
             server = ThreadingHTTPServer(address, handler)
             servers.append(server)
-            ready.set()
+            serve_forever = server.serve_forever
+            def run():
+                ready.set()
+                serve_forever()
+            server.serve_forever = run
             return server
 
         server_patch = patch('rasbot.__main__.ThreadingHTTPServer', side_effect=make_server)
@@ -53,6 +59,53 @@ class WebAccessTests(unittest.TestCase):
         conn.endheaders(body)
         response = conn.getresponse()
         return response.status, response.read()
+
+    def test_second_process_cannot_invalidate_live_bridge_on_either_port(self):
+        root = self.runtime.store.root
+        bridge = root / 'ssh-session.json'
+        bridge.write_bytes(b'active bridge descriptor')
+        for port in (self.port, 0):
+            with self.subTest(port=port):
+                result = subprocess.run(
+                    [sys.executable, '-X', 'utf8', '-m', 'rasbot', 'serve', '--data', str(root),
+                     '--repo', str(self.runtime.repo), '--port', str(port)],
+                    capture_output=True, encoding='utf8', timeout=10)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('该数据目录已有 RASBot 实例运行', result.stderr)
+                self.assertEqual(bridge.read_bytes(), b'active bridge descriptor')
+                self.assertEqual(self.request(headers=[('Host', f'localhost:{self.port}')])[0], 200)
+
+    def test_state_returns_version_summaries_and_versions_returns_source(self):
+        source = 'Precision Harness fixture source'
+        version = self.runtime.store.version({'agent_id': 'precision', 'execution_files': {'skill.md': source}})
+        headers = [('Host', f'localhost:{self.port}')]
+        status, body = self.request('GET', '/api/state', headers)
+        self.assertEqual(status, 200)
+        summaries = {v['id']: v for v in json.loads(body)['versions']}
+        self.assertEqual(summaries[version], {'id': version, 'agent_id': 'precision'})
+        self.assertNotIn(source.encode(), body)
+        status, body = self.request('GET', '/api/versions', headers)
+        self.assertEqual(status, 200)
+        detail = next(v for v in json.loads(body)['versions'] if v['id'] == version)
+        self.assertEqual(detail['file_diffs'][0]['content'], source)
+
+    def test_analysis_reads_only_the_tasks_own_experiment(self):
+        store = self.runtime.store
+        version = store.version({'agent_id': 'precision'})
+        ordinary = create_workflow(store, 'precision', 'sample', version)
+        trial = create_workflow(store, 'precision', 'sample', version, evolution_trial=True, experiment_id='owner')
+        diag = {'quality': 'observed'}
+        decision = {'schema': 'precision-benchmark', 'g': 0}
+        with store.connect() as db:
+            for identity in ('owner', 'unrelated'):
+                body = dict(id=identity, trials=[dict(task_id=t, role='baseline', meta_evaluation=diag)
+                                                 for t in (ordinary, trial)], decision=decision)
+                db.execute('INSERT INTO evolution_runs VALUES(?,?,?)', (identity, json.dumps(body), 'now'))
+        for identity, expected in [(ordinary, []), (trial, [dict(run_id='owner', role='baseline',
+                                                                 evaluation=diag, decision=decision)])]:
+            status, raw = self.request('GET', '/api/analysis?task_id='+identity, [('Host', f'localhost:{self.port}')])
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(raw)['formal_evaluations'], expected)
 
     def test_report_link_tracks_available_original_in_list_and_detail(self):
         import json

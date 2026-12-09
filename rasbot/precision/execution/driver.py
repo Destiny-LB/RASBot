@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 from ..hardware import SSH_COMMAND
-from rasbot.engines.contract import PromptNotSent, owns_session
+from rasbot.engines.contract import PromptNotSent, owns_session, turn_receipt
 from rasbot.core import _io_path
 from rasbot.engines.models import apply_model
 from rasbot.task_management.sessions import save_session_snapshot
@@ -85,10 +85,10 @@ def adopted_execution_tree(repo, root, files, slug, fixed_root=None, *, source_p
 
 
 def copy_fixed_files(repo, destination, slug, *, include_defaults=True, candidate_names=()):
-    from ..package import WORKSPACE_DEFAULTS, editable
+    from ..package import WORKSPACE_DEFAULTS, editable, git_executable
     defaults = {f"tasks/{slug}/{name}" for name in WORKSPACE_DEFAULTS}
     source_root = _io_path(repo)
-    command = ["git", "-C", str(repo), "ls-files", "-co", "--exclude-standard", "--deduplicate", "-z"]
+    command = [git_executable(), "-C", str(repo), "ls-files", "-co", "--exclude-standard", "--deduplicate", "-z"]
     with subprocess.Popen(command, stdout=subprocess.PIPE) as git:
         with git.stdout as stream:
             for name in _git_names(stream):
@@ -279,7 +279,7 @@ def hardware_context(cfg):
     return (f'已连接的队列节点：{cfg["queue_role"]}；队列根目录：{cfg["root"]}；ATK 目标：--server {cfg["server"]}。'
             f'PowerShell 远端命令入口：& "{sys.executable}" "{SSH_COMMAND}" '
             f'"{cfg["bridge"]}" {cfg["queue_role"]} "COMMAND"。用 --stdin 传入文件字节，标准输出可取回文件。'
-            '远端工作区须与其他任务隔离。已连接的跳板机和 GPU 节点分别为 jump 和 gpu。')
+            f'远端工作区须与其他任务隔离。已连接的 SSH 角色：{"、".join(cfg["nodes"])}。')
 
 
 # Run on the queue host. Only cancel jobs linked to this task's private workspace.
@@ -321,6 +321,9 @@ def stop_session(driver, run, task):
         # The intent was saved by the previous stop tick. Retrying close on a
         # locally closed session is safe, even after a restart or a queue error.
         client.close_session(sid)
+        return True
+    outcome, _ = client.observe_turn(sid)
+    if outcome in ('succeeded', 'failed', 'interrupted'):
         return True
     ctx = client.session_context(sid)
     last = ctx[-1] if ctx else {}
@@ -372,6 +375,7 @@ def tick(driver, run):
         repo = adopted_execution_tree(repo, Path(run["root"]) / "execution", body["execution_files"], trial["slug"], fixed_root,
                                       source_paths=version_source_paths(driver.store, task["version"]))
         run["execution_directory"] = str(repo)
+        client.prepare_execution_directory(repo)
         workspace = prepare_workspace(repo, run)
         run.update(state="opening_session", workspace=str(workspace), engine_url=client.url, engine_id=client.engine_id)
         from ..hardware.atk_queue import require_config
@@ -385,8 +389,9 @@ def tick(driver, run):
         (Path(run["root"]) / "task-context.md").write_text(context_text, encoding="utf8")
         run["context_sha256"] = hashlib.sha256(context_text.encode()).hexdigest()
         slug = trial["slug"]
-        prompt = (f"使用当前 Precision Harness 完成 tasks/{slug} 的精度测试。"
-                  "本次工作区与运行配置见 ../task-context.md。")
+        prompt = (f"请对 tasks/{slug} 下的算子执行精度测试。"
+                  "本次工作区与运行配置见 ../task-context.md。"
+                  "请在本轮中跟进尚在运行的测试作业，等结果收齐并写好报告后再结束本轮；若任务已无法继续，请说明原因。")
         run["prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
         driver.save(run)
 
@@ -420,11 +425,12 @@ def tick(driver, run):
         ctx = client.session_context(trial["session_id"])
     except (RuntimeError, OSError):
         return
-    if not ctx or ctx[-1].get("type") != "idle":
+    receipt = turn_receipt(ctx)
+    if not receipt:
         return
     if run["state"] == "submission_unknown" and not any(m.get("type") == "user" for m in ctx):
         return
-    outcome = ctx[-1].get("outcome")
+    outcome = receipt.get("outcome")
     if outcome == "unknown" and run["state"] == "submission_unknown":
         return
     if task["state"] != "validating":

@@ -112,6 +112,42 @@ class PrecisionSessionLifecycleTests(unittest.TestCase):
         self.assertEqual(len(closes), 1)
         self.transport.submit.assert_called_once()
 
+    def test_late_progress_after_reply_preserves_transcript_and_finishes_task(self):
+        future = Future()
+        self.transport.submit.return_value = future
+        self.advance()
+        future.set_result({'stopReason': 'end_turn'})
+        self.client.journal('s', 'update', {'sessionUpdate': 'agent_message_chunk',
+                                            'content': {'type': 'text', 'text': 'late progress'}})
+        self.advance()
+        self.assertEqual(self.store.get(self.task)['state'], 'validation_failed')
+        self.assertEqual(self.client.context('s')[-1]['type'], 'assistant')
+
+    def test_cancel_after_late_progress_still_drains_queue(self):
+        future = Future()
+        self.transport.submit.return_value = future
+        self.advance()
+        future.set_result({'stopReason': 'end_turn'})
+        self.client.journal('s', 'update', {'sessionUpdate': 'agent_message_chunk',
+                                            'content': {'type': 'text', 'text': 'late progress'}})
+        self.driver.stop(self.task)
+        queue = self.enter_patch('rasbot.precision.hardware.atk_queue.Queue')
+        queue.return_value.execute.side_effect = [b'["active-job"]', b'[]']
+        self.advance()
+        self.assertEqual(self.store.get(self.task)['state'], 'stopping')
+        self.advance()
+        self.assertEqual(self.store.get(self.task)['state'], 'cancelled')
+        self.transport.write.assert_not_called()
+
+    def test_against_new_prompt_old_receipt_does_not_complete_task(self):
+        first, second = Future(), Future()
+        self.transport.submit.side_effect = [first, second]
+        self.advance()
+        first.set_result({'stopReason': 'end_turn'})
+        self.client.send_prompt('s', 'follow-up')
+        self.advance()
+        self.assertEqual(self.store.get(self.task)['state'], 'engine_running')
+
     def test_definitely_unsent_prompt_finishes_the_workflow(self):
         wire = Transport.__new__(Transport)
         wire.lock, wire.pending, wire.counter = RLock(), None, 0

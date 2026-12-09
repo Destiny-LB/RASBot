@@ -45,8 +45,8 @@ class PrecisionAgent:
             return first[0]
         body = dict(name='baseline', agent_id='precision')
         if (runtime.repo / '.git').exists():
-            from .package import SCOPE, editable
-            names = subprocess.check_output(["git", "-C", str(runtime.repo), "ls-files", "-co",
+            from .package import SCOPE, editable, git_executable
+            names = subprocess.check_output([git_executable(), "-C", str(runtime.repo), "ls-files", "-co",
                                              "--exclude-standard", "--deduplicate", "-z",
                                              "--", "scripts", "openskill", "docs", "prompts", "tests"])
             files = {}

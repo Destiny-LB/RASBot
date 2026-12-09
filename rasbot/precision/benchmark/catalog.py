@@ -1,74 +1,57 @@
-"""Platform-owned benchmark definitions; never infer ground truth from past runs."""
-import copy
-import json
-import math
-from pathlib import Path
+"""Register precision benchmark tasks and select the tasks for a round."""
+from .observations import operator_name
+from .rubric import derive
 
 SCHEMA = 'precision-benchmark'
-FIXED_OPERATORS = {'normal': 'ops-math-v910-aclnnLog1p', 'known_defect': 'ops-nn-v910-aclnnScatterAdd'}
 
-def path(store):
-    return store.root / 'precision-benchmark.json'
+FIXED_TASKS = (
+    dict(slug='ops-math-v910-aclnnLog1p', kind='normal', atol=1e-6,
+         reference='d73a606bf2de49268d70b2518d878d63; math.log1p'),
+    dict(slug='ops-nn-v910-aclnnScatterAdd', kind='known_defect',
+         reference='aae32b1ec38b4efea1693ef32c00bca9; formal ATK precision failures'),
+)
+INDEPENDENT_PROFILES = {
+    'ops-math-v900-aclnnAbs': ('Abs', 'sign', ('input',)),
+    'ops-math-v900-aclnnAddcmul': ('Addcmul', 'broadcast', ('self', 'tensor1', 'tensor2')),
+    'ops-nn-v910-aclnnL1Loss': ('L1Loss', 'broadcast', ('self', 'target')),
+    'ops-math-v900-aclnnAffineGrid': ('AffineGrid', 'alignment', ('theta', 'size', 'alignCorners')),
+    'ops-math-v910-aclnnCumsum': ('Cumsum', 'scan', ('self', 'dim')),
+    'ops-math-v900-aclnnCummax': ('Cummax', 'scan', ('self', 'dim')),
+    'ops-math-v900-aclnnCat': ('Cat', 'concatenate', ('self', 'dim')),
+    'ops-math-v910-aclnnReduceSum': ('ReduceSum', 'reduce', ('self', 'dims', 'keepdim')),
+    'ops-nn-v910-aclnnAdaptiveAvgPool3d': ('AdaptiveAvgPool3d', 'pool3d', ('input', 'outputSize')),
+    'ops-math-v900-aclnnAddcdiv': ('Addcdiv', 'broadcast', ('self', 'tensor1', 'tensor2')),
+}
 
-def load(store):
-    source = path(store)
-    try:
-        data = json.loads(source.read_text(encoding='utf8'))
-    except FileNotFoundError as exc:
-        raise ValueError('benchmark 尚未配置：请配置两个固定算子任务的判定依据') from exc
-    except OSError as exc:
-        raise ValueError(f'无法读取 benchmark 题库：{exc}') from exc
-    if not isinstance(data, dict) or data.get('schema') != SCHEMA:
-        raise ValueError('benchmark 缺少有效 schema')
-    fixed = data.get('fixed')
-    if not isinstance(fixed, dict) or fixed.keys() != FIXED_OPERATORS.keys():
-        raise ValueError('fixed 必须恰好包含 normal 和 known_defect 两个固定角色')
-    for kind, slug in FIXED_OPERATORS.items():
-        if fixed[kind] != [slug]:
-            raise ValueError('固定题与当前精度裁判不匹配：' + kind)
-    tasks = data.get('tasks')
-    if not isinstance(tasks, list):
-        raise ValueError('tasks 必须是固定任务登记列表')
-    seen = set()
-    for task in tasks:
-        if not isinstance(task, dict):
-            raise ValueError('固定任务登记必须是对象')
-        kind = task.get('kind')
-        if not isinstance(kind, str) or kind not in FIXED_OPERATORS:
-            raise ValueError('tasks 只接受固定角色 normal 和 known_defect')
-        if task.get('slug') != FIXED_OPERATORS[kind] or kind in seen:
-            raise ValueError('固定任务算子与角色不匹配或重复登记：' + kind)
-        if not isinstance(task.get('reference'), str) or not task['reference'].strip():
-            raise ValueError('固定任务缺少确认依据：' + kind)
-        if kind == 'normal':
-            tol = task.get('atol')
-            if type(tol) not in (int, float) or not 0 <= tol < math.inf:
-                raise ValueError('固定题必须登记有效数值容差')
-        seen.add(kind)
-    if seen != FIXED_OPERATORS.keys():
-        raise ValueError('tasks 缺少固定任务登记：' + '、'.join(sorted(FIXED_OPERATORS.keys() - seen)))
-    return data
 
-def independent_pool(data, available):
-    fixed = {slug for choices in data['fixed'].values() for slug in choices}
+def independent_points(folder):
+    profile = INDEPENDENT_PROFILES.get(folder.name)
+    return derive(folder, profile) if profile is not None else []
+
+
+def independent_pool(available, repo, *, candidates=None):
+    fixed = {task['slug'] for task in FIXED_TASKS}
     missing = sorted(fixed.difference(available))
     if missing:
-        raise ValueError('固定算子不可用：' + '、'.join(missing))
-    return [slug for slug in available if slug not in fixed]
+        raise ValueError('固定验证算子不可用：' + '、'.join(missing))
+    requested = set(candidates) if candidates is not None else INDEPENDENT_PROFILES
+    return [slug for slug in available if slug in requested and slug not in fixed
+            and independent_points(repo / 'tasks' / slug)]
 
 
-def select(data, independent, diagnosis, available):
-    if len(independent) not in (1, 2) or len(set(independent)) != len(independent):
+def operator_key(slug):
+    return operator_name(slug) if '-aclnn' in slug else slug
+
+
+def select(independent, diagnosis, available, repo):
+    if (not isinstance(independent, list) or len(independent) not in (1, 2)
+            or not all(isinstance(slug, str) for slug in independent) or len(set(independent)) != len(independent)):
         raise ValueError('独立验证算子必须选择 1～2 个')
-    if set(diagnosis).intersection(independent):
+    if set(map(operator_key, diagnosis)).intersection(map(operator_key, independent)):
         raise ValueError('独立验证算子不能与所选历史任务的算子重复')
-    eligible = independent_pool(data, available)
-    if any(slug not in eligible for slug in independent):
-        raise ValueError('独立验证算子必须来自可用算子，且不能是固定算子')
-    by_slug = {t['slug']: t for t in data['tasks']}
-    selected = []
-    for kind in FIXED_OPERATORS:
-        slug, = data['fixed'][kind]
-        selected.append(dict(copy.deepcopy(by_slug[slug]), mandatory=True))
+    eligible = independent_pool(available, repo, candidates=independent)
+    if set(independent) != set(eligible):
+        raise ValueError('所选算子缺少与当前接口匹配的独立题评分规则，或不在独立题池中')
+    selected = [dict(task, mandatory=True) for task in FIXED_TASKS]
     selected.extend(dict(slug=s, kind='independent', mandatory=False) for s in independent)
     return dict(schema=SCHEMA, tasks=selected)

@@ -22,7 +22,7 @@ DEFAULT_ENGINE = 'dsh'
 
 ENGINES = {
     'dsh': EngineSpec('DSH', dsh_launcher, DshEngine,
-                      ('dsh.py','acp_client.py','acp_transport.py','dsh_profile.py'), 'preferences-dsh.json',
+                      ('dsh.py','acp_client.py','acp_transport.py','dsh_profile.py','dsh_workspace.py'), 'preferences-dsh.json',
                       lambda root,sid: DshClient(root).context(sid)),
     'opencode': EngineSpec('OpenCode', executable, OpenCodeEngine,
                            ('opencode.py','acp_client.py','acp_transport.py'), 'preferences-opencode.json',

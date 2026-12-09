@@ -89,7 +89,7 @@ def score(obs, task):
     levels, verified, levels_by_id = {}, set(), {}
     rules = task.get('semantic_points', [])
     if not fixed and not rules:
-        pending.append('独立算子裁判依据不足：未从冻结接口提取到可核验方向')
+        pending.append('独立验证算子裁判依据不足：未从冻结接口提取到可核验方向')
     for case, row in obs['rows'].items():
         if case in obs['unknown_specs']:
             continue
@@ -137,7 +137,7 @@ def score(obs, task):
         result['score'] = subtotal/len(parts) if subtotal is not None and not pending else None
     else:
         n = len(rules)
-        parts = dict(adaptation=40*sum(levels.values())/(2*n) if n and not gaps else None,
+        parts = dict(design=40*sum(levels.values())/(2*n) if n and not gaps else None,
                      verification=30*len(verified)/n if n and not gaps else None)
         parts.update({key:10*v if v is not None else None for key,v in reading.items()})
         result.update(components=parts, score=weighted(parts.values()) if not pending else None)
