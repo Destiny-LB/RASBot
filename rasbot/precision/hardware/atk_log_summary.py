@@ -1,0 +1,407 @@
+"""Authoritative ATK queue discovery, submission-time suite checks, and log/xlsx summary."""
+from datetime import datetime
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import sys
+import xml.etree.ElementTree as ET
+import zipfile
+
+
+RECEIPT_FIELDS = (
+    "job_id", "status", "device_id", "started_at", "submitted_at", "finished_at",
+    "cancel_reason", "result_reason", "test_suite_json", "workspace",
+    "output_index", "result_exit_code", "focused",
+)
+
+
+def _io_path(path):
+    if os.name != "nt":
+        return path
+    name = os.path.abspath(path)
+    if name.startswith("\\\\?\\"):
+        return Path(name)
+    if name.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + name[2:])
+    return Path("\\\\?\\" + name)
+
+
+def focused_receipt(receipt):
+    return receipt.get("focused") is True
+
+
+def is_focused_suite(suite):
+    return bool(suite) and bool(re.search(r"(?:^|[._-])focused(?:[._-]|$)", Path(str(suite)).name, re.I))
+
+
+def is_focused_job(receipt):
+    return focused_receipt(receipt) or is_focused_suite(receipt.get("test_suite_json"))
+
+
+def _case_key(row):
+    spec = {k: v for k, v in row.items() if k not in ("generate_intent", "trigger_library_ref")}
+    digest = hashlib.sha256(json.dumps(spec, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+    return row["id"], digest
+
+
+def _safe_relative(suite):
+    if not isinstance(suite, str) or not suite:
+        return None
+    relative = PurePosixPath(suite)
+    if (relative.is_absolute() or relative.as_posix() != suite or ".." in relative.parts
+            or not relative.parts or any(ord(c) < 32 for c in suite) or "\\" in suite or ":" in suite):
+        return None
+    return relative
+
+
+def read_suite_at_submission(workspace, relative, submitted):
+    """Read submitted suite JSON only if it strictly predates job submission and is unchanged."""
+    if not isinstance(submitted, str) or not submitted.strip():
+        return None, "回执缺少提交时间 submitted_at"
+    try:
+        cutoff = datetime.fromisoformat(submitted.replace("Z", "+00:00")).timestamp()
+    except (ValueError, OverflowError):
+        return None, "回执提交时间格式无效"
+    workspace = Path(workspace).resolve()
+    path = workspace / relative
+    try:
+        if not path.is_relative_to(workspace) or path.resolve(strict=True) != path:
+            return None, "提交的用例路径无效"
+        io_target = _io_path(path)
+        with io_target.open("rb") as stream:
+            before = os.fstat(stream.fileno())
+            if max(before.st_ctime, before.st_mtime) >= cutoff:
+                return None, "用例文件在作业提交后已被修改，无法核实提交时的用例"
+            raw = stream.read()
+            after = os.fstat(stream.fileno())
+            if (not os.path.samestat(after, io_target.stat())
+                    or before.st_ctime_ns != after.st_ctime_ns
+                    or before.st_mtime_ns != after.st_mtime_ns
+                    or before.st_size != after.st_size):
+                return None, "用例文件在读取期间发生变化"
+            return raw, None
+    except (FileNotFoundError, NotADirectoryError, OSError, ValueError, OverflowError) as exc:
+        return None, f"提交的用例无法读取：{exc}"
+
+
+def read_at_submission(workspace, relative, submitted):
+    """Return raw bytes only if the file strictly predates submission; otherwise b''."""
+    raw, _ = read_suite_at_submission(workspace, relative, submitted)
+    return raw or b""
+
+
+def _workspace_owned(ws, expected_workspace, local_workspace):
+    if expected_workspace:
+        try:
+            return ws == Path(expected_workspace).resolve()
+        except OSError:
+            return False
+    if local_workspace:
+        origin_path = ws / ".workspace_origin.json"
+        try:
+            if origin_path.resolve(strict=True) == origin_path and origin_path.is_relative_to(ws):
+                origin = json.loads(_io_path(origin_path).read_bytes())
+                return isinstance(origin, dict) and origin.get("workspace_root") == local_workspace
+        except (OSError, ValueError, UnicodeError):
+            return False
+    return False
+
+
+def discover_workspace_receipts(queue_dir, *, expected_workspace="", local_workspace=""):
+    """Scan .atk_queue for every receipt belonging to this task's remote workspace."""
+    root = Path(queue_dir)
+    jobs = {}
+    for state in ("jobs", "running", "completed", "failed"):
+        folder = root / state
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.iterdir()):
+            if path.suffix != ".json":
+                continue
+            try:
+                receipt = json.loads(_io_path(path).read_bytes())
+            except (FileNotFoundError, OSError, ValueError, UnicodeError):
+                continue
+            if not isinstance(receipt, dict):
+                continue
+            raw_ws = receipt.get("workspace")
+            if not isinstance(raw_ws, str) or not raw_ws:
+                continue
+            try:
+                ws = Path(raw_ws).resolve(strict=True)
+            except OSError:
+                continue
+            if not _workspace_owned(ws, expected_workspace, local_workspace):
+                continue
+            job = receipt.get("job_id")
+            if not isinstance(job, str) or job != path.stem:
+                raise ValueError("ATK receipt filename and job ID differ")
+            entry = {k: receipt[k] for k in RECEIPT_FIELDS if k in receipt}
+            if focused_receipt(receipt):
+                entry["focused"] = True
+            jobs[job] = entry
+    return [jobs[key] for key in sorted(jobs)]
+
+
+def parse_atk_log(log, ids, *, error_label="execution_error"):
+    """Parse per-case ATK outcomes, with optional explicit timeout/execution_error detection."""
+    observed = dict.fromkeys(ids, "missing")
+    for block in re.split(r"(?=\|\s*id_\d+\s*\|)", log)[1:]:
+        identity = int(re.match(r"\|\s*id_(\d+)", block)[1])
+        if identity not in observed:
+            continue
+        table = block.split("\n[", 1)[0]
+        verdicts = re.findall(
+            r"^\|\s*(?:gpu|cpu)_[^|]+\|[^\n]+\|\s*(True|False)\s*\|\s*$", table, re.M
+        )
+        if observed[identity] != "missing" or len(verdicts) != 1:
+            observed[identity] = "ambiguous"
+        else:
+            observed[identity] = verdicts[0] == "True"
+    if error_label is not None:
+        for case in re.findall(r"(?im)^case\s+id_(\d+)\s*:\s*(?:timeout|execution_error)\s*$", log):
+            identity = int(case)
+            if observed.get(identity) == "missing":
+                observed[identity] = error_label
+    return observed
+
+
+def _parse_xlsx_invalid_ids(output_dir, ws):
+    """Read ATK's per-case xlsx report to find cases marked invalid (e.g. NaN/Inf golden)."""
+    invalid = set()
+    try:
+        candidates = sorted(p for p in output_dir.rglob("*.xlsx") if p.is_file() and p.resolve().is_relative_to(ws))
+    except OSError:
+        return invalid
+    for path in candidates:
+        try:
+            with zipfile.ZipFile(_io_path(path)) as archive:
+                names = archive.namelist()
+                sheet = next((n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")), None)
+                if not sheet:
+                    continue
+                shared = []
+                if "xl/sharedStrings.xml" in names:
+                    sroot = ET.fromstring(archive.read("xl/sharedStrings.xml"))
+                    sns = {"s": sroot.tag.split("}")[0].strip("{")}
+                    for si in sroot.findall("s:si", sns):
+                        shared.append("".join(si.itertext()))
+                root = ET.fromstring(archive.read(sheet))
+                ns = {"s": root.tag.split("}")[0].strip("{")}
+                rows = root.findall(".//s:sheetData/s:row", ns)
+                if not rows:
+                    continue
+                id_col = detail_col = None
+                for idx, row in enumerate(rows):
+                    cells = {}
+                    for cell in row.findall("s:c", ns):
+                        ref = "".join(ch for ch in cell.attrib.get("r", "") if ch.isalpha())
+                        ctype = cell.attrib.get("t")
+                        if ctype == "s":
+                            val_el = cell.find("s:v", ns)
+                            text = shared[int(val_el.text)] if val_el is not None and val_el.text else ""
+                        elif ctype == "inlineStr":
+                            text = "".join(cell.itertext())
+                        else:
+                            val_el = cell.find("s:v", ns)
+                            text = val_el.text if val_el is not None and val_el.text else ""
+                        cells[ref] = text
+                    if idx == 0:
+                        by_name = {v.strip(): k for k, v in cells.items()}
+                        id_col = by_name.get("编号")
+                        detail_col = by_name.get("精度详情")
+                        if not id_col or not detail_col:
+                            break
+                        continue
+                    detail = cells.get(detail_col, "")
+                    if "this test case is invalid" in detail.lower():
+                        raw_id = cells.get(id_col, "").strip()
+                        if raw_id.isdecimal():
+                            invalid.add(int(raw_id))
+        except (OSError, zipfile.BadZipFile, ET.ParseError, ValueError, KeyError, IndexError):
+            continue
+    return invalid
+
+
+def _read_job(spec, *, expected_workspace="", local_workspace=""):
+    job_id = spec.get("job_id") or ""
+    exit_code = spec.get("result_exit_code")
+    if exit_code is not None and exit_code != 0:
+        return None, f"作业 {job_id} 退出码异常（{exit_code}）"
+    raw_ws = spec.get("workspace")
+    relative = _safe_relative(spec.get("test_suite_json"))
+    output_index = spec.get("output_index")
+    if not isinstance(raw_ws, str) or not raw_ws or relative is None or type(output_index) is not int or output_index < 0:
+        return None, f"作业 {job_id} 回执缺少工作区、用例路径或输出序号"
+    try:
+        ws = Path(raw_ws).resolve(strict=True)
+        if not ws.is_dir():
+            return None, f"作业 {job_id} 远端工作区不存在"
+    except OSError as exc:
+        return None, f"作业 {job_id} 远端工作区无法访问：{exc}"
+    if not _workspace_owned(ws, expected_workspace, local_workspace):
+        return None, f"作业 {job_id} 的远端工作区不属于当前任务"
+    raw_suite, err = read_suite_at_submission(ws, relative, spec.get("submitted_at"))
+    if err:
+        return None, f"作业 {job_id} {err}"
+    try:
+        rows = json.loads(raw_suite)
+    except (ValueError, UnicodeError) as exc:
+        return None, f"作业 {job_id} 提交的用例无法解析：{exc}"
+    if not isinstance(rows, list) or not rows:
+        return None, f"作业 {job_id} 提交的用例集为空"
+    ids = []
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("id")) is not int:
+            return None, f"作业 {job_id} 提交的用例缺少整数 id"
+        ids.append(row["id"])
+    if len(set(ids)) != len(ids):
+        return None, f"作业 {job_id} 提交的用例存在重复 id"
+    output_dir = ws / "02_atk_run/atk_output" / f"job-{output_index}"
+    try:
+        if not output_dir.is_dir() or not output_dir.resolve(strict=True).is_relative_to(ws):
+            return None, f"作业 {job_id} 缺少 ATK 输出目录"
+        logs = sorted(p for p in output_dir.rglob("atk.log") if p.is_file() and p.resolve().is_relative_to(ws))
+        if not logs:
+            return None, f"作业 {job_id} 缺少 atk.log"
+        content = "\n".join(_io_path(p).read_bytes().decode("utf-8", errors="replace") for p in logs)
+    except OSError as exc:
+        return None, f"作业 {job_id} 的 atk.log 无法读取：{exc}"
+    parsed = parse_atk_log(content, ids)
+    for case_id in _parse_xlsx_invalid_ids(output_dir, ws):
+        if parsed.get(case_id) is True:
+            parsed[case_id] = "accuracy_unavailable"
+    return {_case_key(row): parsed[row["id"]] for row in rows}, None
+
+
+def summarize_jobs(specs, *, expected_workspace="", local_workspace=""):
+    """Aggregate case-level outcomes across formal completed jobs (Option A: allow ATK invalid/NaN)."""
+    ordered = sorted(
+        specs,
+        key=lambda item: (
+            str(item.get("finished_at") or ""),
+            str(item.get("submitted_at") or ""),
+            str(item.get("job_id") or ""),
+        ),
+    )
+    cases = {}
+    non_deterministic = set()
+    jobs = []
+    job_errors = []
+    for spec in ordered:
+        job_id = str(spec.get("job_id") or "")
+        jobs.append(job_id)
+        observed, error = _read_job(
+            spec,
+            expected_workspace=expected_workspace,
+            local_workspace=local_workspace,
+        )
+        if error:
+            job_errors.append(error)
+            continue
+        for key, outcome in observed.items():
+            current = cases.get(key)
+            if type(outcome) is bool:
+                if type(current) is bool and current != outcome:
+                    non_deterministic.add(key)
+                    cases[key] = False
+                elif key not in non_deterministic:
+                    cases[key] = outcome
+            elif outcome == "accuracy_unavailable":
+                if type(current) is not bool:
+                    cases[key] = "accuracy_unavailable"
+            elif current is None or (current == "missing" and outcome in ("execution_error", "ambiguous")):
+                cases[key] = outcome
+
+    total_cases = len(cases)
+    accuracy_pass = sum(v is True for v in cases.values())
+    accuracy_false = sum(v is False for v in cases.values())
+    accuracy_unavailable = sum(v == "accuracy_unavailable" for v in cases.values())
+    execution_success = accuracy_pass + accuracy_false + accuracy_unavailable
+    execution_error = sum(v == "execution_error" for v in cases.values())
+    missing_log = sum(v == "missing" for v in cases.values())
+    ambiguous = sum(v == "ambiguous" for v in cases.values())
+    comparison_count = accuracy_pass + accuracy_false
+    all_compared = (
+        not job_errors
+        and total_cases > 0
+        and execution_success == total_cases
+        and execution_error == 0
+        and missing_log == 0
+        and ambiguous == 0
+        and comparison_count > 0
+    )
+    return {
+        "status": "verified",
+        "jobs": jobs,
+        "job_errors": job_errors,
+        "total_cases": total_cases,
+        "execution_success": execution_success,
+        "accuracy_pass": accuracy_pass,
+        "accuracy_false": accuracy_false,
+        "accuracy_unavailable": accuracy_unavailable,
+        "execution_error": execution_error,
+        "missing_log": missing_log,
+        "ambiguous": ambiguous,
+        "non_deterministic": len(non_deterministic),
+        "comparison_count": comparison_count,
+        "all_cases_compared": all_compared,
+    }
+
+
+def inspect_workspace(queue_dir, *, expected_workspace="", local_workspace="", formal_job_ids=None):
+    """Discover all receipts for this task's workspace in .atk_queue and summarize completed formal jobs."""
+    receipts = discover_workspace_receipts(
+        queue_dir,
+        expected_workspace=expected_workspace,
+        local_workspace=local_workspace,
+    )
+    formal = set(formal_job_ids or ())
+    completed = [
+        receipt for receipt in receipts
+        if receipt.get("status") == "completed"
+        and not is_focused_job(receipt)
+        and (not formal or receipt.get("job_id") in formal)
+    ]
+    summary = (
+        summarize_jobs(
+            completed,
+            expected_workspace=expected_workspace,
+            local_workspace=local_workspace,
+        )
+        if completed
+        else None
+    )
+    return {
+        "status": "verified",
+        "discovery": "workspace",
+        "receipts": receipts,
+        "summary": summary,
+    }
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4:
+        raw = read_at_submission(Path(sys.argv[1]), sys.argv[2], sys.argv[3])
+        if raw:
+            sys.stdout.buffer.write(raw)
+    else:
+        payload = json.loads(sys.argv[1])
+        if isinstance(payload, dict) and payload.get("mode") == "workspace":
+            result = inspect_workspace(
+                Path(".atk_queue"),
+                expected_workspace=payload.get("expected_workspace") or "",
+                local_workspace=payload.get("local_workspace") or "",
+                formal_job_ids=payload.get("formal_job_ids"),
+            )
+        elif isinstance(payload, dict):
+            result = summarize_jobs(
+                payload.get("specs") or [],
+                expected_workspace=payload.get("expected_workspace") or "",
+                local_workspace=payload.get("local_workspace") or "",
+            )
+        else:
+            result = summarize_jobs(payload)
+        print(json.dumps(result, ensure_ascii=False))

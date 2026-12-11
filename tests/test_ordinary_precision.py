@@ -13,6 +13,29 @@ from rasbot.core import Store
 from rasbot.precision.execution.workflow import PrecisionWorkflows
 
 
+def _verified_atk_log(total=1, passed=1, failed=0, unavailable=0, error=0, missing=0):
+    done = passed + failed
+    executed = done + unavailable
+    return {
+        "status": "verified",
+        "jobs": ["official"],
+        "job_errors": [],
+        "total_cases": total,
+        "execution_success": executed,
+        "accuracy_pass": passed,
+        "accuracy_false": failed,
+        "accuracy_unavailable": unavailable,
+        "execution_error": error,
+        "missing_log": missing,
+        "ambiguous": 0,
+        "non_deterministic": 0,
+        "comparison_count": done,
+        "all_cases_compared": (
+            total > 0 and executed == total and error == 0 and missing == 0 and done > 0
+        ),
+    }
+
+
 class OrdinaryPrecisionTests(unittest.TestCase):
     def setUp(self):
         mock_queue_probe(self)
@@ -95,6 +118,7 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             focused.mkdir(parents=True)
             (focused / "job.json").write_text('{"job_id":"followup","status":"failed"}')
             result = observe(run)
+            result["atk_log_observed"] = _verified_atk_log(total=10, passed=0, failed=10)
             assess_delivery(run, result)
             self.assertNotIn("delivery_issue", result)
             self.assertEqual(result["failed_job_ids"], ["followup"])
@@ -103,7 +127,7 @@ class OrdinaryPrecisionTests(unittest.TestCase):
         from rasbot.precision.execution.driver import assess_delivery
         run = {'trials': [{'report_path': 'report.html'}]}
         receipts = [{'job_id': 'first', 'status': 'failed'}, {'job_id': 'retry', 'status': 'completed'}]
-        result = {'report_job_ids': ['retry'], 'queue_receipts': receipts, 'all_cases_compared': True}
+        result = {'report_job_ids': ['retry'], 'queue_receipts': receipts, 'atk_log_observed': _verified_atk_log()}
         assess_delivery(run, result)
         self.assertNotIn('delivery_reason', result)
         self.assertEqual(result['failed_job_ids'], ['first'])
@@ -111,7 +135,7 @@ class OrdinaryPrecisionTests(unittest.TestCase):
     def test_job_names_have_no_effect_on_acceptance(self):
         from rasbot.precision.execution.driver import assess_delivery
         for job in ("focused-retry", "batch-1"):
-            result = {"all_cases_compared": True, "report_job_ids": [job], "queue_receipts": [
+            result = {"atk_log_observed": _verified_atk_log(), "report_job_ids": [job], "queue_receipts": [
                 {"job_id": job, "status": "completed"},
                 {"job_id": "recheck", "status": "failed"}]}
             assess_delivery({"trials": [{"report_path": "report.html"}]}, result)
@@ -134,6 +158,7 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             result = observe(run)
             result['queue_receipts'] = [dict(job_id='original', status='failed'),
                                         dict(job_id='retry', status='completed')]
+            result['atk_log_observed'] = _verified_atk_log(total=1000, passed=930, failed=70)
             assess_delivery(run, result)
             self.assertNotIn('delivery_reason', result)
             self.assertEqual(result['failed_job_ids'], ['original'])
@@ -170,6 +195,7 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             self.assertNotIn("focused", next(r for r in result["queue_receipts"] if r["job_id"] == "probe-2"))
             (report / "receipts/official.json").write_text('{"job_id":"official","status":"completed"}')
             result = observe(run)
+            result["atk_log_observed"] = _verified_atk_log()
             assess_delivery(run, result)
             self.assertNotIn("delivery_reason", result)
             with patch("rasbot.precision.hardware.atk_queue.Queue") as queue:
@@ -197,6 +223,7 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                 data = dict(atk_observed=counts, verdict={"status":"fault"}, rounds=rounds, **extra)
                 (report / "analysis.json").write_text(json.dumps(data))
                 result = observe(run)
+                result["atk_log_observed"] = _verified_atk_log(total=3, passed=0, failed=3)
                 assess_delivery(run, result)
                 return result
 
@@ -220,6 +247,12 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             recheck["success"] = 2
             self.assertIn("focused_recheck", evaluate({}, focused_recheck=recheck)["delivery_reason"])
             (report / "receipts").mkdir()
+            for state in ("queued", "running"):
+                (report / "receipts/active.json").write_text(json.dumps(dict(job_id="second", status=state)))
+                result = evaluate({"first":{"queue_job_id":"official","status":"completed"},
+                                   "second":{"queue_job_id":"second","status":"completed"}})
+                self.assertEqual(result["delivery_status"], "insufficient")
+                self.assertIn("second", result["delivery_reason"])
             (report / "receipts/failure.json").write_text('{"job_id":"third-job","status":"failed"}')
             result = evaluate({"third":{"queue_job_id":"third-job","status":"completed"}})
             self.assertIn("third-job", result["jobs"])
@@ -275,36 +308,42 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             formal = dict(job_id="official", status="completed")
             receipt.write_text(json.dumps(formal))
 
-            def evaluate():
+            def evaluate(atk_log=None):
                 result = observe(run)
+                if atk_log is not None:
+                    result["atk_log_observed"] = atk_log
                 assess_delivery(run, result)
                 return result
 
+            ok_log = _verified_atk_log(total=1, passed=0, failed=1)
             analysis = report / "analysis.json"
             valid = json.dumps({"atk_observed": {"accuracy_pass": 0, "accuracy_false": 1, "total_cases": 1, "execution_success": 1, "execution_error": 0, "accuracy_unavailable": 0}})
             analysis.write_text(valid)
-            self.assertIn("delivery_reason", evaluate())
+            self.assertIn("delivery_reason", evaluate(ok_log))
             for ext in ("md", "html"):
                 artifact = report / ("precision_fault_report." + ext)
                 artifact.write_text("Report")
-                self.assertNotIn("delivery_reason", evaluate())
+                self.assertNotIn("delivery_reason", evaluate(ok_log))
                 artifact.unlink()
             artifact.write_text("Report")
             receipt.write_text(json.dumps({**formal, "focused": True}))
-            self.assertIn("delivery_reason", evaluate())
+            self.assertIn("delivery_reason", evaluate(ok_log))
             receipt.write_text(json.dumps(formal))
+            # Missing or non-standard analysis.json still passes when ATK log is verified.
             analysis.unlink()
-            self.assertIn("delivery_reason", evaluate())
+            self.assertNotIn("delivery_reason", evaluate(ok_log))
             for body in ("{", "null", "{}", '{"atk_observed":{"accuracy_pass":1}}'):
                 analysis.write_text(body)
-                self.assertIn("delivery_reason", evaluate())
+                self.assertNotIn("delivery_reason", evaluate(ok_log))
+            # Missing or incomplete ATK log always fails (single gate, no fallback to analysis.json).
+            analysis.write_text(valid)
+            self.assertEqual(evaluate(None)["delivery_issue"], "缺少可核验的 ATK 真机日志")
+            self.assertEqual(evaluate(_verified_atk_log(total=1, passed=0, failed=0, error=1))["delivery_issue"], "正式精度比较未完成")
+            self.assertEqual(evaluate(_verified_atk_log(total=1, passed=0, failed=0, unavailable=1))["delivery_issue"], "无有效精度比较")
             blocked = json.loads(valid)
             blocked["verdict"] = {"status": "blocked", "summary": "标杆结果不可用"}
             analysis.write_text(json.dumps(blocked))
-            self.assertEqual(evaluate()["delivery_issue"], "精度比较受阻")
-            for value in (0, -1, True, 1.5, "1"):
-                analysis.write_text(json.dumps({"atk_observed": {"accuracy_pass": value, "accuracy_false": 0}}))
-                self.assertIn("delivery_reason", evaluate())
+            self.assertEqual(evaluate(ok_log)["delivery_issue"], "精度比较受阻")
 
     def test_workflow_waits_for_session_idle_without_resubmitting(self):
         from unittest.mock import patch
@@ -328,7 +367,9 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             client.session_context.return_value = ctx
             receipt = {"job_id": "sample-job", "status": "completed"}
             with patch("rasbot.precision.execution.driver.queue_status",
-                       side_effect=lambda _, result, **kwargs: result.update(queue_receipts=[receipt])):
+                       side_effect=lambda _, result, **kwargs: result.update(queue_receipts=[receipt])), \
+                 patch("rasbot.precision.execution.driver.observe_atk_logs",
+                       side_effect=lambda _, result, **kwargs: result.update(atk_log_observed=_verified_atk_log())):
                 tick(driver, run)
                 driver.complete_native.assert_not_called()
                 (ws / "03_report").mkdir()
@@ -375,7 +416,12 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                     result["queue_receipts"] = [{"job_id": "job", "status": "completed"}]
                     if cancel:
                         driver.stop(tid)
-                with patch("rasbot.precision.execution.driver.queue_status", side_effect=collect):
+                def collect_logs(config, result, **kwargs):
+                    result["atk_log_observed"] = _verified_atk_log(
+                        total=total, passed=0, failed=compared, error=total - compared
+                    )
+                with patch("rasbot.precision.execution.driver.queue_status", side_effect=collect), \
+                     patch("rasbot.precision.execution.driver.observe_atk_logs", side_effect=collect_logs):
                     tick(driver, run)
                 task = store.get(tid)
                 self.assertEqual(task["state"], expected)
@@ -461,7 +507,9 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                 client.session_context.return_value = [
                     {"type":"user"}, {"type":"assistant","text":"sample--01"}, {"type":"idle","outcome":"succeeded"}]
                 driver = PrecisionWorkflows(runtime, engine)
-                driver.advance_once(driver.detail(tid))
+                with patch("rasbot.precision.execution.driver.observe_atk_logs",
+                           side_effect=lambda _, res, **kw: res.update(atk_log_observed=_verified_atk_log(total=1, passed=0, failed=1)) if has_report else None):
+                    driver.advance_once(driver.detail(tid))
                 self.assertEqual(store.get(tid)["state"], "engine_running", driver.detail(tid).get("reason"))
                 self.assertEqual(client.open_session.call_args.args[0], str(store.root / "runs" / tid / "execution"))
                 sid, sent = client.send_prompt.call_args.args
@@ -483,7 +531,9 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                     (report / "analysis.json").write_text(json.dumps({"verdict":{"status":"fault"},"atk_observed":{"accuracy_pass":0,"accuracy_false":1,"total_cases":1,"execution_success":1,"execution_error":0,"accuracy_unavailable":0}}))
                     (report / "job.json").write_text('{"job_id":"formal","status":"completed"}')
                     (report / "precision_fault_report.html").write_text("partial report")
-                driver.advance_once(driver.detail(tid))
+                with patch("rasbot.precision.execution.driver.observe_atk_logs",
+                           side_effect=lambda _, res, **kw: res.update(atk_log_observed=_verified_atk_log(total=1, passed=0, failed=1)) if has_report else None):
+                    driver.advance_once(driver.detail(tid))
                 task = store.get(tid)
                 self.assertEqual(task["state"], "task_succeeded" if has_report else "validation_failed")
                 self.assertEqual(task["result"]["delivery_status"], "verified" if has_report else "insufficient")

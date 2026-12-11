@@ -247,8 +247,13 @@ class AcpClient:
             response = self.transport.call('session/resume',dict(sessionId=sid,cwd=cwd,mcpServers=[]))
             self.configure_session(sid, response)
             self.active.add(sid)
-            ctx = self.context(sid)
-            if ctx and ctx[-1]['type'] != 'idle':
+            # Resume may emit progress or model notices after the original reply.
+            with closing(sqlite3.connect(self.db)) as db:
+                last_boundary = db.execute(
+                    "SELECT kind FROM updates WHERE session=? AND kind IN ('user','idle') ORDER BY seq DESC LIMIT 1",
+                    (sid,),
+                ).fetchone()
+            if last_boundary == ('user',):
                 self.journal(sid,'gap',dict(text='连接中断期间的进度未采集'))
                 self.journal(sid,'idle',dict(outcome='unknown',error='执行终态未能确认，未重发任务'))
 
@@ -307,8 +312,9 @@ class AcpClient:
         users = [i for i,m in enumerate(context) if m.get('type') == 'user' and m.get('text') == prompt]
         if not users:
             return 'unseen'
-        turn = context[users[-1]+1:]
-        receipt = turn_receipt(turn)
+        start = users[-1] + 1
+        end = next((i for i in range(start, len(context)) if context[i]['type'] == 'user'), len(context))
+        receipt = turn_receipt(context[start:end])
         return receipt.get('outcome', 'unknown') if receipt else 'running'
 
     def send_prompt(self, sid, text) -> None:
@@ -435,8 +441,9 @@ class AcpClient:
     def session_info(self,sid):
         if self.session(sid)[1]:
             return {'id':sid, 'closed':True}
-        self.resume(sid)
-        return {'id':sid}
+        self.require_connection()
+        with self.receipt_lock:
+            return {'id':sid, 'pending': sid in self.pending_prompts}
 
     def model_identity(self, value):
         return {'providerID': self.engine_id, 'id': value}

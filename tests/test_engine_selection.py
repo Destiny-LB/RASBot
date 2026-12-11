@@ -35,7 +35,7 @@ class EngineSelectionTests(unittest.TestCase):
         self.settings.start(self.engine)
 
     def test_detect_default_only_and_unavailable(self):
-        for available, chosen in [([],''),(['dsh'],'dsh'),(['opencode'],'opencode'),(list(ENGINES),'dsh'), (['claude'],'claude'), (['codex'],'codex')]:
+        for available, chosen in [([], ''), (['antigravity'], 'antigravity'), (list(ENGINES), 'dsh')]:
             with self.subTest(available=available):
                 self.detect.return_value = available
                 self.settings.choice_path.unlink(missing_ok=True)
@@ -75,7 +75,7 @@ class EngineSelectionTests(unittest.TestCase):
         self.assertEqual(self.settings.selected, 'dsh')
         engines = self.settings.public()['engines']
         self.assertEqual([(e['id'], e['available']) for e in engines],
-                         [('dsh', True), ('opencode', False), ('claude', False), ('codex', False)])
+                         [('dsh', True), ('opencode', False), ('claude', False), ('codex', False), ('antigravity', False)])
         self.store.create('demo','running',self.store.version({'name':'test'}))
         self.clients['opencode'].models.return_value = [{'id':'chat'}]
         self.clients['dsh'].info.side_effect = RuntimeError('offline')

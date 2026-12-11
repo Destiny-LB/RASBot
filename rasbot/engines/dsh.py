@@ -6,6 +6,7 @@ import shutil
 from .acp_client import AcpClient, AcpEngine
 from .acp_transport import Transport
 from .dsh_profile import model_patch
+from .executable_file import is_executable_file
 
 
 class DshClient(AcpClient):
@@ -46,8 +47,8 @@ def dsh_command(launcher, patch):
 def dsh_launcher():
     override = os.environ.get('RASBOT_DSH_BIN')
     found = override or shutil.which('dsh')
-    if found and Path(found).is_file():
-        return Path(found)
+    if found and is_executable_file(Path(found)):
+        return Path(found).absolute()
     if os.name == 'nt':
         import winreg
         key = r'Software\Microsoft\Windows\CurrentVersion\Uninstall'

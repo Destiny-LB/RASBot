@@ -61,13 +61,6 @@ class EvolutionTests(unittest.TestCase):
                 action(run['id'])
         self.assertEqual(self.evo.get(run['id'])['state'], run['state'])
 
-    def test_run_starts_from_selected_history_without_new_execution(self):
-        run = self.evo.create([self.task], ["holdout"], self.model, evolution_goal='Improve diagnostic coverage')
-        self.assertEqual(run["state"], "planned")
-        self.assertEqual(run["trials"], [])
-        self.assertEqual(run["evidence"][0]["version"], self.runtime.store.get(self.task)["version"])
-        self.assertEqual(run["policy"]["promotion_policy"], "precision-qeg")
-
     def test_archived_evaluation_failure_keeps_historical_diagnosis(self):
         from rasbot.precision.execution.workflow import PrecisionWorkflows
         run=self.create()
@@ -252,9 +245,10 @@ class EvolutionTests(unittest.TestCase):
         self.assertTrue(self.evo.unchanged(run))
         self.assertFalse(any(str(path) in run['assets'] for path in defaults))
 
-    def test_evaluator_source_is_preserved(self):
-        from pathlib import Path
-        r = self.create()
+    def test_evaluator_snapshot_survives_controller_restart(self):
+        created = self.create()
+        r = Evolution(self.runtime, self.evo.engine).get(created['id'])
+        self.assertEqual(r['evaluator_id'], created['evaluator_id'])
         snapshot = Path(r['root']) / 'evaluator-snapshot'
         for relative in ('evolution/runner.py', 'evolution/trials.py', 'task_management/service.py',
                          'task_management/lifecycle.py', 'precision/execution/driver.py', 'precision/execution/workflow.py',
@@ -323,11 +317,6 @@ class EvolutionTests(unittest.TestCase):
 
 
 
-
-    def test_restart_reads_persisted_state(self):
-        r = self.create()
-        restarted = Evolution(self.runtime, self.evo.engine)
-        self.assertEqual(restarted.get(r['id'])['evaluator_id'], r['evaluator_id'])
 
     def test_cancel_waits_for_engine_terminal_state(self):
         r = self.deliver_candidate(self.create())

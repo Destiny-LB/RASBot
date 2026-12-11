@@ -21,15 +21,15 @@ def decide(scorecard):
         state, reason = 'rejected', '候选命中晋升红线'
     elif lower is not None and lower > 0:
         state = 'promoted'
-        reason = '综合增益为正' if scorecard['g'] is not None else 'NPU 卡时不完整，综合增益下界仍为正'
+        reason = '综合增益为正' if scorecard['g'] is not None else '任务有效耗时不完整，综合增益下界仍为正'
     elif upper is not None and upper <= 0:
         state = 'rejected'
         if scorecard['g'] is None:
-            reason = 'NPU 卡时不完整，综合增益上界仍不大于零'
+            reason = '任务有效耗时不完整，综合增益上界仍不大于零'
         else:
             reason = '综合增益持平' if upper == 0 else '综合增益为负'
     elif lower is not None:
-        state, reason = 'inconclusive', 'NPU 卡时不完整，综合增益范围同时包含正值和非正值'
+        state, reason = 'inconclusive', '任务有效耗时不完整，综合增益范围同时包含正值和非正值'
     else:
         state = 'inconclusive'
         issues = scorecard['issues']

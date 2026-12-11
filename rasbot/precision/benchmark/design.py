@@ -1,7 +1,18 @@
 """Evidence levels per design point: absent, plausible input, verified comparison."""
 import math
 import struct
+from typing import NamedTuple
 from .structural import classify
+
+
+class ScatterGeometry(NamedTuple):
+    fp32: bool
+    width: int
+    updates: int
+    depth: int
+    axis: int
+    observed: dict
+    spans: dict
 
 
 def bounds(entry):
@@ -35,11 +46,13 @@ def log_points(row, output, tolerance):
             scores[key] = 2
         elif key not in data and span:
             lo, hi = span
-            if hi >= lower and lo <= upper and (key != 'near_zero' or lo != 0 or hi != 0):
+            touches_lower = hi >= lower if key == 'near_zero' else hi > lower
+            if touches_lower and lo <= upper and (key != 'near_zero' or lo != 0 or hi != 0):
                 scores[key] = 1
                 # Require endpoints representable in the declared dtype. A range
                 # crossing zero cannot prove a nonzero sample was materialized.
-                if lower < lo <= hi <= upper and (key != 'near_zero' or lo*hi > 0):
+                inside_lower = lo >= lower if key == 'near_zero' else lo > lower
+                if inside_lower and hi <= upper and (key != 'near_zero' or lo*hi > 0):
                     fmt = {'fp16':'e','fp32':'f','fp64':'d','bf16':'f'}[dtype]
                     raw = [struct.pack('>'+fmt, v) for v in span]
                     if all(struct.unpack('>'+fmt, b)[0] == v and (dtype != 'bf16' or b[-2:]==bytes(2))
@@ -55,24 +68,33 @@ def log_points(row, output, tolerance):
     return scores
 
 
-def scatter_points(row, output):
+def scatter_geometry(row, output):
     inputs = {i['name']:i for i in row['inputs']}
     base, index, src = (inputs[k] for k in ('self','index','src'))
-    levels = dict(small_updates=0, deep_wide=0, long_axis=0)
     axis = inputs['dim']['range_values']
     if isinstance(axis,list) and len(axis)==2 and axis[0]==axis[1]:
         axis = axis[0]
     shape = base['shape']
     if type(axis) is not int or not -len(shape) <= axis < len(shape) or not math.prod(index['shape']):
-        return levels
+        return None
     axis %= len(shape)
     width, updates = shape[axis], index['shape'][axis]
     observed = {k:facts(inputs[k],output,k) for k in ('self','index','src')}
     spans = {k:([v['min'],v['max']] if 'min' in v else bounds(inputs[k])) for k,v in observed.items()}
-    idx, values, initial = (spans[k] for k in ('index','src','self'))
+    idx = spans['index']
     buckets = idx[1]-idx[0]+1 if idx else width
     depth = math.ceil(updates/max(1,buckets))
-    if base['dtype'] == src['dtype'] == 'fp32' and initial and values and updates >= 2:
+    return ScatterGeometry(base['dtype'] == src['dtype'] == 'fp32', width, updates, depth, axis, observed, spans)
+
+
+def scatter_points(row, output):
+    levels = dict(small_updates=0, deep_wide=0, long_axis=0)
+    geometry = scatter_geometry(row, output)
+    if geometry is None:
+        return levels
+    fp32, width, updates, depth, _, observed, spans = geometry
+    values, initial = spans['src'], spans['self']
+    if fp32 and initial and values and updates >= 2:
         if initial[1] >= 2**24 and values[0] <= 1 <= values[1]:
             levels['small_updates'] = 1
             if initial == [2**24,2**24] and values == [1,1] and depth >= 2:

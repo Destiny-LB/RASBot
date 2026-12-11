@@ -19,7 +19,8 @@ def create_workflow(store, domain, slug, version, *, request_id=None, workflow_m
     def initial(identity):
         record = dict(id=identity, state='generation', root=str(store.root / 'runs' / identity),
                       harness=version, trials=[dict(task_id=identity, role='harness', slug=slug)],
-                      evolution_trial=evolution_trial)
+                      evolution_trial=evolution_trial,
+                      remote_workspace_suffix=f".runs/rasbot-{identity}")
         if experiment_id is not None:
             record['experiment_id'] = experiment_id
         if workflow_model is not None:
@@ -158,7 +159,8 @@ def workspace_trace(workspace, result=None, active_route=None):
             earliest = min(observations, key=lambda item: (not item.get("created"), item.get("created")))
             stage(label, earliest, "observed")
 
-    count = comparison_count(data) if analysis_file else result.get("comparison_count")
+    log_count = (result.get("atk_log_observed") or {}).get("comparison_count")
+    count = (comparison_count(data) if analysis_file else result.get("comparison_count")) or log_count
     if count:
         stage("已取得逐例比较记录", analysis_file or {}, "observed")
     for name in PRIMARY_REPORT_PATHS:

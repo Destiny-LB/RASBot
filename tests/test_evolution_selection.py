@@ -35,15 +35,17 @@ class SelectionTests(unittest.TestCase):
         self.runtime.store.transition(identity, 'queued', state, {'session_id': 'real-session'})
         return identity
 
-    def test_defaults_are_first_visible_run_and_independent_operator(self):
+    def test_defaults_use_latest_eligible_run_and_are_stable_on_reload(self):
         success = self.task('a', 'task_succeeded')
         failure = self.task('a', 'validation_failed')
         newest = self.task('b', 'task_succeeded')
+        self.task('a', 'cancelled')
         r = self.selection.recommend()
-        self.assertEqual(r['source_ids'], [r['source_choices'][0]['id']])
+        self.assertEqual([task['id'] for task in r['source_choices']], [newest, failure, success])
         self.assertEqual(r['source_ids'], [newest])
         self.assertEqual(r['slugs'], ['b', 'a'])
         self.assertTrue(r['ready'])
+        self.assertEqual(self.selection.recommend(), r)
 
     def test_no_evidence_does_not_invent_diagnosis(self):
         r = self.selection.recommend()
@@ -56,21 +58,6 @@ class SelectionTests(unittest.TestCase):
         (self.runtime.repo / 'prompts/new.md').write_text('new')
         self.assertNotIn('new', self.selection.recommend()['pool'])
 
-    def test_success_only_selects_latest_and_excludes_unstarted_cancel(self):
-        self.task('a', 'task_succeeded')
-        newest = self.task('b', 'task_succeeded')
-        self.task('a', 'cancelled')
-        r = self.selection.recommend()
-        self.assertEqual(r['source_ids'], [newest])
-        self.assertEqual(r['slugs'], ['b', 'a'])
-
-    def test_repeated_load_keeps_same_defaults(self):
-        self.task('a', 'task_succeeded')
-        first=self.selection.recommend()
-        self.assertEqual(first,self.selection.recommend())
-        self.assertEqual(len(first['source_ids']),1)
-        self.assertEqual(first['slugs'],['a','b'])
-
     def test_precision_catalog_does_not_require_ssh_session(self):
         precision = Selection(self.runtime)
         self.assertFalse((self.runtime.store.root / 'ssh-session.json').exists())
@@ -78,15 +65,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(result['policy'], 'completed-run-evidence')
         self.assertEqual(result['pool'], [])
         self.assertFalse(result['benchmark_ready'])
-        self.assertNotIn('硬件', result['reason'])
+        self.assertEqual(result['reason'], '固定验证算子不可用：ops-math-v910-aclnnLog1p、ops-nn-v910-aclnnScatterAdd')
         (self.runtime.repo / 'tasks/aclnnExpm1').mkdir()
         self.assertIn('aclnnExpm1', precision.pool())
         self.assertFalse(precision.path.exists())
-
-    def test_precision_empty_catalog_reports_missing_tasks(self):
-        from unittest.mock import patch
-        precision = Selection(self.runtime)
-        with patch.object(precision.agent, 'catalog', return_value=[]):
-            result = precision.recommend()
-        self.assertEqual(result['pool'], [])
-        self.assertEqual(result['reason'], '固定验证算子不可用：ops-math-v910-aclnnLog1p、ops-nn-v910-aclnnScatterAdd')

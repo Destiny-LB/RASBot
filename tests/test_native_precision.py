@@ -184,6 +184,7 @@ class NativeTests(unittest.TestCase):
                 flow.advance_once(flow.detail(task))
                 run = flow.detail(task)
                 self.assertEqual(run["state"], "submission_unknown")
+                self.assertTrue(run["preparation_started_at"].endswith("+00:00"))
                 self.assertEqual(Path(run["execution_directory"]).parent, Path(run["root"]))
                 self.assertEqual((Path(run["execution_directory"]) / "openskill/00_prepare_task.md").read_text(),
                                  "# " + role)
@@ -298,16 +299,23 @@ class NativeTests(unittest.TestCase):
                 artifact = ws / name
                 artifact.parent.mkdir(parents=True, exist_ok=True)
                 artifact.write_text(json.dumps(value))
-            receipt = dict(job_id="official", workspace="/remote/.runs/rasbot-trial", output_index=0,
+            receipt = dict(job_id="official", workspace="/remote/.runs/rasbot-trial", output_index=0, submitted_at="2099-01-01T12:00:00",
                            status="completed", result_exit_code=0, test_suite_json="02_atk_run/atk_input/test_suite.atk.json")
             trial = dict(task_id="trial", slug="sample")
             with patch.object(evaluation_evidence, "Queue") as queue:
-                queue.return_value.execute.return_value = b"queue tool fingerprint"
+                import shlex
+                from rasbot.precision.evaluation.submitted_input import read_at_submission
+                def execute(cmd, data=None):
+                    if cmd.startswith("python3 -I - "):
+                        _, relative, submitted = shlex.split(cmd)[3:]
+                        return read_at_submission(ws, relative, submitted)
+                    return b"queue tool fingerprint"
+                queue.return_value.execute.side_effect = execute
                 queue.return_value.read_remote.side_effect = [json.dumps(receipt).encode(), b"| id_1 |\n| cpu_ref | test | True |\n"]
                 result = evaluation_evidence.evaluate_trial(SimpleNamespace(store=store),run,trial)
                 self.assertTrue(result["validation"]["passed"])
-                self.assertIn(hashlib.sha256((ws / receipt["test_suite_json"]).read_bytes()).hexdigest().encode(),
-                              queue.return_value.execute.call_args.args[1])
+                self.assertEqual(trial["suite_jobs"]["official"]["sha256"],
+                                 hashlib.sha256((ws / receipt["test_suite_json"]).read_bytes()).hexdigest())
                 # The report claims a pass. A genuine mismatch is evidence for the benchmark.
                 from rasbot.precision.benchmark.observations import measure
                 report["s3_analysis"] = {"failure_groups": []}
@@ -318,8 +326,13 @@ class NativeTests(unittest.TestCase):
                 self.assertTrue(result["validation"]["passed"])
                 observed = measure("sample", trial)
                 self.assertEqual(observed["failed"] - observed["flags"], {1})
-                self.assertEqual(queue.return_value.execute.call_count, 2)  # shared and per-job input hashes
-                failed = dict(receipt, job_id="first", status="failed", result_exit_code=1)
+                # A present-day file cannot establish the input for a past submission.
+                stale = dict(receipt, submitted_at="2000-01-01T12:00:00")
+                queue.return_value.read_remote.side_effect = [json.dumps(stale).encode()]
+                evaluation_evidence.evaluate_trial(SimpleNamespace(store=store),run,trial)
+                with self.assertRaisesRegex(ValueError, "official.*提交时的用例"):
+                    measure("sample", trial)
+                failed = dict(receipt, job_id="first", status="failed", result_exit_code=1, submitted_at=None)
                 report["evidence"]["job_ids"] = ["first", "official"]
                 report_path = ws / "03_report/analysis.json"
                 report_path.write_text(json.dumps(report))
@@ -331,18 +344,15 @@ class NativeTests(unittest.TestCase):
                 # Native provenance can identify a failed attempt omitted from the report.
                 report["evidence"]["job_ids"] = ["official"]
                 report_path.write_text(json.dumps(report))
-                raw_suite = (ws / receipt["test_suite_json"]).read_bytes()
-                later = dict(receipt, submitted_at='2026-01-01T12:00:00', started_at='2026-01-01T12:05:00')
-                earlier = dict(failed, output_index=1, submitted_at='2026-01-01T10:00:00', finished_at='2026-01-01T11:00:00')
+                later = dict(receipt, submitted_at='2099-01-01T12:00:00', started_at='2099-01-01T12:05:00')
+                earlier = dict(failed, output_index=1, submitted_at='2099-01-01T10:00:00', finished_at='2099-01-01T11:00:00')
                 queue.return_value.read_remote.side_effect = [json.dumps(later).encode(), b"| id_1 |\n| cpu_ref | test | True |\n",
                                                             json.dumps(earlier).encode(), b"case id_1: timeout\n"]
-                queue.return_value.execute.side_effect = [b'queue fingerprint', b'', raw_suite, hashlib.sha256(raw_suite).hexdigest().encode()]
                 evaluation_evidence.evaluate_trial(SimpleNamespace(store=store), dict(run, failed_jobs=['first']), trial)
                 observation = measure('sample', trial)
                 self.assertEqual(observation['passed'], {1})
                 self.assertEqual(observation['coverage_pending'], [])
                 self.assertIn('log-first.txt', trial['evaluation_hashes'])
-                queue.return_value.execute.side_effect = None
                 report["evidence"]["job_ids"] = ["first"]
                 report_path.write_text(json.dumps(report))
                 queue.return_value.read_remote.side_effect = [json.dumps(failed).encode()]
@@ -423,14 +433,22 @@ class NativeTests(unittest.TestCase):
         driver.store.get.return_value = {"state":"engine_running", "result":{}}
         run = dict(id="trial", trials=[dict(session_id="s", report_path="report.md")],
                    state="session_running", engine_url="local", engine_id="opencode", evolution_trial=True, queue_route={})
-        observed = dict(all_cases_compared=True, queue_receipts=[dict(job_id="real",status="completed")])
-        with patch("rasbot.precision.execution.driver.observe", return_value=observed), patch.object(
-                evaluation_evidence, "evaluate_trial") as evaluate:
+        run["preparation_started_at"] = "2026-12-04T01:00:00+00:00"
+        observed = dict(queue_receipts=[dict(job_id="real",status="completed")])
+        log_obs = dict(status="verified", jobs=["real"], job_errors=[], total_cases=1, execution_success=1,
+                       accuracy_pass=1, accuracy_false=0, accuracy_unavailable=0, execution_error=0,
+                       missing_log=0, ambiguous=0, non_deterministic=0, comparison_count=1, all_cases_compared=True)
+        with patch("rasbot.precision.execution.driver.observe", return_value=observed), \
+             patch("rasbot.precision.execution.driver.observe_atk_logs",
+                   side_effect=lambda *_, **__: observed.update(atk_log_observed=log_obs)), \
+             patch.object(evaluation_evidence, "evaluate_trial") as evaluate:
             tick(driver, run)
             evaluate.assert_not_called()
         result = driver.complete_native.call_args.args[1]
         self.assertEqual(driver.complete_native.call_args.kwargs["target"], "task_succeeded")
         self.assertEqual(result["session_user_messages"], 0)
+        self.assertEqual(result["task_timing"]["preparation_started_at"], run["preparation_started_at"])
+        self.assertTrue(result["task_timing"]["delivery_checked_at"].endswith("+00:00"))
 
     def test_all_six_cells_launch_the_requested_version_as_native_workflows(self):
         evo = Mock()

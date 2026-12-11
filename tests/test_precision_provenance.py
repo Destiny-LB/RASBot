@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import tempfile
@@ -17,7 +18,8 @@ class ProvenanceTests(unittest.TestCase):
             for job, status, workspace in (("one", "completed", "/task"), ("retry", "failed", "/task"),
                                            ("other", "completed", "/task-2")):
                 (root / status / (job + ".json")).write_text(json.dumps(dict(
-                    job_id=job, status=status, workspace=workspace)))
+                    job_id=job, status=status, workspace=workspace, submitted_at="2026-12-04T01:00:00",
+                    started_at="2026-12-04T10:00:00+08:00")))
             route = dict(root="/queue", queue_role="npu", server="server")
             def query(cmd, script):
                 return json.dumps(workspace_receipts(root, "/task")).encode()
@@ -27,6 +29,10 @@ class ProvenanceTests(unittest.TestCase):
                 self.assertEqual(source["status"], "verified")
                 self.assertEqual([(j["job_id"], j["status"]) for j in source["jobs"]],
                                  [("one", "completed"), ("retry", "failed")])
+                timing = source["jobs"][0]["timing"]
+                self.assertEqual(timing["submitted_at"], datetime(2026, 12, 4, 1).astimezone(timezone.utc).isoformat())
+                self.assertEqual(timing["started_at"], "2026-12-04T02:00:00+00:00")
+                self.assertIsNone(timing["finished_at"])
                 (root / "analysis.json").write_text("a different format")
                 self.assertEqual(verify("task", "v", route, "/task"), source)
                 queue.return_value.execute.side_effect = None

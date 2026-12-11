@@ -6,7 +6,7 @@ RASBot 是面向可靠性测试的 Agent 执行与演进平台。平台通过领
 
 ## 启动工作台
 
-准备 Python 3.10+、至少一种已配置模型的执行引擎。平台默认优先使用 DeepSeek Harness（DSH），也支持 OpenCode、Claude Code 和 Codex，详情见 [执行引擎配置](docs/execution-engines.md)。另需本地 PrecisionTesting 仓库。
+准备 Python 3.10+、至少一种已配置模型的执行引擎。平台默认优先使用 DeepSeek Harness（DSH），也支持 OpenCode、Claude Code、Codex 和 Antigravity，详情见 [执行引擎配置](docs/execution-engines.md)。另需本地 PrecisionTesting 仓库。
 
 在 RASBot 仓库根目录使用当前的 Python 环境即可启动。若希望隔离依赖，可自行创建并激活虚拟环境，再执行相同命令。前两条命令用于首次安装依赖，示例假设 PrecisionTesting 位于 RASBot 的同级目录。
 

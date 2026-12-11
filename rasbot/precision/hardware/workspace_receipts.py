@@ -1,4 +1,5 @@
 """Read ATK queue records for one platform-assigned workspace (also runs remotely)."""
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
@@ -20,8 +21,18 @@ def workspace_receipts(root, workspace):
             job = receipt["job_id"]
             if job != path.stem:
                 raise ValueError("ATK receipt filename and job ID differ")
+            # ATK writes local wall-clock timestamps. Resolve offsets on the queue
+            # host (including historical DST) before comparing to platform UTC.
+            timing = {k: receipt.get(k) for k in ('retry_count', 'device_id', 'device_ids',
+                                                  'harness_retry_count', 'failure_origin')}
+            for key in ('submitted_at', 'started_at', 'finished_at'):
+                try:
+                    stamp = datetime.fromisoformat(receipt[key].replace('Z', '+00:00'))
+                    timing[key] = stamp.astimezone(timezone.utc).isoformat()
+                except (KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError):
+                    timing[key] = None
             jobs[job] = dict(job_id=job, status=receipt["status"], receipt=path.as_posix(),
-                             timing={k: receipt.get(k) for k in ('started_at', 'finished_at', 'retry_count', 'device_id', 'device_ids', 'submitted_at', 'harness_retry_count', 'failure_origin')})
+                             timing=timing)
     return [jobs[key] for key in sorted(jobs)]
 
 

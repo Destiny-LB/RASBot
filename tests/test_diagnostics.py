@@ -6,12 +6,14 @@ from rasbot.precision.development.diagnostics import diagnose
 
 
 class MetaTests(unittest.TestCase):
-    def test_diagnostics_have_no_aggregate_score(self):
+    def test_missing_suite_reports_unmeasured_risk_and_unknown_validity(self):
         report = diagnose({'state':'validation_failed','result':{},'events':[]})
         quality = report['quality']
         self.assertEqual(set(quality), {'metrics', 'measurement_coverage'})
         self.assertIsNone(quality['metrics']['risk_coverage'])
         self.assertEqual(quality['measurement_coverage']['risk_coverage'], 'not_measured')
+        self.assertEqual(quality['metrics']['valid_rules'], 0)
+        self.assertIsNone(report['validity']['eligible'])
         self.assertTrue(report['diagnostics'])
 
     def test_duplicates_are_metric_not_validity_failure(self):
@@ -24,11 +26,6 @@ class MetaTests(unittest.TestCase):
             self.assertNotEqual(report['validity']['eligible'],False)
             self.assertFalse(report['promotion_eligible'])
             self.assertEqual(task['state'],'validation_failed')
-
-    def test_missing_suite_is_quality_failure_not_tampering(self):
-        r=diagnose({'state':'validation_failed','result':{},'events':[]})
-        self.assertEqual(r['quality']['metrics']['valid_rules'],0)
-        self.assertIsNone(r['validity']['eligible'])
 
     def test_missing_trigger_library_reduces_deliverable_completeness(self):
         from rasbot.precision.development.diagnostics import GENERATION_DELIVERABLES

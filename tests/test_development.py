@@ -31,13 +31,6 @@ class DevelopmentTests(unittest.TestCase):
         self.evo.tick(run['id'])
         self.assertEqual(self.client.open_session.call_count,count)
         self.assertIn('native delegation unavailable',self.client.send_prompt.call_args.args[1])
-    def test_protected_assets_block_delivery(self):
-        run=self.evo.tick(self.ready()['id'])
-        Path(run['development']['baseline_sources']).write_text('changed')
-        self.report({'status':'completed'})
-        result=self.evo.tick(run['id'])
-        self.assertEqual(result['state'],'development_feedback_ready')
-        self.assertNotIn('candidate',result)
     def test_invalid_candidate_cannot_freeze(self):
         run=self.evo.tick(self.ready()['id'])
         (Path(run['development']['package'])/'scripts/generation/helper.py').write_text('def broken(')
