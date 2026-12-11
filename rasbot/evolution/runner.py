@@ -28,7 +28,7 @@ EVOLUTION_TASK_MODULES = (
 
 def freeze_evaluator_modules(frozen, protocol, engine_id):
     package = Path(__file__).resolve().parents[1]
-    engine_modules = ('contract.py', 'catalog.py', 'models.py') + ENGINES[engine_id].modules
+    engine_modules = ('contract.py', 'catalog.py', 'models.py', 'executable_file.py') + ENGINES[engine_id].modules
     names = (*EVOLUTION_TASK_MODULES, *getattr(protocol, 'evaluator_modules', ()),
              *(f'engines/{name}' for name in engine_modules))
     sources = {}

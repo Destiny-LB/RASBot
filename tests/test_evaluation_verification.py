@@ -24,12 +24,13 @@ class PairedResultsTests(unittest.TestCase):
             workspace = root / 'runs/task/workspace/sample'
             submitted = workspace / '01_generate/submission/test_suite.json'
             submitted.parent.mkdir(parents=True)
-            submitted.write_text('{}')
+            submitted.write_text('[{"id": 1}]')
             report = workspace / 'report.json'
-            for path in (shared, suite, report):
-                path.write_text('{}')
+            shared.write_text('shared inputs')
+            suite.write_text('{"job": [{"id": 1}]}')
+            report.write_text('{"verdict": {"status": "pass"}}')
             result = dict(workspace=str(workspace), native_report=str(report), verified_input=str(suite),
-                          validation=dict(passed=True, suite_sha256=verification.digest(report),
+                          validation=dict(passed=True, suite_sha256=verification.digest(submitted),
                                           atk_input_sha256=verification.digest(suite)), agent_manifest={'protected': {}})
             trial = dict(task_id='task', role='baseline', jobs=[], suite_jobs={}, report_path=str(report),
                          verified_input=str(suite), evidence_hashes={report.name: verification.digest(report)},
@@ -42,7 +43,7 @@ class PairedResultsTests(unittest.TestCase):
             submitted.write_text('modified after verification')
             with self.assertRaisesRegex(ValueError, '生成证据校验失败'):
                 verification.verify_cell(evo, {'baseline': 'v'}, trial.copy())
-            submitted.write_text('{}')
+            submitted.write_text('[{"id": 1}]')
             operator = workspace / "01_generate/src/extra.cpp"
             operator.parent.mkdir(parents=True)
             operator.write_text("modified")
@@ -105,7 +106,7 @@ class PairedResultsTests(unittest.TestCase):
             trial = dict(role="candidate", slug="probe", task_id="task",
                          evidence_hashes={report.name: hashlib.sha256(report.read_bytes()).hexdigest()})
             report.write_bytes(b"changed")
-            run = dict(candidate="candidate-harness", trials=[trial], policy={"hardware":{"protocol":"native-cycle"}})
+            run = dict(candidate="candidate-harness", trials=[trial])
             evo = Mock()
             evo.store.get.return_value = dict(version="candidate-harness", result={"workspace":tmp})
             evo.save.side_effect = lambda r, event, **kwargs: r
@@ -150,7 +151,7 @@ class PairedResultsTests(unittest.TestCase):
             evo.store.root = root
             evo.store.get.return_value = dict(version="v", result={"workspace":tmp})
             evo.save.side_effect = lambda r, event, **kwargs: r
-            run = dict(baseline="v", trials=[trial], policy={"hardware":{"protocol":"native-cycle"}})
+            run = dict(baseline="v", trials=[trial])
             with patch("rasbot.precision.benchmark.scoring.measure") as score:
                 self.assertEqual(self.finish(evo, run)["state"], "inconclusive")
             score.assert_not_called()

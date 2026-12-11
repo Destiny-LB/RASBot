@@ -41,7 +41,7 @@ def version_history(store, adopted_by_agent, runs):
                                   {k: t[k] for k in ('task_id', 'role', 'slug', 'terminal_state') if k in t}
                                   for t in run['trials'] if t['role'] in roles])
             if decision.get('schema') == PRECISION_BENCHMARK:
-                evaluation['decision'] = {key: decision[key] for key in ('q', 'e', 'g')}
+                evaluation['decision'] = {key: decision[key] for key in ('q', 'e', 'g', 'efficiency_metric', 'g_bounds') if key in decision}
             elif run.get('scores'):
                 evaluation['scores'] = run['scores']
             evaluations.append(evaluation)

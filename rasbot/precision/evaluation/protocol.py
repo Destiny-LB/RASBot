@@ -127,6 +127,8 @@ def collect_cell(evo, trial, t, task):
     )
     trial.update(
         terminal_state=task["state"],
+        task_timing=task["result"].get("task_timing") or {},
+        observed_job_ids=task["result"].get("jobs", []),
         trajectory=trajectory(task),
     )
     metrics = diagnose(task, evo.runtime.repo, evo.store.root / "tool-deps")
@@ -149,7 +151,7 @@ evaluator_modules = ('task_management/analysis.py',) + tuple(
         'development/workspace',
         'execution/__init__', 'execution/driver', 'execution/evidence', 'execution/inputs',
         'execution/workflow',
-        'hardware/__init__', 'hardware/atk_queue', 'hardware/environment', 'hardware/queue_probe',
+        'hardware/__init__', 'hardware/atk_queue', 'hardware/atk_log_summary', 'hardware/environment', 'hardware/queue_probe',
         'hardware/ssh_command', 'hardware/workspace_receipts',
     )
 )

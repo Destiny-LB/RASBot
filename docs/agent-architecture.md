@@ -73,6 +73,6 @@ Demo 通过 `advance()` 调用 `prepare` 并返回终态。需要执行引擎的
 
 ### 执行包领域解耦
 
-`source_package.py` 负责相对路径校验、文本源码落盘与哈希。Precision 通过 `precision/package.py` 选择初始基线文件、校验候选路径和 Python 语法，通过 `precision/execution/driver.py` 装载版本源码与所选算子的固定依赖。Precision 在创建初始 Harness 时保存源码快照，演进时通过 `validate_execution` 校验基线，交付时通过 `collect_development` 收集并校验完整候选源码。参与源码演进的适配器须在基线版本中提供完整源码快照。版本页按当前及父版本保存的内容展示首次源码快照或源码差异。关联评测展示 Precision 的基线与候选能力分 Q、硬件效率分 E 和综合增益 G；采用通用通过数评测的 Agent 展示相应的通过数。新增领域需要提供自己的策略，不能直接用通用路径合法性代替领域授权。
+`source_package.py` 负责相对路径校验、文本源码落盘与哈希。Precision 通过 `precision/package.py` 选择初始基线文件、校验候选路径和 Python 语法，通过 `precision/execution/driver.py` 装载版本源码与所选算子的固定依赖。Precision 在创建初始 Harness 时保存源码快照，演进时通过 `validate_execution` 校验基线，交付时通过 `collect_development` 收集并校验完整候选源码。参与源码演进的适配器须在基线版本中提供完整源码快照。版本页按当前及父版本保存的内容展示首次源码快照或源码差异。关联评测展示 Precision 的基线与候选能力分 Q、任务效率分 E 和综合增益 G；采用通用通过数评测的 Agent 展示相应的通过数。新增领域需要提供自己的策略，不能直接用通用路径合法性代替领域授权。
 
 任务成功使用内部状态 task_succeeded。普通精度任务在会话结束后进入 validating，由 Precision 适配器检查正式比较范围和交付证据。交付不足映射为 failed，会话结果独立保存。

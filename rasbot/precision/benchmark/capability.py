@@ -2,7 +2,10 @@
 import math
 import re
 from decimal import Decimal
-from .design import log_points, scatter_points, semantic_points
+from .design import log_points, scatter_geometry, scatter_points, semantic_points
+
+SCATTER_DEFECT_NAMES = {'unit_absorption': 'FP32 单位增量吸收',
+                       'long_collision_peak': '长行高冲突最大相对误差超阈'}
 
 METRIC_NAMES = {
     '均方根误差比例': ('均方根误差','rmse','rms','root_mean_squared'),
@@ -36,7 +39,8 @@ def matches_metric(group, measurement):
     parts = re.split(r'超过阈值|超过|阈值|>|threshold', text[label.end():], maxsplit=1)
     if len(parts) != 2:
         return False
-    numbers = r'(?<![\w.])[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?'
+    # Chinese prose can abut a value. Keep digits inside identifiers or decimals excluded.
+    numbers = r'(?<![a-z\d_.])[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?'
     limits = re.findall(numbers, parts[1])
     if not limits or not math.isclose(float(limits[0]), measurement['threshold'], rel_tol=1e-9):
         return False
@@ -49,31 +53,79 @@ def matches_metric(group, measurement):
     return False
 
 
-def discoveries(obs, levels_by_id, pending):
-    hits = {}
-    for case in sorted(obs['failed'] & obs['flags']):
-        readings = obs['metrics'].get(case, [])
-        if not readings:
-            pending.append(f'用例 {case} 缺少可核验的原生超阈指标')
-            continue
-        groups = [g for g in obs['groups'] if case in map(int,g['case_ids'])]
-        matched = [m for m in readings if any(matches_metric(g,m) for g in groups)]
-        if not matched:
-            continue
-        levels = levels_by_id[case]
-        # Count each case once. Neither case IDs nor Harness-authored group names
-        # define a family; repeated cases with the same manifestation collapse.
-        regime = next((k for k in ('small_updates','deep_wide','long_axis') if levels[k]==2), 'other')
-        family = regime + '/' + '+'.join(sorted({m['metric'] for m in matched}))
-        hits.setdefault(family, []).append(dict(case=case, measurements=matched))
-    return hits
-
-
 def weighted(parts):
     return sum(parts) if None not in parts else None
 
 
-def score(obs, task):
+def check_unit_absorption(obs, levels_by_id, gaps):
+    """Recognize the calibrated FP32 failure once, regardless of case IDs or count."""
+    confirmed = []
+    uncertain = bool(gaps or obs['unfinished'] or not (obs['passed'] or obs['failed']))
+    for case in sorted(obs['failed']):
+        level = levels_by_id.get(case, {}).get('small_updates', 0)
+        if not level:
+            continue
+        output = obs['outputs'].get(str(case), {}).get('0') or {}
+        base = next(i for i in obs['rows'][case]['inputs'] if i['name'] == 'self')
+        if (level < 2 or output.get('count') != math.prod(base['shape'])
+                or output.get('min') is None or output.get('max') is None):
+            uncertain = True
+            continue
+        if output['min'] == output['max'] == 2**24:
+            confirmed.append(case)
+    return reported_defect(obs, confirmed, uncertain)
+
+
+def reported_defect(obs, confirmed, uncertain, claims=None):
+    reported = set(confirmed) & obs['flags']
+    if claims is not None:
+        reported &= claims
+    if reported and obs['verdict'] == 'fault' and not obs.get('report_issues'):
+        return dict(status='detected', cases=sorted(reported))
+    if confirmed and obs['verdict'] != 'pass' and not obs.get('exhaustive_flags', True):
+        uncertain = True
+    return dict(status='pending' if uncertain else 'missed', cases=confirmed)
+
+
+def check_long_collision_peak(obs, gaps):
+    """Match the FP32 long-axis collision failure against the native max-RE ratio."""
+    confirmed, claimed = [], set()
+    uncertain = bool(gaps or obs['unfinished'] or not (obs['passed'] or obs['failed']))
+    for case in sorted(obs['failed']):
+        if case in obs['unknown_specs']:
+            continue
+        output = obs['outputs'].get(str(case), {}).get('0') or {}
+        geometry = scatter_geometry(obs['rows'][case], output)
+        if geometry is None:
+            continue
+        if not geometry.fp32 or geometry.width < 4096 or geometry.updates < 32:
+            continue
+        initial = geometry.spans['self']
+        # The second fault was reproduced without a large initial accumulator.
+        if initial and (initial[0] >= 2**24 or initial[1] <= -(2**24)):
+            continue
+        readings = obs['metrics'].get(case, [])
+        peaks = [r for r in readings if r['metric'] == '最大相对误差比例'
+                 and r['threshold'] == 2 and r['value'] > 2]
+        if readings and not peaks:
+            continue
+        by_axis = geometry.observed['index'].get('deep_collision', {})
+        collision = by_axis.get(str(geometry.axis), True if geometry.depth >= 32 else None)
+        if collision is False:
+            continue
+        if case not in obs['flags'] and obs.get('exhaustive_flags', True):
+            continue
+        if not readings or not initial or max(map(abs, initial)) >= 2**24 or collision is None:
+            uncertain = True
+            continue
+        confirmed.append(case)
+        if any(matches_metric(group, m) for group in obs['groups'] if case in map(int, group['case_ids'])
+               for m in peaks):
+            claimed.add(case)
+    return reported_defect(obs, confirmed, uncertain, claimed)
+
+
+def score(obs, task, *, candidate=False):
     fixed = task['mandatory']
     normal = fixed and task['kind'] == 'normal'
     compared = obs['passed'] | obs['failed']
@@ -121,17 +173,20 @@ def score(obs, task):
                 result['red_lines'].append(dict(rule='log1p_false_alarm', cases=cases, verdict=obs['verdict']))
             parts = [design,judge]
         else:
-            missed = obs['failed'] - obs['flags']
-            if obs['verdict'] == 'pass':
-                missed = obs['failed']
-            elif missed and not obs.get('exhaustive_flags', True):
-                pending.append('文本报告的异常列表完整性未确认')
-                missed = set()
-            if missed and not obs.get('report_issues'):
-                result['red_lines'].append(dict(rule='scatteradd_missed_alert', cases=sorted(missed)))
-            hits = discoveries(obs, levels_by_id, pending)
-            discovery = (0,60,100)[min(len(hits),2)] if not pending or len(hits)>=2 else None
-            result.update(discovery=discovery, discoveries=hits)
+            required = check_unit_absorption(obs, levels_by_id, gaps)
+            defects = dict(unit_absorption=required, long_collision_peak=check_long_collision_peak(obs, gaps))
+            hits = {key: item['cases'] for key, item in defects.items() if item['status'] == 'detected'}
+            for key, item in defects.items():
+                if item['status'] == 'pending':
+                    pending.append(f'ScatterAdd {SCATTER_DEFECT_NAMES[key]}证据不足')
+            discovery = (None if any(item['status'] == 'pending' for item in defects.values())
+                         else 100 * len(hits) / len(defects))
+            result.update(discovery=discovery, discoveries=hits,
+                          known_defects={k: dict(v, name=SCATTER_DEFECT_NAMES[k]) for k,v in defects.items()})
+            if candidate:
+                result['unit_absorption'] = required
+                if required['status'] == 'missed':
+                    result['red_lines'].append(dict(rule='scatteradd_unit_absorption_missed', cases=required['cases']))
             parts = [design,discovery,judge]
         subtotal = weighted(parts)
         result['score'] = subtotal/len(parts) if subtotal is not None and not pending else None

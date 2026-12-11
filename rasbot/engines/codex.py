@@ -1,5 +1,6 @@
 """RASBot adapter for Codex over ACP."""
 import os
+from pathlib import Path
 
 from .acp_client import AcpClient, AcpEngine
 from .acp_transport import Transport
@@ -42,6 +43,32 @@ class CodexClient(AcpClient):
 
     def start_transport(self):
         return Transport(launcher(), self.notification, env=process_environment())
+
+    def release_workspace(self, directory):
+        """Release Windows Node REPL helpers left behind after session/close."""
+        if os.name != 'nt' or not self.transport or self.transport.process.poll() is not None:
+            return
+        import psutil
+
+        stopped = []
+        try:
+            children = psutil.Process(self.transport.process.pid).children(recursive=True)
+        except psutil.NoSuchProcess:
+            return
+        for child in reversed(children):
+            try:
+                exe = Path(child.exe())
+                if exe.name.lower() not in {'node.exe', 'node_repl.exe'} or 'cua_node' not in (
+                        part.lower() for part in exe.parts):
+                    continue
+                cwd = child.cwd()
+                if cwd and Path(cwd).resolve().is_relative_to(directory):
+                    child.terminate()
+                    stopped.append(child)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+        if stopped:
+            psutil.wait_procs(stopped, timeout=2)
 
 
 class CodexEngine(AcpEngine):

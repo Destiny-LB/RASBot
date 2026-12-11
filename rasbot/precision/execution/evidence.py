@@ -36,10 +36,14 @@ def _round_completion(record, recheck):
     observed = record.get("atk_observed", {})
     if not isinstance(observed, dict):
         return "unknown", "缺少可核验的比较计数"
-    if any(observed.get(k, 0) != 0 for k in ("execution_error", "accuracy_unavailable")):
-        return "incomplete", "存在执行错误或未取得比较结果的用例"
+    if observed.get("execution_error", 0) != 0:
+        return "incomplete", "存在执行错误的用例"
+    unavailable = observed.get("accuracy_unavailable", 0)
+    if type(unavailable) is not int or unavailable < 0:
+        return "unknown", "缺少可核验的比较计数"
 
     compared = comparison_count(record)
+    executed = compared + unavailable if compared is not None else None
     counts = [record["planned"]] if "planned" in record else []
     if "total_cases" in observed:
         counts.append(observed["total_cases"])
@@ -48,6 +52,7 @@ def _round_completion(record, recheck):
         passed, failed = record.get("pass"), record.get("fail")
         if all(type(n) is int and n >= 0 for n in (passed, failed)):
             compared = passed + failed
+            executed = compared
         if "success" in record:
             counts.append(record["success"])
     if "execution_success" in observed:
@@ -57,8 +62,8 @@ def _round_completion(record, recheck):
             return "unknown", "缺少可核验的计划或比较数量"
         if compared == 0:
             return "incomplete", "没有有效比较"
-        if any(type(n) is not int or n != compared for n in counts):
-            return "incomplete", f"已比较 {compared} 例，与本轮计划或执行数量不符"
+        if any(type(n) is not int or n != executed for n in counts):
+            return "incomplete", f"已执行 {executed} 例，与本轮计划或执行数量不符"
     if status in ("running", "queued", "pending") or queue in ("running", "queued", "pending"):
         if record.get("queue_job_id"):
             return "awaiting_receipt", "报告仍记录为执行中，缺少完成回执"
@@ -96,6 +101,8 @@ def reconcile_rounds(rounds, receipts):
         receipt = by_job.get(item["job_id"])
         if receipt == "failed" and item["state"] != "failed":
             item.update(state="failed", reason="本轮关联的 ATK 作业失败")
+        elif item["state"] == "completed" and receipt in ("queued", "pending", "running"):
+            item.update(state="incomplete", reason=f"本轮关联的 ATK 作业尚未完成（{receipt}）")
         elif item["state"] == "awaiting_receipt":
             if receipt == "completed":
                 item.update(state="completed", reason="")
@@ -117,8 +124,7 @@ def formal_job_ids(evidence):
     return formal
 
 
-def focused_receipt(receipt):
-    return receipt.get("focused") is True
+from ..hardware.atk_log_summary import focused_receipt, is_focused_job, is_focused_suite
 
 
 def receipt_can_advance(current, incoming):

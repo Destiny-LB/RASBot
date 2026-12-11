@@ -1,9 +1,14 @@
 from engine_fixture import mock_client
 from rasbot.precision.execution.workflow import PrecisionWorkflows
 from rasbot.precision.execution.workflow import create_workflow
+import os
+import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from rasbot.core import Store
 from rasbot.runtime import Runtime
 from rasbot.task_management.states import public_run
@@ -100,6 +105,91 @@ class CoreTests(unittest.TestCase):
         with self.store.connect() as c:
             for table, key in [("tasks", "id"), ("events", "task_id"), ("task_workflows", "task_id")]:
                 self.assertIsNone(c.execute(f"SELECT 1 FROM {table} WHERE {key}=?", (task,)).fetchone())
+
+    def finished_task_with_report(self):
+        task = self.runtime.create('demo', 'sample')
+        self.store.transition(task, 'queued', 'task_succeeded', {})
+        directory = self.store.root / 'runs' / task
+        directory.mkdir(parents=True, exist_ok=True)
+        report = directory / 'report.md'
+        report.write_text('original report')
+        return task, report
+
+    def test_failed_rename_preserves_report_and_task(self):
+        task, report = self.finished_task_with_report()
+        with patch.object(Path, 'rename', side_effect=PermissionError('in use')):
+            with self.assertRaisesRegex(ValueError, 'in use'):
+                self.store.delete_task(task)
+        self.assertEqual(self.store.get(task)['state'], 'task_succeeded')
+        self.assertEqual(report.read_text(), 'original report')
+
+    def test_failed_commit_restores_directory(self):
+        task, report = self.finished_task_with_report()
+        with self.store.connect() as db:
+            db.execute('CREATE TABLE refs(id TEXT REFERENCES tasks(id) DEFERRABLE INITIALLY DEFERRED)')
+            db.execute('INSERT INTO refs VALUES(?)', (task,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.delete_task(task)
+        self.assertEqual(self.store.get(task)['state'], 'task_succeeded')
+        self.assertEqual(report.read_text(), 'original report')
+        self.assertFalse(list(report.parent.parent.glob('.deleting-*')))
+
+    def test_committed_delete_retries_cleanup_after_restart(self):
+        task, report = self.finished_task_with_report()
+        with patch('rasbot.core.shutil.rmtree', side_effect=PermissionError('locked')), self.assertLogs('rasbot.core'):
+            self.assertEqual(self.store.delete_task(task)['deleted'], task)
+        with self.assertRaises(ValueError):
+            self.store.get(task)
+        pending, = report.parent.parent.glob('.deleting-*')
+        self.assertFalse(report.parent.exists())
+        self.assertEqual((pending / report.name).read_text(), 'original report')
+        Store(self.store.root)
+        self.assertFalse(pending.exists())
+        with self.store.connect() as db:
+            self.assertFalse(db.execute('SELECT name FROM deleted_workspaces').fetchall())
+
+    def test_restart_recovers_uncommitted_workspace(self):
+        task, report = self.finished_task_with_report()
+        staged = report.parent.with_name(f'.deleting-{task}-' + 'a' * 32)
+        report.parent.rename(staged)
+        reopened = Store(self.store.root)
+        self.assertEqual(reopened.get(task)['state'], 'task_succeeded')
+        self.assertEqual(report.read_text(), 'original report')
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows working directory locks')
+    def test_delete_releases_only_the_closed_tasks_codex_helpers(self):
+        from unittest.mock import Mock, patch
+        import psutil
+        from rasbot.engines.codex import CodexClient
+
+        task = self.runtime.create('demo', 'sample')
+        directory = self.store.root / 'runs' / task / 'execution'
+        directory.mkdir(parents=True)
+        sibling = self.store.root / 'runs' / 'other'
+        sibling.mkdir()
+        def start_helper(workspace):
+            proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], cwd=workspace)
+            self.addCleanup(proc.wait)
+            self.addCleanup(proc.kill)
+            return proc
+        owned = start_helper(directory)
+        other = start_helper(sibling)
+        client = CodexClient(self.store.root)
+        client.transport = Mock()
+        client.transport.process.pid = os.getpid()
+        client.transport.process.poll.return_value = None
+        self.store.transition(task, 'queued', 'task_succeeded', {
+            'session_id': 'test', 'engine_url': client.url, 'engine_id': 'codex'})
+        with self.assertRaises(PermissionError):
+            directory.rmdir()
+        def executable(process):
+            return r'C:\runtime\cua_node\node_repl.exe' if process.pid in {owned.pid, other.pid} else 'unrelated.exe'
+        with patch.object(client, 'close_session') as close, patch.object(psutil.Process, 'exe', executable):
+            self.store.delete_task(task, client)
+        close.assert_called_once_with('test')
+        self.assertIsNotNone(owned.poll())
+        self.assertIsNone(other.poll())
+        self.assertFalse(directory.parent.exists())
 
     def test_delete_task_retries_session_cleanup_before_removing_records(self):
         from unittest.mock import Mock

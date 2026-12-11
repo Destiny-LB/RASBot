@@ -19,7 +19,8 @@ class DiversityCalibration(unittest.TestCase):
         self.assertEqual(r['dtype_signatures'],2)
 
     def test_key_order_is_irrelevant(self):
-        a=self.case();b=dict(reversed(list(a.items())))
+        a = self.case()
+        b = dict(a, inputs=[dict(reversed(list(a['inputs'][0].items())))])
         self.assertEqual(diversity([a,b])['unique_specifications'],1)
 
     def test_other_semantic_fields_not_discarded(self):

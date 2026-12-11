@@ -65,20 +65,8 @@ def check_route(config):
 
 def case_results(log, ids):
     """Retain observations attributable to this batch, including gaps and ambiguous rows."""
-    observed = dict.fromkeys(ids, "missing")
-    for block in re.split(r"(?=\|\s*id_\d+\s*\|)", log)[1:]:
-        identity = int(re.match(r"\|\s*id_(\d+)", block)[1])
-        if identity not in observed:
-            continue
-        table = block.split("\n[", 1)[0]
-        verdicts = re.findall(
-            rf"^\|\s*(?:gpu|cpu)_[^|]+\|[^\n]+\|\s*(True|False)\s*\|\s*$", table, re.M
-        )
-        if observed[identity] != "missing" or len(verdicts) != 1:
-            observed[identity] = "ambiguous"
-        else:
-            observed[identity] = verdicts[0] == "True"
-    return observed
+    from .atk_log_summary import parse_atk_log
+    return parse_atk_log(log, ids, error_label=None)
 
 
 class Queue:
@@ -91,13 +79,13 @@ class Queue:
         return remote_call(self.cfg["bridge"], self.cfg["queue_role"],
                            "cd " + self.remote + " && " + cmd, data, timeout)
 
-    def read_remote(self, cmd, timeout=60, *, cancelled=None, require_output=False):
+    def read_remote(self, cmd, timeout=60, *, data=None, cancelled=None, require_output=False):
         # Reconnect only for read-only operations. Never replay submit after an uncertain response.
         for attempt in range(4):
             if cancelled and cancelled():
                 raise ValueError("Evaluation cancelled")
             try:
-                output = self.execute(cmd, timeout=timeout)
+                output = self.execute(cmd, timeout=timeout) if data is None else self.execute(cmd, data, timeout=timeout)
             except (TimeoutError, ConnectionError, EOFError):
                 if attempt == 3:
                     raise

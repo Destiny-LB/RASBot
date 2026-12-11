@@ -14,6 +14,7 @@ def mock_client(url='opencode:test'):
     client.session_info.side_effect = lambda sid: {'id': sid}
     client.send_prompt.return_value = None
     client.session_context.return_value = []
+    client.context.return_value = []
     client.observe_turn.return_value = ('unknown', [])
     client.interrupt_session.return_value = None
     return client

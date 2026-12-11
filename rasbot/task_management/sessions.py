@@ -45,18 +45,31 @@ class Service:
         sid = result.get('session_id')
         if not sid:
             raise ValueError('任务尚无可用的执行会话')
-        same_engine = owns_session(self.client, result)
-        session = self.client.session_info(sid) if same_engine else {}
-        if not same_engine or session.get('closed') is True:
+        def archived_view(messages):
             owner = result['engine_id']
-            messages = ENGINES[owner].read_archive(self.store.root, sid)
-            return dict(task_id=identity, engine_id=owner, engine_label=ENGINES[owner].label, session={'id':sid},
-                        messages=messages, can_send=False, can_interrupt=False,
-                        workspace=result.get('native_workspace') or result.get('workspace',''), state=task['state'])
-        messages = self.client.session_context(sid)
+            return dict(task_id=identity, engine_id=owner, engine_label=ENGINES[owner].label, session={'id': sid},
+                        messages=messages, can_send=False, can_interrupt=False, archived=True,
+                        workspace=result.get('native_workspace') or result.get('workspace', ''), state=task['state'])
+
+        archive = ENGINES[result['engine_id']].read_archive
+        if not owns_session(self.client, result):
+            return archived_view(archive(self.store.root, sid))
+        try:
+            session = self.client.session_info(sid)
+            if session.get('closed') is not True:
+                messages = self.client.context(sid)
+        except (RuntimeError, OSError, ValueError):
+            if task['state'] not in PANEL_SEND_STATES:
+                raise
+            history = archive(self.store.root, sid)
+            if not history:
+                raise
+            return archived_view(history)
+        if session.get('closed') is True:
+            return archived_view(archive(self.store.root, sid))
         visible = save_session_snapshot(self.store, identity, messages)
         return {'task_id': identity, 'engine_id':self.client.engine_id, 'engine_label':ENGINES[self.client.engine_id].label, 'session': session, 'messages': visible,
-                'can_send': task['state'] in PANEL_SEND_STATES, 'can_interrupt': task['state'] == 'engine_running',
+                'can_send': task['state'] in PANEL_SEND_STATES and not session.get('pending', False), 'can_interrupt': task['state'] == 'engine_running',
                 'workspace': result.get('native_workspace') or result.get('workspace', ''),
                 'state': task['state']}
 
@@ -68,7 +81,10 @@ class Service:
             sid = self.bound(task)
             if task['state'] not in PANEL_SEND_STATES:
                 raise ValueError('请等待当前任务结束后再发送消息。')
-            if self.client.session_info(sid).get('closed') is True:
+            session = self.client.session_info(sid)
+            if session.get('pending'):
+                raise ValueError('请等待上一条消息执行结束后再发送。')
+            if session.get('closed') is True:
                 raise ValueError('会话已关闭，仅可查看历史记录')
             with self.store.connect() as c:
                 self.store.event(c, identity, 'panel.user_message', {'text': text, 'kind': 'manual_intervention'})

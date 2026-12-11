@@ -1,6 +1,7 @@
 """Execution-engine registration and lookup for new and archived sessions."""
 from dataclasses import dataclass
 from typing import Callable
+from .antigravity import AntigravityClient, AntigravityEngine, executable as antigravity_executable
 from .claude import ClaudeClient, ClaudeEngine, launcher as claude_launcher
 from .codex import CodexClient, CodexEngine, launcher as codex_launcher
 from .contract import EngineBackend
@@ -33,6 +34,9 @@ ENGINES = {
     'codex': EngineSpec('Codex', codex_launcher, CodexEngine,
                         ('codex.py','adapter_launcher.py','acp_client.py','acp_transport.py'),
                         'preferences-codex.json', lambda root,sid: CodexClient(root).context(sid)),
+    'antigravity': EngineSpec('Antigravity', antigravity_executable, AntigravityEngine,
+                              ('antigravity.py','acp_client.py','acp_transport.py'),
+                              'preferences-antigravity.json', lambda root,sid: AntigravityClient(root).context(sid)),
 }
 
 

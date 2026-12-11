@@ -4,8 +4,8 @@ import re
 from datetime import datetime
 from pathlib import Path
 from . import report_claims
-from ..execution.evidence import focused_receipt, formal_job_ids
-from ..hardware.atk_queue import case_results
+from ..execution.evidence import formal_job_ids, is_focused_job
+from ..hardware.atk_log_summary import parse_atk_log
 
 def operator_name(slug):
     name = re.sub(r"-[0-9a-f]{7,40}$", "", slug).split("-")[-1]
@@ -48,7 +48,7 @@ def scoring_jobs(report, trial, directory):
     selected = {}
     for job in trial["jobs"]:
         receipt = json.loads((directory / f"receipt-{job}.json").read_bytes())
-        focused = 'focused' in Path(receipt.get('test_suite_json', '')).name.split('.') or focused_receipt(receipt) or job == recheck.get('queue_job_id')
+        focused = is_focused_job(receipt) or job == recheck.get('queue_job_id')
         if formal is not None and job in formal and focused:
             raise ValueError("Diagnostic queue receipt declared as formal")
         if not focused and (formal is None or job in formal):
@@ -133,6 +133,8 @@ def measure(op, trial):
     rows_by_id = {}
     ambiguous_specs = set()
     for job, receipt in selected.items():
+        if receipt['status'] == 'completed' and job not in suites:
+            raise ValueError(f"无法核实正式作业 {job} 提交时的用例")
         rows = suites.get(job)
         if receipt['status'] == 'failed' and (not suite_jobs.get(job, {}).get('submission_verified')
                                                or not isinstance(rows, list) or not rows):
@@ -143,12 +145,7 @@ def measure(op, trial):
         if any(type(case) is not int for case in ids) or len(set(ids)) != len(ids):
             raise ValueError(f"Invalid or duplicate case ID: {job}")
         log = (suite.parent / f"log-{job}.txt").read_bytes().decode(errors="replace")
-        results = case_results(log, ids)
-        # Explicit ATK timeout/error records are distinct from absent log lines.
-        for case in re.findall(r"(?im)^case\s+id_(\d+)\s*:\s*(?:timeout|execution_error)\s*$", log):
-            case = int(case)
-            if results.get(case) == 'missing':
-                results[case] = 'unfinished'
+        results = parse_atk_log(log, ids, error_label="unfinished")
         batches[job] = {"case_results": results, "rows": {row['id']: row for row in rows}}
         for row in rows:
             case = row["id"]

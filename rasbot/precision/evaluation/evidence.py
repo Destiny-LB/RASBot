@@ -6,16 +6,16 @@ import shlex
 from pathlib import Path, PurePosixPath
 
 from ..benchmark import report_claims
+from ..hardware import atk_log_summary
 from ..hardware.atk_queue import Queue
-from . import submitted_input
 from .worker import evaluation_directory
 
 
-def submission_evidence(queue, workspace, receipt, mode):
+def submission_evidence(queue, workspace, receipt):
     if not receipt.get("submitted_at") or not receipt.get("test_suite_json"):
         return b""
-    args = [workspace, receipt["test_suite_json"], receipt["submitted_at"], mode]
-    return queue.execute("python3 -I - " + shlex.join(args), Path(submitted_input.__file__).read_bytes())
+    args = [workspace, receipt["test_suite_json"], receipt["submitted_at"]]
+    return queue.execute("python3 -I - " + shlex.join(args), Path(atk_log_summary.__file__).read_bytes())
 
 
 def evaluate_trial(driver, run, t):
@@ -83,8 +83,6 @@ def evaluate_trial(driver, run, t):
     tensor_files = []
     malformed_suites = []
     suites_by_job = {}
-    completed = {}
-    bound_failed_inputs = False
     t["suite_jobs"] = {}
     for job in dict.fromkeys(ids):
         filename = shlex.quote(job + ".json")
@@ -107,18 +105,10 @@ def evaluate_trial(driver, run, t):
         if (not isinstance(suite,str) or relative.is_absolute() or relative.as_posix() != suite
                 or ".." in relative.parts or not relative.parts or any(ord(c) < 32 for c in suite) or "\\" in suite or ":" in suite):
             raise ValueError("Invalid receipt suite path")
-        suite_file = workspace / suite
-        if suite_file.resolve() != suite_file:
-            raise ValueError("Linked suite path")
-        if failed:
-            raw_suite = submission_evidence(queue, ws, receipt, "content")
-            if not raw_suite:
-                continue
-            bound_failed_inputs = True
-        else:
-            completed[job] = receipt
-            raw_suite = (suite_file.read_bytes() if suite_file.is_file() else
-                         queue.read_remote("cat -- " + shlex.quote(ws + "/" + suite), cancelled=cancelled))
+        raw_suite = submission_evidence(queue, ws, receipt)
+        if not raw_suite:
+            # Preserve the receipt. Only a missing formal input prevents scoring.
+            continue
         try:
             suites_by_job[job] = json.loads(raw_suite)
         except (ValueError, UnicodeError):
@@ -126,10 +116,7 @@ def evaluate_trial(driver, run, t):
             suites_by_job[job] = None
             (artifacts / f"suite-{job}.json").write_bytes(raw_suite)
         inputs[config_name] = hashlib.sha256(config_bytes).hexdigest()
-        inputs[suite] = hashlib.sha256(raw_suite).hexdigest()
-        t["suite_jobs"][job] = dict(path=suite, sha256=inputs[suite])
-        if failed:
-            t["suite_jobs"][job]["submission_verified"] = True
+        t["suite_jobs"][job] = dict(path=suite, sha256=hashlib.sha256(raw_suite).hexdigest(), submission_verified=True)
         checks = "".join(f"{value}  {name}\n" for name, value in sorted(inputs.items()))
         if not failed:
             queue.execute("cd " + shlex.quote(ws) + " && sha256sum --quiet -c -", checks.encode())
@@ -158,11 +145,6 @@ def evaluate_trial(driver, run, t):
             cancelled=cancelled,
         )
         (artifacts / ("log-" + job + ".txt")).write_bytes(raw_log)
-    if bound_failed_inputs:
-        for job, receipt in completed.items():
-            record = t["suite_jobs"][job]
-            digest = submission_evidence(queue, ws, receipt, "digest")
-            record["submission_verified"] = digest == record["sha256"].encode()
     verdict = analysis.get("verdict") if isinstance(analysis, dict) else None
     status = verdict.get("status") if isinstance(verdict, dict) else None
     t.update(

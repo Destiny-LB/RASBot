@@ -1,5 +1,5 @@
-"""NPU card hours, fixed-task workload comparison and credited efficiency gain."""
-from datetime import datetime
+"""Effective task duration, resource usage and credited efficiency gain."""
+from datetime import datetime, timedelta
 from math import copysign
 
 
@@ -7,12 +7,60 @@ EFFICIENCY_DEADBAND = 3
 EFFICIENCY_GAIN_CAP = 20
 
 
-def usage(jobs):
-    hours = wait = 0.0
+def timestamp(value):
+    stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    if stamp.tzinfo is None:
+        raise ValueError('缺少时间戳时区')
+    return stamp
+
+
+def task_duration(jobs, task_timing, job_issue):
+    result = dict(elapsed_seconds=None, deducted_queue_seconds=None, effective_seconds=None)
+    try:
+        begin = timestamp(task_timing['preparation_started_at'])
+        end = timestamp(task_timing['delivery_checked_at'])
+        if end <= begin:
+            return result
+        result['elapsed_seconds'] = (end - begin).total_seconds()
+        if job_issue:
+            return result
+        events = []
+        for job in jobs:
+            timing = job['timing']
+            if timing.get('retry_count'):
+                return result  # ATK overwrites the previous attempt's start.
+            queued, start, finish = (timestamp(timing[key]) for key in
+                                     ('submitted_at', 'started_at', 'finished_at'))
+            if not begin <= queued <= start <= finish <= end:
+                return result
+            events.extend(((queued, 1, 0), (start, -1, 1), (finish, 0, -1)))
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return result
+
+    # Between two consecutive transitions the number waiting/running is constant.
+    waiting = running = 0
+    deducted = timedelta()
+    previous = begin
+    for instant, wait_change, run_change in sorted(events):
+        if waiting > 0 and running == 0:
+            deducted += instant - previous
+        waiting += wait_change
+        running += run_change
+        previous = instant
+    effective = (end - begin - deducted).total_seconds()
+    result.update(deducted_queue_seconds=deducted.total_seconds(),
+                  effective_seconds=effective if effective > 0 else None)
+    return result
+
+
+def usage(jobs, task_timing=None, observed_job_ids=()):
+    hours = 0.0
     retries = 0
     cards_known = bool(jobs)
     job_issue = None if jobs else '缺少作业回执'
-    wait_known = retry_known = bool(jobs)
+    if set(observed_job_ids).difference(job.get('job_id') for job in jobs):
+        job_issue = '本任务记录的作业缺少对应队列回执'
+    retry_known = bool(jobs)
     for job in jobs:
         timing = job.get('timing') or {}
         if job.get('status') not in ('completed', 'failed') or timing.get('failure_origin') == 'external':
@@ -33,22 +81,13 @@ def usage(jobs):
                 hours += seconds * len(cards) / 3600
         except (ValueError, TypeError, KeyError):
             cards_known = False
-        try:
-            queued = datetime.fromisoformat(timing['submitted_at'])
-            start = datetime.fromisoformat(timing['started_at'])
-            delay = (start - queued).total_seconds()
-            if delay < 0 or timing.get('retry_count'):
-                wait_known = False
-            wait += delay
-        except (ValueError, TypeError, KeyError):
-            wait_known = False
         count = timing.get('harness_retry_count')
         if type(count) is int and count >= 0:
             retries += count
         else:
             retry_known = False
     return dict(card_hours=hours if cards_known and not job_issue and hours > 0 else None, job_issue=job_issue,
-                queue_seconds=wait if wait_known else None, retries=retries if retry_known else None)
+                retries=retries if retry_known else None, **task_duration(jobs, task_timing, job_issue))
 
 
 def task_efficiency(pair):
@@ -66,18 +105,20 @@ def task_efficiency(pair):
     if pair['kind'] == 'known_defect':
         previous, current = set(baseline['discoveries']), set(candidate['discoveries'])
         if previous - current:
-            limits.append('候选未发现基线已核实的异常表现：' + '、'.join(sorted(previous - current)))
+            details = baseline.get('known_defects', {})
+            limits.append('候选未检出基线已检出的已知缺陷：' + '、'.join(
+                details.get(key, {}).get('name', key) for key in sorted(previous - current)))
         elif not current:
-            limits.append('两版均无已核实的异常表现')
+            limits.append('两版均未检出已知缺陷')
 
     for arm in (baseline, candidate):
         if arm.get('job_issue'):
             result.update(efficiency_status='unusable_jobs', efficiency_reason=arm['job_issue'])
             return result
-    if not all(arm.get('card_hours') for arm in (baseline, candidate)):
-        result.update(efficiency_status='missing_timing', efficiency_reason='NPU 卡时不完整')
+    if not all(arm.get('effective_seconds') for arm in (baseline, candidate)):
+        result.update(efficiency_status='missing_timing', efficiency_reason='任务有效耗时不完整')
         return result
-    ratio = 100 * baseline['card_hours'] / candidate['card_hours']
+    ratio = 100 * baseline['effective_seconds'] / candidate['effective_seconds']
     delta = ratio - 100
     result.update(e=ratio, efficiency_delta=min(0, delta) if limits else delta)
     return result
@@ -85,7 +126,7 @@ def task_efficiency(pair):
 
 def credited_gain(delta):
     """Deduct the deadband once from the mean delta, then cap its magnitude."""
-    # Remove roundoff at the inclusive boundary of the card-hour ratios.
+    # Remove roundoff at the inclusive boundary of the duration ratios.
     excess = round(abs(delta) - EFFICIENCY_DEADBAND, 12)
     if excess <= 0:
         return 0.0

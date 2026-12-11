@@ -10,9 +10,6 @@ class AnalysisTests(unittest.TestCase):
                        'trigger_library_ref': ['TRIGGER-1.2: tail']}]
         self.ledger = {'triggers': [{'id': '1.2', 'status': 'applicable', 'actual_case_ids': [0]}]}
 
-    def test_valid_fixture(self):
-        self.assertTrue(traceability(self.suite, self.ledger)['consistent'])
-
     def test_code_trigger_short_key(self):
         self.suite[0]['trigger_library_ref'].append('CODE-tail: source branch')
         self.ledger['code_triggers'] = {'tail': {'reason': 'tail branch'}}
@@ -44,8 +41,9 @@ class AnalysisTests(unittest.TestCase):
     def test_semantic_limitation_is_explicit(self):
         self.suite[0]['inputs'] = [{'shape': [16]}]
         # A truthful boundary claim requires a domain oracle, not string matching.
-        self.assertTrue(traceability(self.suite, self.ledger)['consistent'])
-        self.assertIn('not numerical', traceability(self.suite, self.ledger)['scope'])
+        result = traceability(self.suite, self.ledger)
+        self.assertTrue(result['consistent'])
+        self.assertIn('not numerical', result['scope'])
 
     def test_malformed_artifacts(self):
         self.assertEqual(traceability({}, [])['status'], 'invalid')

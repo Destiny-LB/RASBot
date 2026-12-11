@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 import threading
 
+from .executable_file import is_executable_file
+
 
 # Only these tested packages can be installed by discovery.
 PACKAGES = {
@@ -26,10 +28,10 @@ def adapter_root():
 
 def cli_installed(cli):
     configured = os.environ.get('CODEX_PATH' if cli == 'codex' else 'CLAUDE_CODE_EXECUTABLE')
-    if (configured and Path(configured).is_file()) or shutil.which(cli):
+    if (configured and is_executable_file(Path(configured))) or shutil.which(cli):
         return True
     native = cli + ('.exe' if os.name == 'nt' else '')
-    if (Path.home() / '.local/bin' / native).is_file():
+    if is_executable_file(Path.home() / '.local/bin' / native):
         return True
     if cli == 'codex' and os.name == 'nt' and os.environ.get('LOCALAPPDATA'):
         bins = Path(os.environ['LOCALAPPDATA']) / 'OpenAI/Codex/bin'
@@ -83,6 +85,8 @@ def adapter_command(name, override):
             return [node, str(binary.resolve())]
         if binary.suffix.lower() in ('.cmd', '.ps1', '.bat'):
             raise ValueError(f'{override} 需要原生可执行文件或 JavaScript 入口')
+        if not is_executable_file(binary):
+            raise ValueError(f'{override} 指向的文件不可执行')
         return [str(binary.resolve())]
 
     binary = shutil.which(name + '.exe' if os.name == 'nt' else name)

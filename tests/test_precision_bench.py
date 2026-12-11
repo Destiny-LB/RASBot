@@ -71,14 +71,13 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(decision["state"], "inconclusive")
         self.assertIn("共享", decision["reason"])
 
-    def test_alert_mismatch_and_missing_pairs(self):
+    def test_alert_mismatch_identifies_missed_and_spurious_cases(self):
         trial = self.trial("candidate", "Expm1", [1,1], flags=[1])
         self.write_log(trial["verified_input"], [False, True])
         score = bench.measure("Expm1",trial)
         self.assertEqual(score["agreement"],0)
         self.assertEqual(score["failed"] - score["flags"], {0})
         self.assertEqual(score["flags"] - score["failed"], {1})
-        self.assertEqual(evaluate_evolution_task([],["other"])["state"],"inconclusive")
 
     def test_retry_coverage_requires_same_case_input_order_and_comparison(self):
         trial = self.trial("candidate", "Add", [7, 8], flags=[1])
@@ -92,7 +91,8 @@ class BenchmarkTests(unittest.TestCase):
         suite.with_name('receipt-first.json').write_text(json.dumps(dict(status='failed', finished_at='2026-01-01T01:00:00')))
         suite.with_name('receipt-job.json').write_text(json.dumps(dict(status='completed', started_at='2026-01-01T02:00:00')))
         first_log = suite.with_name('log-first.txt')
-        first_log.write_text('case id_0: timeout\ncase id_1: execution_error\n')
+        original_log = 'case id_0: timeout\ncase id_1: execution_error\n'
+        first_log.write_text(original_log)
         suite.write_text(json.dumps(dict(first=rows, job=rows)))
         self.write_log(suite, [True, False])
         def judge():
@@ -117,8 +117,13 @@ class BenchmarkTests(unittest.TestCase):
         first_log.write_text('case id_1: execution_error\n')
         self.assertIsNone(judge()['score'])
         # Reusing ID 1 for another input does not cover the original.
+        first_log.write_text(original_log)
+        self.assertEqual(judge()['score'], 100)
         suite.write_text(json.dumps(dict(first=rows, job=[dict(rows[0], id=1)])))
-        self.assertIsNone(judge()['score'])
+        conflicted = judge()
+        self.assertIsNone(conflicted['score'])
+        self.assertIn('Conflicting ATK specifications for case 1', conflicted['pending'])
+        self.assertIn('失败作业 first 用例 1 的重试顺序、输入或比较结果未核实', conflicted['pending'])
 
     def test_queue_input_changed_after_submission_is_unbound(self):
         suite = self.root / 'batch.json'

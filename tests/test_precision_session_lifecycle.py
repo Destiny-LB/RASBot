@@ -148,6 +148,27 @@ class PrecisionSessionLifecycleTests(unittest.TestCase):
         self.advance()
         self.assertEqual(self.store.get(self.task)['state'], 'engine_running')
 
+    def test_panel_waits_for_previous_follow_up_receipt(self):
+        initial, first, second = Future(), Future(), Future()
+        self.transport.submit.side_effect = [initial, first, second]
+        self.advance()
+        initial.set_result({'stopReason':'end_turn'})
+        self.advance()
+        panel = Service(self.driver.runtime, self.client)
+        panel.panel_send(self.task, 'A')
+        self.assertFalse(panel.panel_view(self.task)['can_send'])
+        with self.assertRaisesRegex(ValueError, '上一条消息'):
+            panel.panel_send(self.task, 'B')
+        self.assertEqual(self.transport.submit.call_count, 2)
+        events = self.store.get(self.task)['events']
+        self.assertEqual([e['payload']['text'] for e in events if e['kind']=='panel.user_message'], ['A'])
+        first.set_result({'stopReason':'end_turn'})
+        self.assertTrue(panel.panel_view(self.task)['can_send'])
+        panel.panel_send(self.task, 'B')
+        second.set_exception(RuntimeError('engine error'))
+        self.assertEqual(self.client.prompt_status('s','B'), 'failed')
+        self.assertEqual(self.client.prompt_status('s','A'), 'succeeded')
+
     def test_definitely_unsent_prompt_finishes_the_workflow(self):
         wire = Transport.__new__(Transport)
         wire.lock, wire.pending, wire.counter = RLock(), None, 0

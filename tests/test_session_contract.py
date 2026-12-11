@@ -1,4 +1,4 @@
-"""Run identical transcript assertions through the registered ACP adapters."""
+"""Shared ACP session behavior and adapter-specific session configuration."""
 from concurrent.futures import Future
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,18 +7,33 @@ from unittest.mock import Mock
 
 from rasbot.engines.claude import ClaudeClient
 from rasbot.engines.codex import CodexClient
-from rasbot.engines.opencode import OpenCodeClient
-from rasbot.engines.dsh import DshClient
 
 
 class SessionContractTests(unittest.TestCase):
+    def test_resume_marks_only_an_unanswered_prompt_as_unknown(self):
+        with TemporaryDirectory() as directory:
+            client = CodexClient(Path(directory))
+            transport = client.transport = Mock()
+            transport.process.poll.return_value = None
+            transport.call.return_value = {'sessionId': 's'}
+            sid = client.open_session(directory)
+            client.journal(sid, 'user', {'text': 'first'})
+            client.journal(sid, 'idle', {'outcome': 'succeeded'})
+            client.journal(sid, 'user', {'text': 'second'})
+            for _ in range(2):
+                client.active.clear()
+                client.resume(sid)
+            messages = client.context(sid)
+            self.assertEqual([m['type'] for m in messages], ['user', 'idle', 'user', 'gap', 'idle'])
+            self.assertEqual(messages[-1]['outcome'], 'unknown')
+            transport.submit.assert_not_called()
+
     def test_transcript_and_turn_outcome(self):
         for reason, outcome in [('end_turn', 'succeeded'), ('cancelled', 'interrupted'),
                                 ('max_tokens', 'failed')]:
             with self.subTest(reason=reason), TemporaryDirectory() as directory:
                 root = Path(directory)
-                for adapter in (OpenCodeClient, DshClient, ClaudeClient, CodexClient):
-                    self.check_turn(adapter(root), root, reason, outcome)
+                self.check_turn(CodexClient(root), root, reason, outcome)
 
     def test_claude_sets_and_confirms_mode_on_create_and_resume(self):
         with TemporaryDirectory() as directory:

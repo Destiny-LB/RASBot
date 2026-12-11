@@ -24,8 +24,8 @@ class ScatterReportTests(unittest.TestCase):
             dict(name='self',dtype='fp32',shape=[97],range_values=[2**24,2**24]),
             dict(name='dim',range_values=-1),dict(name='index',dtype='int32',shape=[95],range_values=[95,95]),
             dict(name='src',dtype='fp32',shape=[95],range_values=[1,1])])
-        self.outputs = {}
-        self.text = '任务状态：FAULT\n精度超阈用例：911 RMS ratio = 95 > 1.2'
+        self.outputs = {'911': {'0': dict(count=97, min=2**24, max=2**24)}}
+        self.text = '任务状态：FAULT\n精度超阈用例：911 均方根误差比例为95，超过阈值1.2'
         self.md = self.folder / 'precision_fault_report.md'
 
     def test_native_collection_scores_frozen_markdown_without_json(self):
@@ -47,9 +47,9 @@ class ScatterReportTests(unittest.TestCase):
                    jobs=['formal'], queue_route={}, remote_workspace='/work', collect_tensors=True)
         trial = dict(slug=slug, task_id='trial')
         receipt = dict(job_id='formal', workspace='/work', status='completed', result_exit_code=0,
-                       test_suite_json=native, output_index=0)
+                       test_suite_json=native, output_index=0, submitted_at='2026-01-01T12:00:00')
         with patch('rasbot.precision.package.snapshot', return_value={}), patch('rasbot.precision.evaluation.evidence.Queue') as queue:
-            queue.return_value.execute.side_effect = [b'queue',b'',json.dumps(self.outputs).encode(),json.dumps({'911':[dict(metric='均方根误差比例',value=95,threshold=1.2)]}).encode()]
+            queue.return_value.execute.side_effect = [b'queue',json.dumps([self.row]).encode(),b'',json.dumps(self.outputs).encode(),json.dumps({'911':[dict(metric='均方根误差比例',value=95,threshold=1.2)]}).encode()]
             queue.return_value.read_remote.side_effect = [json.dumps(receipt).encode(), b'| id_911 |\n| cpu_ref | test | False |\n']
             result = evaluate_trial(SimpleNamespace(store=store), run, trial)
         trial['evaluation_result'] = result
@@ -59,7 +59,7 @@ class ScatterReportTests(unittest.TestCase):
         store.get.return_value = dict(result=result, version='v')
         verify_cell(SimpleNamespace(store=store), dict(candidate='v'), trial)
         obs = measure('scatteradd',trial)
-        self.assertEqual(capability.score(obs,dict(kind='known_defect',mandatory=True))['discovery'], 60)
+        self.assertEqual(capability.score(obs,dict(kind='known_defect',mandatory=True))['discovery'], 50)
         Path(trial['report_path']).write_text('{}')
         with self.assertRaisesRegex(ValueError, '指纹'):
             verify_cell(SimpleNamespace(store=store), dict(candidate='v'), trial)

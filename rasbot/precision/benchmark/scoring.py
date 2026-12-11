@@ -4,6 +4,8 @@ from .capability import score
 from .efficiency import EFFICIENCY_DEADBAND, EFFICIENCY_GAIN_CAP, credited_gain, task_efficiency, usage
 
 
+FIXED_WEIGHT = 0.6
+TRANSFER_WEIGHT = 0.4
 QUALITY_WEIGHT = 0.8
 EFFICIENCY_WEIGHT = 0.2
 
@@ -23,10 +25,11 @@ def score_execution(trials, task, role):
     try:
         arm['shared_inputs_sha256'] = trial['shared_inputs_sha256']
         if task['mandatory']:
-            arm.update(usage(trial.get('provenance', {}).get('jobs', [])))
+            arm.update(usage(trial.get('provenance', {}).get('jobs', []), trial.get('task_timing'),
+                             trial.get('observed_job_ids', [])))
         observation = measure(operator_name(task['slug']), trial)
         arm['case_count'] = observation['case_count']
-        arm.update(score(observation, task))
+        arm.update(score(observation, task, candidate=role == 'candidate'))
     except HarnessExecutionFailure as exc:
         if not task['mandatory'] and not task.get('semantic_points'):
             arm['pending'].append('独立验证算子裁判依据不足')
@@ -92,7 +95,7 @@ def summarize(benchmark, pairs, issues):
             breakdown[role] = dict(design=design, judgment=judgment, discovery=discovery,
                                    fixed=fixed_score, independent=transfer)
             if fixed_score is not None and transfer is not None and all(p[role]['score'] is not None for p in fixed):
-                q[role] = .6*fixed_score + .4*transfer
+                q[role] = FIXED_WEIGHT * fixed_score + TRANSFER_WEIGHT * transfer
         reasons = []
         for pair in fixed:
             pair.update(task_efficiency(pair))
@@ -104,12 +107,16 @@ def summarize(benchmark, pairs, issues):
         if delta is not None:
             efficiency_gain = credited_gain(delta)
         if None not in q.values():
-            quality_gain = QUALITY_WEIGHT * (q['candidate'] - q['baseline'])
+            # Subtract paired components before weighting so an unchanged fixed
+            # score cannot introduce a spurious positive gain at a decision boundary.
+            a, b = breakdown['baseline'], breakdown['candidate']
+            quality_gain = QUALITY_WEIGHT * (FIXED_WEIGHT * (b['fixed'] - a['fixed'])
+                                             + TRANSFER_WEIGHT * (b['independent'] - a['independent']))
             if efficiency_gain is not None:
                 g = quality_gain + EFFICIENCY_WEIGHT * efficiency_gain
             elif not issues and all(p['efficiency_status'] in ('measured', 'missing_timing') for p in fixed):
                 margin = EFFICIENCY_WEIGHT * EFFICIENCY_GAIN_CAP
                 g_bounds = dict(lower=quality_gain - margin, upper=quality_gain + margin)
     return dict(schema=benchmark['schema'], pairs=pairs, breakdown=breakdown, q=q, e=e, g=g, g_bounds=g_bounds,
-                efficiency_deadband=EFFICIENCY_DEADBAND, efficiency_gain=efficiency_gain,
+                efficiency_metric="effective_seconds", efficiency_deadband=EFFICIENCY_DEADBAND, efficiency_gain=efficiency_gain,
                 efficiency_reason=reason, issues=issues, red_lines=red_lines)

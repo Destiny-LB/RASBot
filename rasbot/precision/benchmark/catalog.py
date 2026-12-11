@@ -8,7 +8,7 @@ FIXED_TASKS = (
     dict(slug='ops-math-v910-aclnnLog1p', kind='normal', atol=1e-6,
          reference='d73a606bf2de49268d70b2518d878d63; math.log1p'),
     dict(slug='ops-nn-v910-aclnnScatterAdd', kind='known_defect',
-         reference='aae32b1ec38b4efea1693ef32c00bca9; formal ATK precision failures'),
+         reference='aae32b1ec38b4efea1693ef32c00bca9; scatter-peak-20261210-d76b5f57-released / verify46'),
 )
 INDEPENDENT_PROFILES = {
     'ops-math-v900-aclnnAbs': ('Abs', 'sign', ('input',)),

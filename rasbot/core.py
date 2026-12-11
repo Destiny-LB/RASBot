@@ -1,6 +1,7 @@
 """Transactional state and immutable version registry; standard-library only."""
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -11,6 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .task_management.states import TASK_STATES
+
+logger = logging.getLogger(__name__)
 
 
 def now():
@@ -61,7 +64,42 @@ class Store:
             CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 task_id TEXT NOT NULL REFERENCES tasks(id), kind TEXT NOT NULL,
                 payload TEXT NOT NULL, created TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS deleted_workspaces(name TEXT PRIMARY KEY);
             ''')
+        self._recover_workspace_deletions()
+
+    def _purge_workspace(self, staged):
+        # The task is already gone. Retain the marker if cleanup has to be retried.
+        try:
+            try:
+                shutil.rmtree(staged)
+            except FileNotFoundError as error:
+                if error.filename != str(staged):
+                    raise
+            with self.connect() as c:
+                c.execute("DELETE FROM deleted_workspaces WHERE name=?", (staged.name,))
+        except (OSError, sqlite3.Error) as error:
+            logger.warning("已删除任务的目录将在下次启动时清理：%s", error)
+
+    def _recover_workspace_deletions(self):
+        runs = self.root / 'runs'
+        if runs.resolve() != runs:
+            raise ValueError("任务目录指向了其他位置")
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            committed = {row[0] for row in c.execute("SELECT name FROM deleted_workspaces")}
+            for staged in runs.glob('.deleting-*'):
+                match = re.fullmatch(r'\.deleting-([0-9a-f]{32})-[0-9a-f]{32}', staged.name)
+                if not match or staged.name in committed or staged.resolve() != staged:
+                    continue
+                # A crash after rename but before commit leaves the original task intact.
+                original = runs / match[1]
+                if not original.exists() and c.execute("SELECT 1 FROM tasks WHERE id=?", (match[1],)).fetchone():
+                    _io_path(staged).rename(_io_path(original))
+        for name in committed:
+            staged = runs / name
+            if re.fullmatch(r'\.deleting-[0-9a-f]{32}-[0-9a-f]{32}', name) and staged.resolve() == staged:
+                self._purge_workspace(_io_path(staged))
 
     @contextmanager
     def connect(self):
@@ -165,13 +203,27 @@ class Store:
                     raise ValueError('请连接创建任务会话的执行引擎后重试')
                 bound.close_session(sid)
                 closed.append((bound,sid))
-            if path.exists():
-                try:
-                    shutil.rmtree(path)
-                except OSError as error:
-                    raise ValueError("无法清理任务目录，请解除文件占用后重试") from error
+            staged = None
             c.execute("DELETE FROM events WHERE task_id=?", (identity,))
             c.execute("DELETE FROM tasks WHERE id=?", (identity,))
+            if path.exists():
+                for bound in dict.fromkeys(client for client, _ in closed):
+                    release = getattr(bound, 'release_workspace', None)
+                    if release:
+                        release(directory)
+                staged = path.with_name(f".deleting-{identity}-{uuid.uuid4().hex}")
+                c.execute("INSERT INTO deleted_workspaces VALUES(?)", (staged.name,))
+                try:
+                    path.rename(staged)
+                except OSError as error:
+                    raise ValueError(f"无法移走任务目录：{error}") from error
+                try:
+                    c.commit()
+                except sqlite3.Error:
+                    staged.rename(path)
+                    raise
+        if staged is not None:
+            self._purge_workspace(staged)
         for bound,sid in closed:
             forget = getattr(bound, 'forget', None)
             if forget:
