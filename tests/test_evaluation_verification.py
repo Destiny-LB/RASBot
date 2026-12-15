@@ -16,8 +16,8 @@ class PairedResultsTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            artifacts = root / 'runs/task/evaluation'
+            root = Path(tmp).resolve()
+            artifacts = root / 'runs/task/evidence'
             artifacts.mkdir(parents=True)
             shared = artifacts / 'shared-inputs.sha256'
             suite = artifacts / 'executed-suite.json'
@@ -41,9 +41,12 @@ class PairedResultsTests(unittest.TestCase):
             evo.store.get.return_value = dict(version='v', result=dict(result))
             verification.verify_cell(evo, {'baseline': 'v'}, trial.copy())
             submitted.write_text('modified after verification')
-            with self.assertRaisesRegex(ValueError, '生成证据校验失败'):
-                verification.verify_cell(evo, {'baseline': 'v'}, trial.copy())
-            submitted.write_text('[{"id": 1}]')
+            verification.verify_cell(evo, {'baseline': 'v'}, trial.copy())
+            submitted.unlink()
+            verification.verify_cell(evo, {'baseline': 'v'}, trial.copy())
+            wrong = dict(result, validation=dict(passed=True, atk_input_sha256="0" * 64))
+            with self.assertRaisesRegex(ValueError, "真机提交输入指纹不符"):
+                verification.verify_cell(evo, {'baseline': 'v'}, dict(trial, evaluation_result=wrong))
             operator = workspace / "01_generate/src/extra.cpp"
             operator.parent.mkdir(parents=True)
             operator.write_text("modified")
@@ -137,8 +140,8 @@ class PairedResultsTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            shared = root / "runs" / "task" / "evaluation" / "shared-inputs.sha256"
+            root = Path(tmp).resolve()
+            shared = root / "runs" / "task" / "evidence" / "shared-inputs.sha256"
             shared.parent.mkdir(parents=True)
             shared.write_bytes(b"original")
             report = root / "report.json"
@@ -149,7 +152,7 @@ class PairedResultsTests(unittest.TestCase):
             shared.write_bytes(b"changed")
             evo = Mock()
             evo.store.root = root
-            evo.store.get.return_value = dict(version="v", result={"workspace":tmp})
+            evo.store.get.return_value = dict(version="v", result={"workspace":str(root)})
             evo.save.side_effect = lambda r, event, **kwargs: r
             run = dict(baseline="v", trials=[trial])
             with patch("rasbot.precision.benchmark.scoring.measure") as score:

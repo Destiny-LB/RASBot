@@ -257,7 +257,9 @@ class Environment:
                                 output.extend(channel.recv(65536))
                             if channel.recv_stderr_ready():
                                 errors.extend(channel.recv_stderr(65536))
-                            if channel.exit_status_ready() and not channel.recv_ready() and not channel.recv_stderr_ready():
+                            # Some queue hosts send the exit status before their final output packets.
+                            if ((channel.eof_received or channel.closed) and channel.exit_status_ready()
+                                    and not channel.recv_ready() and not channel.recv_stderr_ready()):
                                 break
                             if time.monotonic() >= deadline:
                                 channel.close()

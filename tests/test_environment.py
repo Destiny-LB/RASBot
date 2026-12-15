@@ -42,6 +42,12 @@ class TestSSHServer(paramiko.ServerInterface):
                 while not channel.closed:
                     time.sleep(.01)
                 return
+            if command == b"early-status":
+                channel.send_exit_status(0)
+                time.sleep(.1)
+                channel.sendall(data)
+                channel.close()
+                return
             channel.sendall(command + b":" + data)
             channel.send_exit_status(0)
             channel.close()
@@ -95,6 +101,7 @@ class EnvironmentTests(unittest.TestCase):
                 self.assertEqual(set(env.clients), set(roles))
                 for role in roles:
                     self.assertEqual(remote_call(env.bridge, role, "test", b"payload"), b"test:payload")
+                self.assertEqual(remote_call(env.bridge, queue_role, "early-status", b"tail"), b"tail")
                 with self.assertRaises(TimeoutError):
                     remote_call(env.bridge, queue_role, "hold-open", timeout=.1)
                 self.assertFalse((Path(tmp) / "hardware.json").exists())

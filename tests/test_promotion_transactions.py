@@ -2,6 +2,8 @@ import unittest
 import sqlite3
 import json
 from pathlib import Path
+from unittest.mock import patch
+from rasbot.core import Store
 import test_evolution
 from rasbot.source_package import hashes
 from rasbot.precision.development.sources import observe
@@ -10,6 +12,57 @@ from rasbot.precision.development.sources import observe
 class PromotionTests(unittest.TestCase):
     setUp = test_evolution.EvolutionTests.setUp
     deliver_candidate = test_evolution.EvolutionTests.deliver_candidate
+
+    def test_delete_record_preserves_trial_and_current_champion_rollback(self):
+        run = self.evo.create([self.task], ['holdout'], self.model, evolution_goal='Check coverage')
+        with self.assertRaisesRegex(ValueError, '尚未结束'):
+            self.evo.delete_record(run['id'])
+        run = self.deliver_candidate(run)
+        trial = run['trials'][0]
+        task = self.runtime.store.get(trial['task_id'])
+        run.update(state='promoted', decision={'basis':'native-dfj-redlines'})
+        self.evo.save(run, adopt=True)
+        with self.assertRaisesRegex(ValueError, '回滚'):
+            self.evo.delete_record(run['id'])
+        self.evo.rollback(run['id'])
+        root = Path(run['root'])
+        card = root / 'benchmark-scorecard.json'
+        card.write_text('{}')
+        card.chmod(0o444)
+        report = self.runtime.store.root / 'runs' / trial['task_id'] / 'report.md'
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text('keep')
+        evidence = report.parent / 'evidence' / 'receipt-original.json'
+        evidence.parent.mkdir()
+        evidence.write_bytes(b'original')
+        self.evo.delete_record(run['id'])
+        self.assertEqual(evidence.read_bytes(), b'original')
+        self.assertEqual(self.evo.page()['total'], 0)
+        kept = self.runtime.store.get(trial['task_id'])
+        self.assertEqual((kept['version'], kept['result']), (task['version'], task['result']))
+        self.assertEqual(kept['events'], task['events'])
+        self.assertFalse(root.exists())
+        self.assertFalse(list(root.parent.glob('.deleting-*')))
+        self.assertEqual(report.read_text(), 'keep')
+
+    def test_delete_record_recovers_from_busy_workspace_and_interrupted_cleanup(self):
+        run = self.evo.create([self.task], ['holdout'], self.model, evolution_goal='Check cleanup')
+        self.evo.cancel(run['id'])
+        root = Path(run['root'])
+        with patch.object(Path, 'rename', side_effect=PermissionError('busy')):
+            with self.assertRaisesRegex(ValueError, 'busy'):
+                self.evo.delete_record(run['id'])
+        self.assertEqual(self.evo.get(run['id'])['state'], 'cancelled')
+        staged = root.with_name('.deleting-evolution-' + run['id'] + '-' + 'a'*32)
+        root.rename(staged)
+        Store(self.runtime.store.root)
+        self.assertTrue(root.is_dir())
+        with patch('rasbot.core.shutil.rmtree', side_effect=PermissionError('busy')), self.assertLogs('rasbot.core'):
+            self.evo.delete_record(run['id'])
+        self.assertTrue(list(root.parent.glob('.deleting-*')))
+        Store(self.runtime.store.root)
+        self.assertFalse(list(root.parent.glob('.deleting-*')))
+        self.assertEqual(self.evo.page()['total'], 0)
 
     def test_commit_failure_rolls_back_champion_and_can_resume(self):
         r = self.deliver_candidate(self.evo.create([self.task], ['holdout'], self.model, evolution_goal='Improve diagnostic coverage'))

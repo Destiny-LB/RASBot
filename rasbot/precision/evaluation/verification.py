@@ -1,14 +1,42 @@
-import hashlib
 from pathlib import Path
 
-from ..benchmark import report_claims
-from .worker import evaluation_directory
-from ..execution.evidence import generation_integrity
+from ..execution import reports
+from ..execution.archive import digest, evidence_directory, read_manifest
 from ..package import protected_digest
 
 
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def bind_archive(folder, workspace, record, trial):
+    """Build evaluation-only fields from task-owned evidence."""
+    executed = folder / "executed-suite.json"
+    files = record["files"]
+    bundle = reports.archive_name(trial["slug"], files)
+    report = folder / bundle if bundle else workspace / "03_report/analysis.json"
+    trial.update(report_path=str(report), report_status=record["report_status"],
+                 report_sha256=record["report_sha256"], jobs=record["jobs"],
+                 suite_jobs=record["suite_jobs"], verified_input=str(executed),
+                 evaluation_hashes=files, evidence_hashes=record["workspace_hashes"],
+                 shared_inputs_sha256=files["shared-inputs.sha256"])
+    return dict(workspace=str(workspace), verified_input=str(executed), native_report=str(report),
+                agent_manifest={"protected": record["protected"]},
+                validation=dict(passed=True, atk_input_sha256=files["executed-suite.json"]))
+
+
+def load_cell(store, trial, task):
+    folder = evidence_directory(store, trial["task_id"])
+    if task["id"] != trial["task_id"] or task["slug"] != trial["slug"]:
+        raise ValueError("对照任务与算子不符")
+    record = read_manifest(folder.parent, task)
+    source = record.get("provenance", {})
+    trial["provenance"] = source
+    if record["status"] != "complete":
+        raise ValueError(record.get("reason") or "任务原始证据不完整")
+    if (source.get("status") != "verified" or source["task_id"] != task["id"]
+            or source["version"] != task["version"]):
+        raise ValueError("作业来源与任务不符")
+    workspace = Path(task["result"]["workspace"])
+    if workspace.parent != folder.parent / "workspace" or workspace.resolve() != workspace:
+        raise ValueError("任务工作区路径不符")
+    return bind_archive(folder, workspace, record, trial)
 
 
 def intervention_reason(task):
@@ -33,11 +61,11 @@ def verify_cell(evo, run, t):
     for name, expected in hashes.items():
         if digest(ws / name) != expected:
             raise ValueError(f"证据指纹不符：{name}")
-    shared = evaluation_directory(evo.store, t["task_id"]) / "shared-inputs.sha256"
-    scatter = t.get("slug") == report_claims.SLUG
-    if scatter:
-        if Path(t["report_path"]) != shared.parent / report_claims.ARCHIVE:
-            raise ValueError("ScatterAdd 报告取证路径不符")
+    shared = evidence_directory(evo.store, t["task_id"]) / "shared-inputs.sha256"
+    bundle = reports.archive_name(t.get("slug"), t.get("evaluation_hashes") or {})
+    if bundle:
+        if Path(t["report_path"]) != shared.parent / bundle:
+            raise ValueError("报告取证路径不符")
     elif Path(t["report_path"]).relative_to(ws).as_posix() not in hashes:
         raise ValueError("缺少原始报告指纹")
     shared_digest = digest(shared)
@@ -52,9 +80,8 @@ def verify_cell(evo, run, t):
     validation = result["validation"]
     if not isinstance(validation, dict) or validation.get("passed") is not True:
         raise ValueError("证据核验结果缺少成功的 validation")
-    for key in ("suite_sha256", "atk_input_sha256"):
-        if not validation.get(key):
-            raise ValueError(f"证据核验结果缺少 validation.{key}")
+    if not validation.get("atk_input_sha256"):
+        raise ValueError("证据核验结果缺少 validation.atk_input_sha256")
     if (Path(result["workspace"]) != ws or result["native_report"] != t["report_path"]
             or result["verified_input"] != t["verified_input"]
             or Path(t["verified_input"]) != shared.parent / "executed-suite.json"):
@@ -66,18 +93,18 @@ def verify_cell(evo, run, t):
     if not isinstance(fingerprints, dict):
         raise ValueError("缺少评价产物指纹 evaluation_hashes")
     required = {"executed-suite.json", "shared-inputs.sha256"}
-    if scatter:
-        required.add(report_claims.ARCHIVE)
+    if bundle:
+        required.add(bundle)
     required.update(f"receipt-{job}.json" for job in t["jobs"])
-    required.update(f"log-{job}.txt" for job in t["suite_jobs"])
+    required.update(f"log-{job}.txt" for job, info in t["suite_jobs"].items() if not info.get("missing_log"))
     missing = required.difference(fingerprints)
     if missing:
         raise ValueError("evaluation_hashes 缺少指纹：" + ", ".join(sorted(missing)))
     for name, expected in fingerprints.items():
+        if Path(name).name != name or (shared.parent / name).resolve() != shared.parent / name:
+            raise ValueError(f"任务证据路径不符：{name}")
         actual = shared_digest if name == shared.name else digest(shared.parent / name)
         if actual != expected:
             raise ValueError(f"评价产物指纹不符：{name}")
-    # The archive loop already checked the bytes of the executed suite.
-    integrity = generation_integrity(result, verified_suite_digest=fingerprints["executed-suite.json"])
-    if not integrity["verified"]:
-        raise ValueError(f"生成证据校验失败：{integrity}")
+    if validation["atk_input_sha256"] != fingerprints["executed-suite.json"]:
+        raise ValueError("真机提交输入指纹不符")

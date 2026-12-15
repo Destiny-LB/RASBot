@@ -14,28 +14,42 @@ def timestamp(value):
     return stamp
 
 
-def task_duration(jobs, task_timing, job_issue):
+def task_duration(jobs, task_timing, missing_receipts=False):
     result = dict(elapsed_seconds=None, deducted_queue_seconds=None, effective_seconds=None)
     try:
         begin = timestamp(task_timing['preparation_started_at'])
         end = timestamp(task_timing['delivery_checked_at'])
-        if end <= begin:
-            return result
-        result['elapsed_seconds'] = (end - begin).total_seconds()
-        if job_issue:
-            return result
-        events = []
-        for job in jobs:
-            timing = job['timing']
-            if timing.get('retry_count'):
-                return result  # ATK overwrites the previous attempt's start.
-            queued, start, finish = (timestamp(timing[key]) for key in
-                                     ('submitted_at', 'started_at', 'finished_at'))
-            if not begin <= queued <= start <= finish <= end:
-                return result
-            events.extend(((queued, 1, 0), (start, -1, 1), (finish, 0, -1)))
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
         return result
+    if end <= begin:
+        return result
+    result['elapsed_seconds'] = (end - begin).total_seconds()
+
+    def within_task(value):
+        try:
+            stamp = timestamp(value)
+            return stamp if begin <= stamp <= end else None
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return None
+
+    events = []
+    # An unlocated job can overlap any wait. Charge elapsed time in that case.
+    for job in (() if missing_receipts else jobs):
+        timing = job.get('timing') or {}
+        queued, start, finish = (within_task(timing.get(key)) for key in
+                                 ('submitted_at', 'started_at', 'finished_at'))
+        if (not timing.get('retry_count') and start
+                and (queued or begin) <= start <= (finish or end)):
+            if queued:
+                events.extend(((queued, 1, 0), (start, -1, 0)))
+            events.extend(((start, 0, 1), (finish or end, 0, -1)))
+        else:
+            # A retry may have run before the surviving start timestamp.
+            # Do not deduct this job's uncertain wait or any other wait overlapping it.
+            left, right = queued or begin, finish or end
+            if left > right or (start and not left <= start <= right):
+                left, right = begin, end
+            events.extend(((left, 0, 1), (right, 0, -1)))
 
     # Between two consecutive transitions the number waiting/running is constant.
     waiting = running = 0
@@ -58,7 +72,8 @@ def usage(jobs, task_timing=None, observed_job_ids=()):
     retries = 0
     cards_known = bool(jobs)
     job_issue = None if jobs else '缺少作业回执'
-    if set(observed_job_ids).difference(job.get('job_id') for job in jobs):
+    missing = set(observed_job_ids).difference(job.get('job_id') for job in jobs)
+    if missing:
         job_issue = '本任务记录的作业缺少对应队列回执'
     retry_known = bool(jobs)
     for job in jobs:
@@ -87,40 +102,28 @@ def usage(jobs, task_timing=None, observed_job_ids=()):
         else:
             retry_known = False
     return dict(card_hours=hours if cards_known and not job_issue and hours > 0 else None, job_issue=job_issue,
-                retries=retries if retry_known else None, **task_duration(jobs, task_timing, job_issue))
+                retries=retries if retry_known else None, **task_duration(jobs, task_timing, bool(missing)))
 
 
 def task_efficiency(pair):
     baseline, candidate = pair['baseline'], pair['candidate']
-    limits = []
-    result = dict(e=None, efficiency_delta=None, efficiency_limits=limits, efficiency_reason=None,
-                  efficiency_status='measured')
-    if any(arm['score'] is None or not arm.get('valid_comparisons') for arm in (baseline, candidate)):
-        result.update(efficiency_status='missing_comparison', efficiency_reason='固定验证算子缺少完整有效的比较')
+    result = dict(e=None, efficiency_delta=None, efficiency_reason=None, efficiency_status='measured')
+    if baseline.get('shared_inputs_sha256') != candidate.get('shared_inputs_sha256'):
+        result.update(efficiency_status='different_inputs', efficiency_reason='共享执行资产不同')
+        return result
+    if not all(arm.get('valid_comparisons') for arm in (baseline, candidate)):
+        result.update(efficiency_status='missing_comparison', efficiency_reason='算子任务缺少有效比较')
         return result
 
-    missing = set(baseline['verified_points']).difference(candidate['verified_points'])
-    if missing:
-        limits.append('候选未覆盖基线已验证的设计方向：' + '、'.join(sorted(missing)))
-    if pair['kind'] == 'known_defect':
-        previous, current = set(baseline['discoveries']), set(candidate['discoveries'])
-        if previous - current:
-            details = baseline.get('known_defects', {})
-            limits.append('候选未检出基线已检出的已知缺陷：' + '、'.join(
-                details.get(key, {}).get('name', key) for key in sorted(previous - current)))
-        elif not current:
-            limits.append('两版均未检出已知缺陷')
-
     for arm in (baseline, candidate):
-        if arm.get('job_issue'):
+        if arm.get('job_issue') and not arm.get('effective_seconds'):
             result.update(efficiency_status='unusable_jobs', efficiency_reason=arm['job_issue'])
             return result
     if not all(arm.get('effective_seconds') for arm in (baseline, candidate)):
         result.update(efficiency_status='missing_timing', efficiency_reason='任务有效耗时不完整')
         return result
     ratio = 100 * baseline['effective_seconds'] / candidate['effective_seconds']
-    delta = ratio - 100
-    result.update(e=ratio, efficiency_delta=min(0, delta) if limits else delta)
+    result.update(e=ratio, efficiency_delta=ratio - 100)
     return result
 
 

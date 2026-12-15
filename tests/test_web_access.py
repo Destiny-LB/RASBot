@@ -89,23 +89,19 @@ class WebAccessTests(unittest.TestCase):
         detail = next(v for v in json.loads(body)['versions'] if v['id'] == version)
         self.assertEqual(detail['file_diffs'][0]['content'], source)
 
-    def test_analysis_reads_only_the_tasks_own_experiment(self):
+    def test_analysis_returns_task_diagnostics_without_evolution_decisions(self):
         store = self.runtime.store
         version = store.version({'agent_id': 'precision'})
         ordinary = create_workflow(store, 'precision', 'sample', version)
         trial = create_workflow(store, 'precision', 'sample', version, evolution_trial=True, experiment_id='owner')
-        diag = {'quality': 'observed'}
-        decision = {'schema': 'precision-benchmark', 'g': 0}
-        with store.connect() as db:
-            for identity in ('owner', 'unrelated'):
-                body = dict(id=identity, trials=[dict(task_id=t, role='baseline', meta_evaluation=diag)
-                                                 for t in (ordinary, trial)], decision=decision)
-                db.execute('INSERT INTO evolution_runs VALUES(?,?,?)', (identity, json.dumps(body), 'now'))
-        for identity, expected in [(ordinary, []), (trial, [dict(run_id='owner', role='baseline',
-                                                                 evaluation=diag, decision=decision)])]:
+        for identity in (ordinary, trial):
             status, raw = self.request('GET', '/api/analysis?task_id='+identity, [('Host', f'localhost:{self.port}')])
             self.assertEqual(status, 200)
-            self.assertEqual(json.loads(raw)['formal_evaluations'], expected)
+            report = json.loads(raw)
+            self.assertEqual(report['task_id'], identity)
+            self.assertIn('category', report['diagnosis'])
+            self.assertIn('quality', report)
+            self.assertNotIn('formal_evaluations', report)
 
     def test_report_link_tracks_available_original_in_list_and_detail(self):
         import json

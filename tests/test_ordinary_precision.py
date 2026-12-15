@@ -112,7 +112,7 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             (report / "job.json").write_text(json.dumps(dict(job_id="formal", status="failed")))
             result = observe(run)
             assess_delivery(run, result)
-            self.assertEqual(result["delivery_issue"], "缺少可核验的 ATK 作业完成回执")
+            self.assertEqual(result["delivery_issue"], "缺少可核验的 ATK 真机日志")
             (report / "job.json").write_text('{"job_id":"formal","status":"completed"}')
             focused = ws / "02_atk_run/receipts/focused"
             focused.mkdir(parents=True)
@@ -181,7 +181,7 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                 queue.return_value.execute.return_value = b'{"job_id":"probe-1","status":"completed","focused":true}'
                 queue_status({}, result)
             assess_delivery(run, result)
-            self.assertEqual(result["delivery_issue"], "缺少可核验的 ATK 作业完成回执")
+            self.assertEqual(result["delivery_issue"], "缺少可核验的 ATK 真机日志")
             (ws / "report").mkdir()
             (ws / "report/submit.txt").write_text("Job submitted: official")
             with patch("rasbot.precision.hardware.atk_queue.Queue") as queue:
@@ -207,7 +207,7 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             self.assertIn("真机作业开始执行", labels)
             self.assertNotIn("聚焦诊断作业提交", labels)
 
-    def test_delivery_checks_each_reported_round_independent_of_its_name(self):
+    def test_reported_rounds_are_diagnostic_only(self):
         from rasbot.precision.execution.driver import assess_delivery, observe
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -227,37 +227,14 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                 assess_delivery(run, result)
                 return result
 
-            for round_record, state in (
-                ({"status":"failed"}, "failed"),
-                ({"status":"running"}, "incomplete"),
-                ({"planned":5, "atk_observed":counts}, "incomplete"),
-                ({"queue_job_id":"unconfirmed"}, "unknown"),
-                ({"planned":3}, "unknown"),
-            ):
-                with self.subTest(round_record=round_record):
-                    result = evaluate({"first":{"atk_observed":counts}, "arbitrary":round_record,
-                                       "retry":{"status":"completed"}})
-                    self.assertEqual(result["delivery_status"], "insufficient")
-                    self.assertEqual(result["execution_rounds"][1]["state"], state)
-                    self.assertIn("arbitrary", result["delivery_reason"])
-            recheck = {"total":3, "success":3, "pass":0, "fail":3}
-            self.assertEqual(evaluate({"third":{"queue_job_id":"official","queue_status":"running"},
-                                       "optional":{"status":"not_started"}},
-                                      focused_recheck=recheck)["delivery_status"], "verified")
-            recheck["success"] = 2
-            self.assertIn("focused_recheck", evaluate({}, focused_recheck=recheck)["delivery_reason"])
-            (report / "receipts").mkdir()
-            for state in ("queued", "running"):
-                (report / "receipts/active.json").write_text(json.dumps(dict(job_id="second", status=state)))
-                result = evaluate({"first":{"queue_job_id":"official","status":"completed"},
-                                   "second":{"queue_job_id":"second","status":"completed"}})
-                self.assertEqual(result["delivery_status"], "insufficient")
-                self.assertIn("second", result["delivery_reason"])
-            (report / "receipts/failure.json").write_text('{"job_id":"third-job","status":"failed"}')
-            result = evaluate({"third":{"queue_job_id":"third-job","status":"completed"}})
-            self.assertIn("third-job", result["jobs"])
-            self.assertIn("third", result["delivery_reason"])
-            self.assertEqual(result["execution_rounds"][0]["state"], "failed")
+            for details in ({"early": {"status": "failed"}}, {"x": {"queue_job_id": "unconfirmed"}},
+                            {"y": {"planned": 100, "atk_observed": counts}}, ["custom"]):
+                with self.subTest(details=details):
+                    result = evaluate(details, focused_recheck={"total": 3, "success": 1})
+                    self.assertEqual(result["delivery_status"], "verified")
+                    self.assertNotIn("execution_rounds", result)
+                    self.assertNotIn("unconfirmed", result["jobs"])
+                    self.assertEqual(json.loads((report / "analysis.json").read_bytes())["rounds"], details)
 
     def test_hardware_milestones_are_independent_of_job_purpose_and_count(self):
         from rasbot.precision.execution.workflow import workspace_trace
@@ -327,7 +304,7 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                 artifact.unlink()
             artifact.write_text("Report")
             receipt.write_text(json.dumps({**formal, "focused": True}))
-            self.assertIn("delivery_reason", evaluate(ok_log))
+            self.assertNotIn("delivery_reason", evaluate(ok_log))
             receipt.write_text(json.dumps(formal))
             # Missing or non-standard analysis.json still passes when ATK log is verified.
             analysis.unlink()
@@ -335,15 +312,18 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             for body in ("{", "null", "{}", '{"atk_observed":{"accuracy_pass":1}}'):
                 analysis.write_text(body)
                 self.assertNotIn("delivery_reason", evaluate(ok_log))
-            # Missing or incomplete ATK log always fails (single gate, no fallback to analysis.json).
+            # Without a valid comparison, report counts alone cannot establish delivery.
             analysis.write_text(valid)
             self.assertEqual(evaluate(None)["delivery_issue"], "缺少可核验的 ATK 真机日志")
-            self.assertEqual(evaluate(_verified_atk_log(total=1, passed=0, failed=0, error=1))["delivery_issue"], "正式精度比较未完成")
+            self.assertEqual(evaluate(_verified_atk_log(total=1, passed=0, failed=0, error=1))["delivery_issue"], "无有效精度比较")
             self.assertEqual(evaluate(_verified_atk_log(total=1, passed=0, failed=0, unavailable=1))["delivery_issue"], "无有效精度比较")
             blocked = json.loads(valid)
             blocked["verdict"] = {"status": "blocked", "summary": "标杆结果不可用"}
             analysis.write_text(json.dumps(blocked))
-            self.assertEqual(evaluate(ok_log)["delivery_issue"], "精度比较受阻")
+            noticed = evaluate(ok_log)
+            self.assertEqual(noticed["delivery_status"], "verified")
+            self.assertNotIn("delivery_issue", noticed)
+            self.assertIn("标杆结果不可用", noticed["report_notice"])
 
     def test_workflow_waits_for_session_idle_without_resubmitting(self):
         from unittest.mock import patch
@@ -384,7 +364,7 @@ class OrdinaryPrecisionTests(unittest.TestCase):
         from rasbot.precision.execution.driver import tick
         cases = [
             ("succeeded", 0, 1, "validation_failed", False),
-            ("succeeded", 1, 2, "validation_failed", False),
+            ("succeeded", 1, 2, "task_succeeded", False),
             ("failed", 0, 1, "execution_failed", False),
             ("failed", 1, 1, "task_succeeded", False),
             ("succeeded", 1, 1, "stopping", True),
@@ -515,11 +495,12 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                 sid, sent = client.send_prompt.call_args.args
                 self.assertEqual(sid, "test")
                 self.assertEqual(sent, "请对 tasks/sample 下的算子执行精度测试。"
-                                       "本次工作区与运行配置见 ../task-context.md。"
+                                       "本次工作区与运行配置见 ../task-context.md，提交 ATK 作业时优先遵循其中的平台提交入口。"
                                        "请在本轮中跟进尚在运行的测试作业，等结果收齐并写好报告后再结束本轮；若任务已无法继续，请说明原因。")
                 context = (store.root / "runs" / tid / "task-context.md").read_text(encoding="utf8")
                 from rasbot.precision.hardware import ssh_command
-                for expected in (str(Path(ssh_command.__file__).resolve()), "jump", "--server test-npu"):
+                for expected in (str(Path(ssh_command.__file__).resolve()), "jump", "--server test-npu",
+                                 "submit_job.py", f".runs/rasbot-{tid}/02_atk_run/atk_run_config.json"):
                     self.assertIn(expected, context)
                 ws = store.root / "runs" / tid / "workspace/sample--01"
                 self.assertIn(str(ws), context)

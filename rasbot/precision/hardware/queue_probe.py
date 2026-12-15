@@ -54,14 +54,23 @@ def has_completed_suite(server):
             job = json.loads(path.read_bytes())
         except (OSError, ValueError):
             continue
-        if (isinstance(job, dict) and job.get("server") == server and job.get("status") == "completed"
-                and job.get("result_exit_code") == 0
-                and job.get("test_suite_json") == "02_atk_run/atk_input/test_suite.atk.json"):
+        if not isinstance(job, dict):
+            continue
+        suite = job.get("test_suite_json")
+        if not isinstance(suite, str) or not suite.startswith("02_atk_run/atk_input/") or not suite.lower().endswith(".json"):
+            continue
+        if suite.startswith("02_atk_run/atk_input/.rasbot-submissions/"):
+            match = re.fullmatch(r"02_atk_run/atk_input/\.rasbot-submissions/([^/]+)/[0-9a-f]{64}/[^/]+", suite)
+            if not match or match[1] != job.get("job_id"):
+                continue
+        if job.get("server") == server and job.get("status") == "completed" and job.get("result_exit_code") == 0:
             return True
     return False
 
 
 def check(expected):
+    if sys.version_info < (3, 9):
+        raise ValueError(f"队列取证需要 Python 3.9 或更高版本，当前为 {sys.executable} ({sys.version.split()[0]})")
     args = worker_args()
     if not shutil.which("atk-queue"):
         raise ValueError("队列节点找不到 atk-queue")

@@ -1,4 +1,5 @@
 """Score both versions against the same frozen Precision benchmark."""
+from ..promotion import canonical_gain
 from .observations import HarnessExecutionFailure, measure, operator_name
 from .capability import score
 from .efficiency import EFFICIENCY_DEADBAND, EFFICIENCY_GAIN_CAP, credited_gain, task_efficiency, usage
@@ -24,11 +25,13 @@ def score_execution(trials, task, role):
         return arm
     try:
         arm['shared_inputs_sha256'] = trial['shared_inputs_sha256']
-        if task['mandatory']:
-            arm.update(usage(trial.get('provenance', {}).get('jobs', []), trial.get('task_timing'),
-                             trial.get('observed_job_ids', [])))
+        arm.update(usage(trial.get('provenance', {}).get('jobs', []), trial.get('task_timing'),
+                         trial.get('observed_job_ids', [])))
         observation = measure(operator_name(task['slug']), trial)
-        arm['case_count'] = observation['case_count']
+        arm['case_count'] = arm['valid_comparisons'] = observation['case_count']
+        if observation.get('review_error'):
+            arm['pending'].append(observation['review_error'])
+            return arm
         arm.update(score(observation, task, candidate=role == 'candidate'))
     except HarnessExecutionFailure as exc:
         if not task['mandatory'] and not task.get('semantic_points'):
@@ -51,6 +54,7 @@ def evaluate(trials, benchmark):
         pair = {key: task[key] for key in ('slug', 'kind', 'mandatory')}
         if not task['mandatory']:
             pair['semantic_points'] = task.get('semantic_points', [])
+            pair['coverage'] = task.get('coverage', {})
         for role in ('baseline', 'candidate'):
             arm = pair[role] = score_execution(trials, task, role)
             for reason in arm['pending']:
@@ -97,15 +101,14 @@ def summarize(benchmark, pairs, issues):
             if fixed_score is not None and transfer is not None and all(p[role]['score'] is not None for p in fixed):
                 q[role] = FIXED_WEIGHT * fixed_score + TRANSFER_WEIGHT * transfer
         reasons = []
-        for pair in fixed:
+        for pair in pairs:
             pair.update(task_efficiency(pair))
             if pair['efficiency_reason']:
                 reasons.append(f"{pair['slug']}：{pair['efficiency_reason']}")
         reason = '；'.join(reasons) or None
-        e = mean([pair['e'] for pair in fixed])
-        delta = mean([pair['efficiency_delta'] for pair in fixed])
-        if delta is not None:
-            efficiency_gain = credited_gain(delta)
+        e = mean([pair['e'] for pair in pairs])
+        if e is not None:
+            efficiency_gain = credited_gain(e - 100)
         if None not in q.values():
             # Subtract paired components before weighting so an unchanged fixed
             # score cannot introduce a spurious positive gain at a decision boundary.
@@ -113,10 +116,11 @@ def summarize(benchmark, pairs, issues):
             quality_gain = QUALITY_WEIGHT * (FIXED_WEIGHT * (b['fixed'] - a['fixed'])
                                              + TRANSFER_WEIGHT * (b['independent'] - a['independent']))
             if efficiency_gain is not None:
-                g = quality_gain + EFFICIENCY_WEIGHT * efficiency_gain
-            elif not issues and all(p['efficiency_status'] in ('measured', 'missing_timing') for p in fixed):
+                g = canonical_gain(quality_gain + EFFICIENCY_WEIGHT * efficiency_gain)
+            elif not issues and all(p['efficiency_status'] in ('measured', 'missing_timing') for p in pairs):
                 margin = EFFICIENCY_WEIGHT * EFFICIENCY_GAIN_CAP
-                g_bounds = dict(lower=quality_gain - margin, upper=quality_gain + margin)
+                g_bounds = dict(lower=canonical_gain(quality_gain - margin), upper=canonical_gain(quality_gain + margin))
     return dict(schema=benchmark['schema'], pairs=pairs, breakdown=breakdown, q=q, e=e, g=g, g_bounds=g_bounds,
-                efficiency_metric="effective_seconds", efficiency_deadband=EFFICIENCY_DEADBAND, efficiency_gain=efficiency_gain,
+                efficiency_metric="effective_seconds", efficiency_scope="all_operators",
+                efficiency_deadband=EFFICIENCY_DEADBAND, efficiency_gain=efficiency_gain,
                 efficiency_reason=reason, issues=issues, red_lines=red_lines)

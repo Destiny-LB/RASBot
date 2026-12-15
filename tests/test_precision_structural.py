@@ -9,6 +9,8 @@ from rasbot.precision.benchmark.rubric import SCHEMA
 
 
 def spec(name, kind, **fields):
+    if kind in ('tensor', 'tensors'):
+        fields['dtypes'] = dict(values=['fp32'])
     return dict(name=name, type=kind, required=True, **fields)
 
 
@@ -66,6 +68,7 @@ class StructuralTests(unittest.TestCase):
         dim = spec('dim', 'attr', dtypes=dict(values=['int']), ranges=dict(valid=dict(values=[-1, 0])))
         rows = [([tensor('self', 2, 3), attr('dim', value)], expected)
                 for value, expected in [(-1, ['last_axis']), (0, ['nonlast_axis']), (1, []), (False, [])]]
+        rows.append(([tensor('self', 256), attr('dim', 0)], ['last_axis']))
         rows.append(([tensor('self', 2, 1), attr('dim', -1)], []))
         for slug in ('ops-math-v910-aclnnCumsum', 'ops-math-v900-aclnnCummax'):
             self.check(slug, [spec('self','tensor', shapes=shape), dim], rows)

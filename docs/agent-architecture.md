@@ -11,7 +11,8 @@
 | `precision/` | PrecisionAgent、Harness 工作区、环境和 ATK 队列、精度证据、领域评分与证据核验。 |
 | `precision/hardware/` | 管理 SSH 连接、ATK 队列探测和作业访问。 |
 | `precision/development/` | 为候选 Harness 准备私有工作区，收集源码修改并检查交付完整性。 |
-| `precision/evaluation/` | 组织基线与候选的对照任务，采集和复核执行证据，调用 benchmark 评分。 |
+| `precision/execution/` | 执行普通任务和对照子任务，检查交付，在任务目录留存原始证据。 |
+| `precision/evaluation/` | 组织基线与候选的对照任务，离线核验任务证据，调用 benchmark 评分。 |
 | `precision/benchmark/` | 选择登记的评测任务，计算能力和效率，汇总对照成绩单。 |
 | `precision/promotion.py` | 根据 benchmark 成绩单作出领域晋升决策。 |
 | `engines/` | 执行引擎注册、会话接口和各引擎的启动与消息转换。 |
@@ -49,7 +50,9 @@
 
 普通任务与演进子任务均通过注册的 Agent 创建。托管型 Agent 可提供 `initial_version`、`create_task` 和 `workflow_driver`。服务按任务所属 Agent 查询状态、读取报告位置和转发取消请求，后台周期性调用驱动的 `tick_all()`。Precision 驱动通过统一引擎接口管理会话、SSH 队列和回执。运行环境提供工作区与连接能力，绑定版本的 Skill、提示词和脚本决定冒烟、分批、诊断与重试。
 
-Precision 通过 `precision/evaluation/protocol.py` 接入评测验收。`evolution/evaluation.py` 按演进任务标识派发对照任务，普通任务与演进子任务共用 `precision/execution/`。每版 Harness 在自己的工作区决定用例设计和数量。评测通过 `precision.execution.workflow.execution_result` 读取执行结果，`precision/evaluation/worker.py` 调度证据核验，`provenance.py` 按队列和工作区核对来源，`evidence.py` 采集 benchmark 需要的报告、输入和日志，`verification.py` 在收尾时核验完整性，`precision/benchmark/scoring.py` 为固定验证算子和独立验证算子的评测结果生成 benchmark 成绩单。评测协议将证据核验、benchmark 评分及晋升决策交给通用收尾流程依次执行。领域晋升规则位于 `precision/promotion.py`，以成绩单为输入。通用演进层按该决定提交晋升，并处理基线并发变化与回滚。
+Precision 通过 `precision/evaluation/protocol.py` 接入评测验收。`evolution/evaluation.py` 派发对照任务。普通任务与演进子任务共用 `precision/execution/`，由各自的 Harness 决定用例设计和数量。`execution/archive.py` 在交付检查结束后按任务归档原始证据，任务结果记录清单摘要和采集状态。
+
+`execution_result` 向评测提供任务结束状态、原因和任务结果。`evaluation/verification.py` 从本机读取任务证据并核对指纹，无需队列连接和远端工作区。`precision/benchmark/scoring.py` 生成成绩单，`precision/promotion.py` 作出晋升决策。通用演进层负责提交晋升、处理基线并发变化与回滚。
 
 适配器提供元数据 `id/name/available/execution/evolution/task_label/harness_id/evaluator_id/evolution_goal`，并通过 `catalog/title/eligible` 提供任务目录与选择规则。
 
@@ -75,4 +78,4 @@ Demo 通过 `advance()` 调用 `prepare` 并返回终态。需要执行引擎的
 
 `source_package.py` 负责相对路径校验、文本源码落盘与哈希。Precision 通过 `precision/package.py` 选择初始基线文件、校验候选路径和 Python 语法，通过 `precision/execution/driver.py` 装载版本源码与所选算子的固定依赖。Precision 在创建初始 Harness 时保存源码快照，演进时通过 `validate_execution` 校验基线，交付时通过 `collect_development` 收集并校验完整候选源码。参与源码演进的适配器须在基线版本中提供完整源码快照。版本页按当前及父版本保存的内容展示首次源码快照或源码差异。关联评测展示 Precision 的基线与候选能力分 Q、任务效率分 E 和综合增益 G；采用通用通过数评测的 Agent 展示相应的通过数。新增领域需要提供自己的策略，不能直接用通用路径合法性代替领域授权。
 
-任务成功使用内部状态 task_succeeded。普通精度任务在会话结束后进入 validating，由 Precision 适配器检查正式比较范围和交付证据。交付不足映射为 failed，会话结果独立保存。
+任务成功使用内部状态 task_succeeded。普通精度任务在会话结束后进入 validating，由 Precision 适配器核对测试报告、真机作业归属和有效比较证据。交付不足映射为 failed，会话结果独立保存。

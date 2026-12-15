@@ -12,6 +12,7 @@ from pathlib import Path
 import rasbot
 from rasbot.task_management.analysis import analyze_task
 from rasbot.core import read_task
+from rasbot.precision.execution.archive import read_manifest
 
 
 def package_sources(directory):
@@ -26,7 +27,7 @@ def package_sources(directory):
             yield from package_sources(path)
 
 
-def audit_task(task, run_root, evaluation, artifacts):
+def audit_task(task, run_root, artifacts):
     """Analyze a task using the same inputs and digests that the audit exports."""
     result = task['result']
     workspace = Path(result['workspace']) if result.get('workspace') else None
@@ -36,17 +37,24 @@ def audit_task(task, run_root, evaluation, artifacts):
     inputs = {'suite': workspace / '01_generate/submission/test_suite.json' if workspace else None,
               'atk_input': workspace / '02_atk_run/atk_input/test_suite.atk.json' if workspace else None}
     validation = {}
-    if evaluation is not None:
-        executed = run_root / 'evaluation/executed-suite.json'
-        bound = workspace is not None and Path(evaluation.get('workspace') or '') == workspace
-        verified = Path(evaluation.get('verified_input') or '')
-        inputs['atk_input'] = None
-        if bound:
-            validation = evaluation.get('validation') or {}
-            if verified == executed and executed.resolve() == executed:
-                inputs['atk_input'] = executed
-                result.update(verified_input=str(executed), validation=validation,
-                              agent_manifest=evaluation.get('agent_manifest', {}))
+    source = "workspace"
+    issue = None
+    if (result.get("evidence_archive") or {}).get("status") == "complete":
+        inputs["atk_input"] = None
+        source = "task_evidence"
+        try:
+            record = read_manifest(run_root, task)
+            executed = run_root / "evidence/executed-suite.json"
+            if not workspace or executed.resolve() != executed or record["status"] != "complete":
+                raise ValueError("任务证据路径或状态不符")
+            validation = dict(atk_input_sha256=record["files"]["executed-suite.json"])
+            if "suite_sha256" in record:
+                validation["suite_sha256"] = record["suite_sha256"]
+            inputs["atk_input"] = executed
+            result.update(verified_input=str(executed), validation=validation,
+                          agent_manifest={"protected": record["protected"]})
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            issue = str(exc)
     report = analyze_task(task)
     artifacts.mkdir(parents=True)
     integrity = {}
@@ -65,7 +73,7 @@ def audit_task(task, run_root, evaluation, artifacts):
         if ledger.resolve() == ledger and ledger.is_file():
             shutil.copyfile(ledger, artifacts / 'trigger_coverage.json')
     report.update(slug=task['slug'], harness=task['version'], integrity=integrity,
-                  input_source='paired_evaluation' if evaluation is not None else 'workspace')
+                  input_source=source, archive_issue=issue)
     return report
 
 
@@ -103,19 +111,15 @@ def audit(data, output):
         report['versions'] = [dict(r) for r in c.execute('SELECT * FROM versions')]
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if 'champions' in tables: report['champions'] = [dict(r) for r in c.execute('SELECT * FROM champions')]
-        evaluations = {}
         if 'evolution_runs' in tables:
             for r in c.execute('SELECT body FROM evolution_runs'):
                 run = json.loads(r[0])
-                for trial in run.get('trials', []):
-                    if isinstance(trial.get('evaluation_result'), dict):
-                        evaluations[trial['task_id']] = trial['evaluation_result']
                 report['evolution'].append({k:run[k] for k in ('id','state','baseline','candidate','decision','reason','scores','evaluator_id') if k in run})
         for row in c.execute("SELECT id FROM tasks WHERE state='task_succeeded' AND domain='precision'"):
             task = read_task(c, row['id'])
             run_root = data / 'runs' / task['id']
             artifacts = output / 'artifacts' / task['id']
-            report['tasks'].append(audit_task(task, run_root, evaluations.get(task['id']), artifacts))
+            report['tasks'].append(audit_task(task, run_root, artifacts))
     finally:
         c.close()
     (output / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')

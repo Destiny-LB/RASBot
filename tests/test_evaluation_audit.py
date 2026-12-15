@@ -86,22 +86,27 @@ class AuditTests(unittest.TestCase):
             self.assertFalse(partial['atk_input']['present_in_data_root'])
             self.assertTrue(partial['suite']['present_in_data_root'])
 
-    def test_formal_audit_uses_paired_input_and_detects_tampering(self):
+    def test_audit_uses_task_evidence_without_evolution_record_and_detects_tampering(self):
         from rasbot.evolution.runner import Evolution
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             store = Store(root / 'data')
             identity, ws = self.complete_task(store, trial=True)
             suite = ws / '01_generate/submission/test_suite.json'
-            executed = ws.parent.parent / 'evaluation/executed-suite.json'
+            executed = ws.parent.parent / 'evidence/executed-suite.json'
             executed.parent.mkdir()
             executed.write_bytes(b'[{"id":1}]')
-            evaluation = dict(workspace=str(ws), verified_input=str(executed), validation={
-                'suite_sha256': hashlib.sha256(suite.read_bytes()).hexdigest(),
-                'atk_input_sha256': hashlib.sha256(executed.read_bytes()).hexdigest()})
+            manifest = executed.parent / "manifest.json"
+            task = store.get(identity)
+            manifest.write_text(json.dumps(dict(task_id=identity, version=task["version"], slug=task["slug"],
+                                      status="complete", protected={}, suite_sha256=hashlib.sha256(suite.read_bytes()).hexdigest(),
+                                      files={executed.name: hashlib.sha256(executed.read_bytes()).hexdigest()})))
+            task["result"]["evidence_archive"] = dict(status="complete", sha256=hashlib.sha256(manifest.read_bytes()).hexdigest())
+            with store.connect() as c:
+                c.execute("UPDATE tasks SET result=? WHERE id=?", (json.dumps(task["result"]), identity))
             decision = {'state': 'rejected', 'promotion_policy': 'precision-qeg'}
             run = {'id': 'evolution-task', 'state': 'rejected', 'decision': decision,
-                   'trials': [{'task_id': identity, 'evaluation_result': evaluation}]}
+                   'trials': []}
             Evolution(Runtime(store), None)
             with store.connect() as c:
                 c.execute('INSERT INTO evolution_runs VALUES(?,?,?)', ('evolution-task', json.dumps(run), 'now'))
@@ -109,7 +114,7 @@ class AuditTests(unittest.TestCase):
             report = audit(store.root, root / 'audit')
             task, = report['tasks']
             self.assertEqual(report['evolution'][0]['decision'], decision)
-            self.assertEqual(task['input_source'], 'paired_evaluation')
+            self.assertEqual(task['input_source'], 'task_evidence')
             self.assertEqual(task['evidence']['generation_integrity']['status'], 'invalid')
             self.assertFalse(task['integrity']['suite']['matches_recorded_hash'])
             self.assertTrue(task['integrity']['atk_input']['matches_recorded_hash'])
@@ -117,9 +122,7 @@ class AuditTests(unittest.TestCase):
             self.assertEqual((artifacts / 'atk_input.json').read_bytes(), executed.read_bytes())
             self.assertEqual((artifacts / 'suite.json').read_bytes(), suite.read_bytes())
 
-            evaluation['verified_input'] = str(ws / '02_atk_run/atk_input/test_suite.atk.json')
-            with store.connect() as c:
-                c.execute('UPDATE evolution_runs SET body=? WHERE id=?', (json.dumps(run), 'evolution-task'))
+            manifest.write_bytes(b"{}")
             invalid = audit(store.root, root / 'invalid')['tasks'][0]['integrity']
             self.assertFalse(invalid['atk_input']['matches_recorded_hash'])
             self.assertFalse((root / 'invalid/artifacts' / identity / 'atk_input.json').exists())

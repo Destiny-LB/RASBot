@@ -6,9 +6,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from rasbot.precision.benchmark import capability, report_claims
+from rasbot.precision.benchmark import capability
 from rasbot.precision.benchmark.observations import measure
-from rasbot.precision.evaluation.evidence import evaluate_trial
+from rasbot.precision.execution import archive, reports
+from rasbot.precision.evaluation.verification import bind_archive
 from rasbot.precision.evaluation.verification import verify_cell
 
 
@@ -17,7 +18,7 @@ class ScatterReportTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.store_root = Path(tmp.name).resolve()
-        self.root = self.store_root / 'runs/trial/workspace' / report_claims.SLUG
+        self.root = self.store_root / 'runs/trial/workspace' / reports.SLUG
         self.folder = self.root / '03_report'
         self.folder.mkdir(parents=True)
         self.row = dict(id=911,aclnn_name='ScatterAdd',inputs=[
@@ -29,13 +30,13 @@ class ScatterReportTests(unittest.TestCase):
         self.md = self.folder / 'precision_fault_report.md'
 
     def test_native_collection_scores_frozen_markdown_without_json(self):
-        slug = report_claims.SLUG
+        slug = reports.SLUG
         fixed = self.root / 'frozen' / slug
         fixed.mkdir(parents=True)
         (fixed.parent / (slug+'.json')).write_text('{}')
         native = '02_atk_run/atk_input/test_suite.atk.json'
         for name, value in [('02_atk_run/atk_run_config.json',{}), (native,[self.row]),
-                            ('01_generate/submission/test_suite.json',[self.row])]:
+                            ('01_generate/submission/test_suite.json',[dict(self.row, id=111)])]:
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(json.dumps(value))
@@ -44,17 +45,23 @@ class ScatterReportTests(unittest.TestCase):
         store.connect.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = [
             json.dumps(dict(execution_files={}))]
         run = dict(workspace=str(self.root), execution_directory=str(fixed), fixed_inputs=str(fixed), harness='v',
-                   jobs=['formal'], queue_route={}, remote_workspace='/work', collect_tensors=True)
+                   jobs=['formal'], queue_route={}, remote_workspace='/work')
         trial = dict(slug=slug, task_id='trial')
         receipt = dict(job_id='formal', workspace='/work', status='completed', result_exit_code=0,
                        test_suite_json=native, output_index=0, submitted_at='2026-01-01T12:00:00')
-        with patch('rasbot.precision.package.snapshot', return_value={}), patch('rasbot.precision.evaluation.evidence.Queue') as queue:
+        with patch('rasbot.precision.package.snapshot', return_value={}), patch('rasbot.precision.execution.archive.Queue') as queue:
             queue.return_value.execute.side_effect = [b'queue',json.dumps([self.row]).encode(),b'',json.dumps(self.outputs).encode(),json.dumps({'911':[dict(metric='均方根误差比例',value=95,threshold=1.2)]}).encode()]
-            queue.return_value.read_remote.side_effect = [json.dumps(receipt).encode(), b'| id_911 |\n| cpu_ref | test | False |\n']
-            result = evaluate_trial(SimpleNamespace(store=store), run, trial)
+            queue.return_value.read_remote.return_value = b'{"invalid":[],"failed":[]}\n| id_911 |\n| cpu_ref | test | False |\n'
+            folder = archive.evidence_directory(store, 'trial')
+            folder.mkdir()
+            (folder / 'receipt-formal.json').write_text(json.dumps(receipt))
+            record = dict(trial)
+            archive.collect_files(store, run, record, folder)
+            record['files'] = {p.name: archive.digest(p) for p in folder.iterdir()}
+            result = bind_archive(folder, self.root, record, trial)
         trial['evaluation_result'] = result
         self.md.write_text('changed after collection')
-        self.assertIn(report_claims.ARCHIVE, trial['evaluation_hashes'])
+        self.assertIn(reports.ARCHIVE, trial['evaluation_hashes'])
         trial.update(shared_inputs_sha256=trial['evaluation_hashes']['shared-inputs.sha256'], role='candidate')
         store.get.return_value = dict(result=result, version='v')
         verify_cell(SimpleNamespace(store=store), dict(candidate='v'), trial)

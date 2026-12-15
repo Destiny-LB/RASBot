@@ -24,9 +24,13 @@ INDEPENDENT_PROFILES = {
 }
 
 
-def independent_points(folder):
+def independent_rubric(folder):
     profile = INDEPENDENT_PROFILES.get(folder.name)
-    return derive(folder, profile) if profile is not None else []
+    return derive(folder, profile) if profile is not None else {}
+
+
+def independent_points(folder):
+    return independent_rubric(folder).get('semantic_points', [])
 
 
 def independent_pool(available, repo, *, candidates=None):

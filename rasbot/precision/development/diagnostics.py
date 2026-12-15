@@ -44,7 +44,7 @@ def diagnose(task, repo=None, dependencies=None):
         try:
             if relative == "02_atk_run/atk_input/test_suite.atk.json" and result.get("verified_input"):
                 p = Path(result["verified_input"])
-                if p.resolve() != root.parent.parent / "evaluation/executed-suite.json":
+                if p.resolve() != root.parent.parent / "evidence/executed-suite.json":
                     return None
             elif not p.resolve().is_relative_to(root):
                 diagnostics.append({'code':'outside_workspace','path':relative});return None

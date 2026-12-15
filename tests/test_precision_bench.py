@@ -5,14 +5,24 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from rasbot.precision.benchmark.catalog import SCHEMA
 from rasbot.precision.benchmark import observations as bench
-from rasbot.precision.benchmark import capability, scoring
+from rasbot.precision.benchmark import capability, scoring, judgment
 from rasbot.precision.promotion import decide
 from rasbot.precision.evaluation import protocol
-from rasbot.precision.evaluation.submitted_input import read_at_submission
+from rasbot.precision.hardware.atk_log_summary import read_at_submission
+
+
+def stats_match(obs):
+    return all(judgment.statistics_checks(obs['counts'], obs['report_totals']).values())
+
+
+def independent_task(slug):
+    return dict(slug=slug, kind='independent', mandatory=False,
+                coverage=dict(operator='Abs', primary='input', dtypes=['fp32']),
+                semantic_points=[dict(id='positive', sign='positive', input_name='input')])
 
 
 def evaluate_evolution_task(trials, independent_slugs):
-    tasks = [dict(slug=slug, kind='independent', mandatory=False, semantic_points=[dict(id='positive',sign='positive',input_name='input')]) for slug in independent_slugs]
+    tasks = [independent_task(slug) for slug in independent_slugs]
     plan = dict(schema=SCHEMA, tasks=tasks)
     return decide(protocol.score(dict(trials=trials, benchmark=plan)))
 
@@ -26,7 +36,7 @@ class BenchmarkTests(unittest.TestCase):
     def trial(self, role, op, values, flags=()):
         folder = self.root / role / op
         report = folder / "03_report/analysis.json"
-        suite = folder / "evaluation/executed-suite.json"
+        suite = folder / "evidence/executed-suite.json"
         report.parent.mkdir(parents=True)
         suite.parent.mkdir(parents=True)
         report.write_text(json.dumps({"s3_analysis":{"failure_groups":[{"case_ids":list(flags)}]}}))
@@ -41,6 +51,22 @@ class BenchmarkTests(unittest.TestCase):
         return dict(jobs=["job"], slug="ops-aclnn"+op, role=role, report_path=str(report), verified_input=str(suite),
                     shared_inputs_sha256="shared")
 
+    def review(self, trial, flags=()):
+        trial['task_id'] = 'test-' + trial['role']
+        path = Path(trial['report_path'])
+        data = json.loads(path.read_bytes())
+        data['verdict'] = dict(status='fault' if flags else 'pass')
+        path.write_text(json.dumps(data))
+        _, docs = judgment.sources(trial)
+        ref = dict(source='analysis.json', quote='"status": "' + data['verdict']['status'] + '"')
+        cases = [dict(source='analysis.json', quote=f'"case_ids": [ {case} ]', id=case,
+                      outcome='fault', job='J1') for case in flags]
+        part = dict(**ref, reason='grounded')
+        answer = dict(conclusion=ref, verdict=data['verdict']['status'], cases=cases, scope=[],
+                      analysis=dict(part, score=30), evidence=dict(part, score=15))
+        trial['review'] = dict(state='completed', answer=answer, binding=judgment.binding(trial, docs),
+                               session_id='review-' + trial['role'], model='model')
+
     @staticmethod
     def write_log(suite, outcomes):
         Path(suite).with_name("log-job.txt").write_text("".join(
@@ -49,6 +75,8 @@ class BenchmarkTests(unittest.TestCase):
     def test_missing_verified_input_is_inconclusive_even_with_workspace_suite(self):
         base = self.trial("baseline", "Add", [1])
         candidate = self.trial("candidate", "Add", [1])
+        self.review(base)
+        self.review(candidate)
         suite = Path(candidate.pop("verified_input"))
         workspace_suite = suite.parents[1] / "02_atk_run/atk_input/test_suite.atk.json"
         workspace_suite.parent.mkdir(parents=True)
@@ -57,14 +85,16 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(decision["state"], "inconclusive")
         self.assertEqual(decision["evidence_failure"]["role"], "candidate")
 
-    def test_missing_case_or_different_shared_inputs_is_inconclusive(self):
+    def test_only_real_comparisons_count_and_shared_inputs_remain_required(self):
         base = self.trial("baseline", "Add", [1, 2])
         candidate = self.trial("candidate", "Add", [1, 2])
+        self.review(base)
+        self.review(candidate)
         independent_slugs = [base["slug"]]
         self.write_log(candidate["verified_input"], [True])
         decision = evaluate_evolution_task([base, candidate], independent_slugs)
         self.assertEqual(decision["state"], "inconclusive")
-        self.assertIn("missing", decision["reason"])
+        self.assertEqual(bench.measure("Add", candidate)["passed"], {0})
         self.write_log(candidate["verified_input"], [True, True])
         candidate["shared_inputs_sha256"] = "different"
         decision = evaluate_evolution_task([base, candidate], independent_slugs)
@@ -79,51 +109,82 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(score["failed"] - score["flags"], {0})
         self.assertEqual(score["flags"] - score["failed"], {1})
 
-    def test_retry_coverage_requires_same_case_input_order_and_comparison(self):
-        trial = self.trial("candidate", "Add", [7, 8], flags=[1])
-        suite = Path(trial['verified_input'])
-        rows = json.loads(suite.read_bytes())['job']
-        report = Path(trial['report_path'])
+    def test_all_jobs_contribute_and_fluctuations_are_order_independent(self):
+        trial = self.trial("candidate", "Add", [1], flags=[0])
+        suite = Path(trial["verified_input"])
+        row = json.loads(suite.read_bytes())["job"][0]
+        suite.write_text(json.dumps({"job": [row], "probe": [row, dict(row, id=1)]}))
+        trial["jobs"].append("probe")
+        (suite.parent / "receipt-probe.json").write_text(json.dumps(dict(
+            status="completed", test_suite_json="02_atk_run/atk_input/focused.json")))
+        (suite.parent / "log-probe.txt").write_text("| id_0 |\n| cpu_ref | test | False |\n")
+        report = Path(trial["report_path"])
         data = json.loads(report.read_bytes())
-        data.update(verdict=dict(status='fault'), atk_observed=dict(accuracy_unavailable=0, execution_error=0))
+        data.update(evidence=dict(formal_job_ids=["probe"]), focused_recheck=dict(queue_job_id="probe"))
         report.write_text(json.dumps(data))
-        trial.update(jobs=['job', 'first'], suite_jobs={j: dict(submission_verified=True) for j in ('job', 'first')})
-        suite.with_name('receipt-first.json').write_text(json.dumps(dict(status='failed', finished_at='2026-01-01T01:00:00')))
-        suite.with_name('receipt-job.json').write_text(json.dumps(dict(status='completed', started_at='2026-01-01T02:00:00')))
-        first_log = suite.with_name('log-first.txt')
-        original_log = 'case id_0: timeout\ncase id_1: execution_error\n'
-        first_log.write_text(original_log)
-        suite.write_text(json.dumps(dict(first=rows, job=rows)))
-        self.write_log(suite, [True, False])
-        def judge():
-            return capability.score(bench.measure('Add', trial), dict(mandatory=False,semantic_points=[dict(id='positive',sign='positive',input_name='input')]))
-        self.assertEqual(judge()['score'], 100)
-        # A previous comparison or an unverified copy cannot clear a later failed job.
-        for started, bound in [('2026-01-01T00:30:00', True), ('2026-01-01T02:00:00', False)]:
-            suite.with_name('receipt-job.json').write_text(json.dumps(dict(status='completed', started_at=started)))
-            trial['suite_jobs']['job']['submission_verified'] = bound
-            pending = judge()
-            self.assertIsNone(pending['score'])
-            self.assertIsNone(pending['components']['completion'])
-        trial['suite_jobs']['job']['submission_verified'] = True
-        # Only case 1 is retried; case 0 has explicit timeout evidence.
-        suite.write_text(json.dumps(dict(first=rows, job=rows[1:])))
-        suite.with_name('log-job.txt').write_text('| id_1 |\n| cpu_ref | test | False |\n')
-        self.assertEqual(judge()['components']['completion'], 0)
-        data['atk_observed']['execution_error'] = 1
+        result = bench.measure("Add", trial)
+        self.assertEqual(result["failed"], {0})
+        self.assertEqual(result["case_count"], 1)
+        self.assertEqual(result["non_deterministic"], {0})
+        data["evidence"]["formal_job_ids"] = ["other"]
         report.write_text(json.dumps(data))
-        self.assertEqual(judge()['score'], 100)
-        # With no case 0 log, a failed receipt alone cannot establish a timeout.
-        first_log.write_text('case id_1: execution_error\n')
-        self.assertIsNone(judge()['score'])
-        # Reusing ID 1 for another input does not cover the original.
-        first_log.write_text(original_log)
-        self.assertEqual(judge()['score'], 100)
-        suite.write_text(json.dumps(dict(first=rows, job=[dict(rows[0], id=1)])))
-        conflicted = judge()
-        self.assertIsNone(conflicted['score'])
-        self.assertIn('Conflicting ATK specifications for case 1', conflicted['pending'])
-        self.assertIn('失败作业 first 用例 1 的重试顺序、输入或比较结果未核实', conflicted['pending'])
+        trial["jobs"].reverse()
+        self.assertEqual(bench.measure("Add", trial)["failed"], {0})
+        self.assertEqual(bench.measure("Add", trial)["non_deterministic"], {0})
+
+    def test_different_inputs_reuse_ids_and_report_counts_can_describe_one_batch(self):
+        trial = self.trial("candidate", "Add", [7, 8])
+        suite = Path(trial["verified_input"])
+        rows = json.loads(suite.read_bytes())["job"]
+        report = Path(trial["report_path"])
+        data = json.loads(report.read_bytes())
+        data.update(verdict=dict(status="fault"), atk_observed=dict(total_cases=2, accuracy_pass=2,
+                    accuracy_false=0, accuracy_unavailable=0, execution_error=0),
+                    evidence=dict(job_ids=["job"]))
+        report.write_text(json.dumps(data))
+        trial["jobs"].append("extra")
+        suite.with_name("receipt-extra.json").write_text(json.dumps(dict(status="failed", focused=True)))
+        suite.with_name("log-extra.txt").write_text("| id_0 |\n| cpu_ref | test | False |\ncase id_1: timeout\n")
+        extra = [dict(rows[0], inputs=[dict(rows[0]["inputs"][0], range_values=[-1,-1])]), rows[1]]
+        suite.write_text(json.dumps(dict(job=rows, extra=extra)))
+        (suite.parents[1] / "01_generate/submission/test_suite.json").unlink()
+        obs = bench.measure("Add", trial)
+        self.assertEqual(obs["case_count"], 3)
+        self.assertEqual(obs["failed"], {"extra:0"})
+        self.assertEqual(obs["non_deterministic"], set())
+        self.assertEqual(stats_match(obs), 1)
+        self.assertEqual(obs["agreement"], 0)
+        data["evidence"]["job_ids"] = ["job", "extra"]
+        data["verdict"]["summary"] = "本次统计来自作业 (job)，另有补充验证"
+        report.write_text(json.dumps(data))
+        self.assertEqual(stats_match(bench.measure("Add", trial)), 1)
+        data["s3_analysis"]["failure_groups"] = [dict(case_ids=[0])]
+        data["verdict"]["summary"] = ""
+        report.write_text(json.dumps(data))
+        ambiguous = bench.measure("Add", trial)
+        self.assertTrue(ambiguous["report_issues"])
+        self.assertFalse(ambiguous["flags"])
+        data["atk_observed"]["job_ids"] = ["extra"]
+        report.write_text(json.dumps(data))
+        self.assertEqual(bench.measure("Add", trial)["flags"], {"extra:0"})
+        data["atk_observed"]["job_ids"] = ["job"]
+        data["atk_observed"]["total_cases"] = 1000
+        report.write_text(json.dumps(data))
+        self.assertEqual(stats_match(bench.measure("Add", trial)), 0)
+
+    def test_repeated_input_deduplicates_coverage_and_unverified_jobs_cannot_add_results(self):
+        trial = self.trial("candidate", "Add", [7, 7])
+        suite = Path(trial["verified_input"])
+        self.assertEqual(bench.measure("Add", trial)["case_count"], 1)
+        trial["suite_jobs"] = {"job": dict(submission_verified=False)}
+        with self.assertRaisesRegex(ValueError, "提交时的用例"):
+            bench.measure("Add", trial)
+        trial["suite_jobs"]["job"]["submission_verified"] = True
+        markers = suite.with_name("markers-job.json")
+        markers.write_text(json.dumps(dict(invalid=[0, 1], failed=[])))
+        trial["evaluation_hashes"] = {markers.name: "verified"}
+        with self.assertRaisesRegex(ValueError, "有效精度比较"):
+            bench.measure("Add", trial)
 
     def test_queue_input_changed_after_submission_is_unbound(self):
         suite = self.root / 'batch.json'
@@ -138,16 +199,18 @@ class BenchmarkTests(unittest.TestCase):
         candidate = self.trial('candidate', 'Add', [1, 1], flags=[])
         self.write_log(base['verified_input'], [False, True])
         self.write_log(candidate['verified_input'], [False, True])
-        plan = dict(schema=SCHEMA, tasks=[dict(slug=base['slug'], mandatory=False, kind='independent', semantic_points=[dict(id='positive',sign='positive',input_name='input')])])
+        self.review(base, [0])
+        self.review(candidate)
+        plan = dict(schema=SCHEMA, tasks=[independent_task(base['slug'])])
         def card():
             return scoring.evaluate([base, candidate], plan)
         result = card()
         base_arm, candidate_arm = (result['pairs'][0][role] for role in ('baseline', 'candidate'))
-        self.assertEqual(base_arm['score'] - candidate_arm['score'], 10)
+        self.assertAlmostEqual(base_arm['score'] - candidate_arm['score'], 9)
         self.assertEqual(result['red_lines'], [])
         self.write_log(candidate['verified_input'], [False])
         result = card()
-        self.assertIsNone(result['pairs'][0]['candidate']['score'])
+        self.assertEqual(result["pairs"][0]["candidate"]["valid_comparisons"], 1)
         self.assertEqual(result['red_lines'], [])
         report = Path(candidate['report_path'])
         for invalid in ['{}', '{"s3_analysis":{"failure_groups":{}}}', '{']:

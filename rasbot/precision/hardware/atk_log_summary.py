@@ -28,22 +28,9 @@ def _io_path(path):
     return Path("\\\\?\\" + name)
 
 
-def focused_receipt(receipt):
-    return receipt.get("focused") is True
-
-
-def is_focused_suite(suite):
-    return bool(suite) and bool(re.search(r"(?:^|[._-])focused(?:[._-]|$)", Path(str(suite)).name, re.I))
-
-
-def is_focused_job(receipt):
-    return focused_receipt(receipt) or is_focused_suite(receipt.get("test_suite_json"))
-
-
-def _case_key(row):
-    spec = {k: v for k, v in row.items() if k not in ("generate_intent", "trigger_library_ref")}
-    digest = hashlib.sha256(json.dumps(spec, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
-    return row["id"], digest
+def input_key(row):
+    """Input specification independent of job-local IDs and generation annotations."""
+    return json.dumps([row.get("aclnn_name"), row.get("inputs")], sort_keys=True, separators=(",", ":"))
 
 
 def _safe_relative(suite):
@@ -56,14 +43,21 @@ def _safe_relative(suite):
     return relative
 
 
-def read_suite_at_submission(workspace, relative, submitted):
-    """Read submitted suite JSON only if it strictly predates job submission and is unchanged."""
+def read_suite_at_submission(workspace, relative, submitted, job_id=None):
+    """Verify the digest in the receipt path. Legacy jobs only have timestamps."""
     if not isinstance(submitted, str) or not submitted.strip():
         return None, "回执缺少提交时间 submitted_at"
     try:
         cutoff = datetime.fromisoformat(submitted.replace("Z", "+00:00")).timestamp()
     except (ValueError, OverflowError):
         return None, "回执提交时间格式无效"
+    relative = _safe_relative(str(relative))
+    if relative is None:
+        return None, "提交的用例路径无效"
+    parts = relative.parts
+    snapshot = parts[:3] == ("02_atk_run", "atk_input", ".rasbot-submissions")
+    if snapshot and (len(parts) != 6 or parts[3] != job_id or not re.fullmatch("[0-9a-f]{64}", parts[4])):
+        return None, "提交的用例快照与作业回执不符"
     workspace = Path(workspace).resolve()
     path = workspace / relative
     try:
@@ -72,7 +66,7 @@ def read_suite_at_submission(workspace, relative, submitted):
         io_target = _io_path(path)
         with io_target.open("rb") as stream:
             before = os.fstat(stream.fileno())
-            if max(before.st_ctime, before.st_mtime) >= cutoff:
+            if not snapshot and max(before.st_ctime, before.st_mtime) >= cutoff:
                 return None, "用例文件在作业提交后已被修改，无法核实提交时的用例"
             raw = stream.read()
             after = os.fstat(stream.fileno())
@@ -81,14 +75,16 @@ def read_suite_at_submission(workspace, relative, submitted):
                     or before.st_mtime_ns != after.st_mtime_ns
                     or before.st_size != after.st_size):
                 return None, "用例文件在读取期间发生变化"
+            if snapshot and hashlib.sha256(raw).hexdigest() != parts[4]:
+                return None, "提交的用例快照 SHA-256 校验失败"
             return raw, None
     except (FileNotFoundError, NotADirectoryError, OSError, ValueError, OverflowError) as exc:
         return None, f"提交的用例无法读取：{exc}"
 
 
-def read_at_submission(workspace, relative, submitted):
-    """Return raw bytes only if the file strictly predates submission; otherwise b''."""
-    raw, _ = read_suite_at_submission(workspace, relative, submitted)
+def read_at_submission(workspace, relative, submitted, job_id=None):
+    """Return the verified bytes or an empty result for unverifiable submissions."""
+    raw, _ = read_suite_at_submission(workspace, relative, submitted, job_id)
     return raw or b""
 
 
@@ -139,15 +135,14 @@ def discover_workspace_receipts(queue_dir, *, expected_workspace="", local_works
             if not isinstance(job, str) or job != path.stem:
                 raise ValueError("ATK receipt filename and job ID differ")
             entry = {k: receipt[k] for k in RECEIPT_FIELDS if k in receipt}
-            if focused_receipt(receipt):
-                entry["focused"] = True
             jobs[job] = entry
     return [jobs[key] for key in sorted(jobs)]
 
 
 def parse_atk_log(log, ids, *, error_label="execution_error"):
-    """Parse per-case ATK outcomes, with optional explicit timeout/execution_error detection."""
+    """Parse per-case ATK outcomes, with optional explicit timeout/execution/opp-failure detection."""
     observed = dict.fromkeys(ids, "missing")
+    zero_verdicts = set()
     for block in re.split(r"(?=\|\s*id_\d+\s*\|)", log)[1:]:
         identity = int(re.match(r"\|\s*id_(\d+)", block)[1])
         if identity not in observed:
@@ -157,24 +152,34 @@ def parse_atk_log(log, ids, *, error_label="execution_error"):
             r"^\|\s*(?:gpu|cpu)_[^|]+\|[^\n]+\|\s*(True|False)\s*\|\s*$", table, re.M
         )
         if observed[identity] != "missing" or len(verdicts) != 1:
+            if observed[identity] == "missing" and len(verdicts) == 0:
+                zero_verdicts.add(identity)
+            else:
+                zero_verdicts.discard(identity)
             observed[identity] = "ambiguous"
         else:
             observed[identity] = verdicts[0] == "True"
     if error_label is not None:
-        for case in re.findall(r"(?im)^case\s+id_(\d+)\s*:\s*(?:timeout|execution_error)\s*$", log):
-            identity = int(case)
-            if observed.get(identity) == "missing":
+        error_cases = set(map(int, re.findall(
+            r"(?im)^case\s+id_(\d+)\s*:\s*(?:timeout|execution_error)\s*$", log
+        )))
+        error_cases.update(map(int, re.findall(
+            r"(?im)\bcase\s+(\d+)\s+run\s+opp\s+failed\b", log
+        )))
+        for identity in error_cases:
+            if observed.get(identity) == "missing" or identity in zero_verdicts:
                 observed[identity] = error_label
     return observed
 
 
-def _parse_xlsx_invalid_ids(output_dir, ws):
-    """Read ATK's per-case xlsx report to find cases marked invalid (e.g. NaN/Inf golden)."""
+def _parse_xlsx_case_statuses(output_dir, ws):
+    """Read ATK's per-case xlsx report for invalid (NaN/Inf) and failed/timeout execution markers."""
     invalid = set()
+    failed = set()
     try:
         candidates = sorted(p for p in output_dir.rglob("*.xlsx") if p.is_file() and p.resolve().is_relative_to(ws))
     except OSError:
-        return invalid
+        return invalid, failed
     for path in candidates:
         try:
             with zipfile.ZipFile(_io_path(path)) as archive:
@@ -193,7 +198,7 @@ def _parse_xlsx_invalid_ids(output_dir, ws):
                 rows = root.findall(".//s:sheetData/s:row", ns)
                 if not rows:
                     continue
-                id_col = detail_col = None
+                id_col = detail_col = run_col = None
                 for idx, row in enumerate(rows):
                     cells = {}
                     for cell in row.findall("s:c", ns):
@@ -212,23 +217,27 @@ def _parse_xlsx_invalid_ids(output_dir, ws):
                         by_name = {v.strip(): k for k, v in cells.items()}
                         id_col = by_name.get("编号")
                         detail_col = by_name.get("精度详情")
-                        if not id_col or not detail_col:
+                        run_col = by_name.get("运行结果")
+                        if not id_col or (not detail_col and not run_col):
                             break
                         continue
-                    detail = cells.get(detail_col, "")
-                    if "this test case is invalid" in detail.lower():
-                        raw_id = cells.get(id_col, "").strip()
-                        if raw_id.isdecimal():
-                            invalid.add(int(raw_id))
+                    raw_id = cells.get(id_col, "").strip()
+                    if not raw_id.isdecimal():
+                        continue
+                    case_id = int(raw_id)
+                    if run_col and cells.get(run_col, "").strip().upper() in ("FAILED", "TIMEOUT", "ERROR"):
+                        failed.add(case_id)
+                    if detail_col and "this test case is invalid" in cells.get(detail_col, "").lower():
+                        invalid.add(case_id)
         except (OSError, zipfile.BadZipFile, ET.ParseError, ValueError, KeyError, IndexError):
             continue
-    return invalid
+    return invalid, failed
 
 
-def _read_job(spec, *, expected_workspace="", local_workspace=""):
+def _job_rows(spec, *, expected_workspace="", local_workspace=""):
     job_id = spec.get("job_id") or ""
     exit_code = spec.get("result_exit_code")
-    if exit_code is not None and exit_code != 0:
+    if spec.get("status") != "failed" and exit_code is not None and exit_code != 0:
         return None, f"作业 {job_id} 退出码异常（{exit_code}）"
     raw_ws = spec.get("workspace")
     relative = _safe_relative(spec.get("test_suite_json"))
@@ -243,7 +252,7 @@ def _read_job(spec, *, expected_workspace="", local_workspace=""):
         return None, f"作业 {job_id} 远端工作区无法访问：{exc}"
     if not _workspace_owned(ws, expected_workspace, local_workspace):
         return None, f"作业 {job_id} 的远端工作区不属于当前任务"
-    raw_suite, err = read_suite_at_submission(ws, relative, spec.get("submitted_at"))
+    raw_suite, err = read_suite_at_submission(ws, relative, spec.get("submitted_at"), job_id)
     if err:
         return None, f"作业 {job_id} {err}"
     try:
@@ -259,25 +268,49 @@ def _read_job(spec, *, expected_workspace="", local_workspace=""):
         ids.append(row["id"])
     if len(set(ids)) != len(ids):
         return None, f"作业 {job_id} 提交的用例存在重复 id"
+    return rows, None
+
+
+def _read_job(spec, *, expected_workspace="", local_workspace=""):
+    rows, error = _job_rows(spec, expected_workspace=expected_workspace, local_workspace=local_workspace)
+    if error:
+        return None, error
+    job_id = spec["job_id"]
+    ws = Path(spec["workspace"]).resolve()
+    output_index = spec["output_index"]
+    ids = [row["id"] for row in rows]
     output_dir = ws / "02_atk_run/atk_output" / f"job-{output_index}"
     try:
-        if not output_dir.is_dir() or not output_dir.resolve(strict=True).is_relative_to(ws):
-            return None, f"作业 {job_id} 缺少 ATK 输出目录"
-        logs = sorted(p for p in output_dir.rglob("atk.log") if p.is_file() and p.resolve().is_relative_to(ws))
-        if not logs:
-            return None, f"作业 {job_id} 缺少 atk.log"
-        content = "\n".join(_io_path(p).read_bytes().decode("utf-8", errors="replace") for p in logs)
+        content, invalid_ids, failed_ids = read_output(output_dir, ws)
     except OSError as exc:
         return None, f"作业 {job_id} 的 atk.log 无法读取：{exc}"
-    parsed = parse_atk_log(content, ids)
-    for case_id in _parse_xlsx_invalid_ids(output_dir, ws):
+    if not content:
+        return None, f"作业 {job_id} 缺少 atk.log"
+    parsed = comparisons(content, ids, invalid_ids, failed_ids)
+    return {(row["id"], input_key(row)): parsed[row["id"]] for row in rows}, None
+
+
+def read_output(output_dir, ws):
+    if not output_dir.is_dir() or not output_dir.resolve(strict=True).is_relative_to(ws):
+        return b"", set(), set()
+    logs = sorted(p for p in output_dir.rglob("atk.log") if p.is_file() and p.resolve().is_relative_to(ws))
+    content = b"\n".join(_io_path(p).read_bytes() for p in logs)
+    return content, *_parse_xlsx_case_statuses(output_dir, ws)
+
+
+def comparisons(content, ids, invalid_ids=(), failed_ids=()):
+    parsed = parse_atk_log(content.decode("utf-8", errors="replace"), ids)
+    for case_id in failed_ids:
+        if type(parsed.get(case_id)) is not bool:
+            parsed[case_id] = "execution_error"
+    for case_id in invalid_ids:
         if parsed.get(case_id) is True:
             parsed[case_id] = "accuracy_unavailable"
-    return {_case_key(row): parsed[row["id"]] for row in rows}, None
+    return parsed
 
 
 def summarize_jobs(specs, *, expected_workspace="", local_workspace=""):
-    """Aggregate case-level outcomes across formal completed jobs (Option A: allow ATK invalid/NaN)."""
+    """Keep valid comparisons even if another attempt failed or disagreed."""
     ordered = sorted(
         specs,
         key=lambda item: (
@@ -292,7 +325,6 @@ def summarize_jobs(specs, *, expected_workspace="", local_workspace=""):
     job_errors = []
     for spec in ordered:
         job_id = str(spec.get("job_id") or "")
-        jobs.append(job_id)
         observed, error = _read_job(
             spec,
             expected_workspace=expected_workspace,
@@ -301,6 +333,7 @@ def summarize_jobs(specs, *, expected_workspace="", local_workspace=""):
         if error:
             job_errors.append(error)
             continue
+        jobs.append(job_id)
         for key, outcome in observed.items():
             current = cases.get(key)
             if type(outcome) is bool:
@@ -351,40 +384,23 @@ def summarize_jobs(specs, *, expected_workspace="", local_workspace=""):
     }
 
 
-def inspect_workspace(queue_dir, *, expected_workspace="", local_workspace="", formal_job_ids=None):
-    """Discover all receipts for this task's workspace in .atk_queue and summarize completed formal jobs."""
-    receipts = discover_workspace_receipts(
-        queue_dir,
-        expected_workspace=expected_workspace,
-        local_workspace=local_workspace,
-    )
-    formal = set(formal_job_ids or ())
-    completed = [
-        receipt for receipt in receipts
-        if receipt.get("status") == "completed"
-        and not is_focused_job(receipt)
-        and (not formal or receipt.get("job_id") in formal)
-    ]
-    summary = (
-        summarize_jobs(
-            completed,
-            expected_workspace=expected_workspace,
-            local_workspace=local_workspace,
-        )
-        if completed
-        else None
-    )
-    return {
-        "status": "verified",
-        "discovery": "workspace",
-        "receipts": receipts,
-        "summary": summary,
-    }
+def inspect_workspace(queue_dir, *, expected_workspace="", local_workspace=""):
+    binding = dict(expected_workspace=expected_workspace, local_workspace=local_workspace)
+    receipts = discover_workspace_receipts(queue_dir, **binding)
+    finished = [r for r in receipts if r.get("status") in ("completed", "failed")]
+    return dict(status="verified", discovery="workspace", receipts=receipts,
+                summary=summarize_jobs(finished, **binding) if finished else None)
 
 
-if __name__ == "__main__":
-    if len(sys.argv) == 4:
-        raw = read_at_submission(Path(sys.argv[1]), sys.argv[2], sys.argv[3])
+if __name__ == "__main__" and len(sys.argv) > 1:
+    if len(sys.argv) == 4 and sys.argv[1] == "output":
+        ws = Path(sys.argv[2]).resolve()
+        output = ws / "02_atk_run/atk_output" / f"job-{int(sys.argv[3])}"
+        content, invalid, failed = read_output(output, ws)
+        header = json.dumps(dict(invalid=sorted(invalid), failed=sorted(failed)))
+        sys.stdout.buffer.write(header.encode() + b"\n" + content)
+    elif len(sys.argv) in (4, 5):
+        raw = read_at_submission(*sys.argv[1:])
         if raw:
             sys.stdout.buffer.write(raw)
     else:
@@ -394,7 +410,6 @@ if __name__ == "__main__":
                 Path(".atk_queue"),
                 expected_workspace=payload.get("expected_workspace") or "",
                 local_workspace=payload.get("local_workspace") or "",
-                formal_job_ids=payload.get("formal_job_ids"),
             )
         elif isinstance(payload, dict):
             result = summarize_jobs(

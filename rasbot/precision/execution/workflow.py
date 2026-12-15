@@ -3,7 +3,7 @@ import json
 import os
 from rasbot.task_management.lifecycle import TaskRunLifecycle
 from dataclasses import asdict, dataclass
-from .inputs import PrecisionExecutionInputs, remote_workspace
+from .inputs import PrecisionExecutionInputs
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -43,34 +43,22 @@ def create_workflow(store, domain, slug, version, *, request_id=None, workflow_m
 class PrecisionExecutionResult:
     finished: bool
     reason: str
-    evidence: dict
     task: dict | None
 
 
 def execution_result(store, identity):
     """Read the execution outcome without exposing the workflow state machine to evaluators."""
     with store.connect() as conn:
-        row = conn.execute("SELECT w.body, t.version FROM task_workflows w JOIN tasks t ON t.id=w.task_id "
+        row = conn.execute("SELECT w.body FROM task_workflows w JOIN tasks t ON t.id=w.task_id "
                            "WHERE t.domain='precision' AND t.id=?", (identity,)).fetchone()
     if row is None:
         return None
     record = json.loads(row["body"])
     finished = record["state"] in ("task_succeeded", "inconclusive")
-    evidence = {}
     task = store.get(identity) if finished else None
-    # A completed collection can supply raw evidence even if ordinary delivery checks failed.
-    collected = (task and task["state"] in ("validation_failed", "execution_failed")
-                 and task["result"].get("delivery_status") == "insufficient")
-    assigned = (task and task["state"] in ("task_succeeded", "validation_failed", "execution_failed")
-                and record.get("remote_workspace_suffix") and (record.get("queue_route") or {}).get("root"))
-    if task and (assigned or (record["state"] == "task_succeeded" and task["state"] == "task_succeeded") or collected):
-        evidence = {key: record[key] for key in ("workspace", "execution_directory", "fixed_inputs",
-                                                 "queue_route") if key in record}
-        evidence.update(id=identity, harness=row["version"])
-        if record.get("remote_workspace_suffix") and (record.get("queue_route") or {}).get("root"):
-            evidence["remote_workspace"] = remote_workspace(record)
-    return PrecisionExecutionResult(finished, record.get("reason", ""),
-                                    evidence, task)
+    if task and task["state"] not in ("task_succeeded", "validation_failed", "execution_failed"):
+        task = None
+    return PrecisionExecutionResult(finished, record.get("reason", ""), task)
 
 
 def workspace_trace(workspace, result=None, active_route=None):
@@ -122,8 +110,10 @@ def workspace_trace(workspace, result=None, active_route=None):
                          if receipt.get("status") not in ("completed", "failed")]}
         hints = [workspace_job_hint(workspace)]
         evidence = data.get("evidence")
-        if isinstance(evidence, dict) and isinstance(evidence.get("job_ids"), list):
-            hints.extend(evidence["job_ids"])
+        if isinstance(evidence, dict):
+            for field in ("formal_job_ids", "job_ids"):
+                if isinstance(evidence.get(field), list):
+                    hints.extend(evidence[field])
         for job in hints:
             if isinstance(job, str) and job not in receipts and job not in live["jobs"]:
                 live["jobs"].append(job)

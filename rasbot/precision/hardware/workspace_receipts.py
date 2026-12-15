@@ -13,7 +13,8 @@ def workspace_receipts(root, workspace):
             if path.suffix != ".json":
                 continue
             try:
-                receipt = json.loads(path.read_bytes())
+                raw = path.read_bytes()
+                receipt = json.loads(raw)
             except FileNotFoundError:
                 continue  # A queue transition can move the record into the next directory.
             if receipt["workspace"] != workspace:
@@ -32,7 +33,7 @@ def workspace_receipts(root, workspace):
                 except (KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError):
                     timing[key] = None
             jobs[job] = dict(job_id=job, status=receipt["status"], receipt=path.as_posix(),
-                             timing=timing)
+                             timing=timing, raw=raw.decode("utf8"))
     return [jobs[key] for key in sorted(jobs)]
 
 

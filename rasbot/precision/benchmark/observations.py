@@ -1,11 +1,12 @@
 """Operator-independent comparative benchmark for executed input domains and report fidelity."""
 import json
 import re
-from datetime import datetime
+from collections import defaultdict
 from pathlib import Path
 from . import report_claims
-from ..execution.evidence import formal_job_ids, is_focused_job
-from ..hardware.atk_log_summary import parse_atk_log
+from ..execution import reports
+from ..hardware.atk_log_summary import comparisons, input_key
+
 
 def operator_name(slug):
     name = re.sub(r"-[0-9a-f]{7,40}$", "", slug).split("-")[-1]
@@ -23,75 +24,96 @@ def validate_inputs(inputs):
             raise ValueError("缺少可解释的输入规格")
 
 
-def complete_comparisons(batches):
-    """Keep unresolved log entries attached to their own case."""
-    observed = {}
-    for job, batch in batches.items():
-        for key, outcome in batch["case_results"].items():
-            case = int(key)
-            if type(outcome) is not bool and outcome != 'unfinished':
-                outcome = f"ATK case {case} in {job}: {outcome}"
-            if case in observed and observed[case] != outcome:
-                outcome = f"Conflicting ATK observations for case {case}"
-            observed[case] = outcome
-    return observed
-
-
 class HarnessExecutionFailure(ValueError):
-    """All formal attempts have independently attributed Harness failures."""
+    """All attempts have independently attributed Harness failures."""
 
 
-def scoring_jobs(report, trial, directory):
-    links = report.get("evidence") or {}
-    formal = formal_job_ids(dict(links, job_ids=trial["jobs"]))
-    recheck = report.get("focused_recheck") or {}
-    selected = {}
-    for job in trial["jobs"]:
+def task_observations(op, trial, directory, suites):
+    """Bind each comparison to its own job, submitted input, outputs and metrics."""
+    def optional(name):
+        return json.loads((directory / name).read_bytes()) if name in trial.get("evaluation_hashes", {}) else {}
+
+    samples = defaultdict(list)
+    incomplete = {}
+    receipts = []
+    skipped = []
+    for job in sorted(trial["jobs"]):
         receipt = json.loads((directory / f"receipt-{job}.json").read_bytes())
-        focused = is_focused_job(receipt) or job == recheck.get('queue_job_id')
-        if formal is not None and job in formal and focused:
-            raise ValueError("Diagnostic queue receipt declared as formal")
-        if not focused and (formal is None or job in formal):
-            selected[job] = receipt
-    return selected
-
-
-def precedes(first, second):
-    try:
-        return datetime.fromisoformat(first['finished_at']) <= datetime.fromisoformat(second['started_at'])
-    except (KeyError, TypeError, ValueError):
-        return False
-
-
-def case_spec(row):
-    return {k: v for k, v in row.items() if k not in ('generate_intent', 'trigger_library_ref')}
-
-
-def reconcile_attempts(batches, receipts, suite_jobs):
-    completed = {j: batch for j, batch in batches.items() if receipts[j]['status'] == 'completed'}
-    pending = []
-    remaining = dict(completed)
-    for job, receipt in receipts.items():
-        if receipt['status'] != 'failed':
+        receipts.append(receipt)
+        if receipt["status"] not in ("completed", "failed"):
             continue
-        if job not in batches or not suite_jobs.get(job, {}).get('submission_verified'):
-            pending.append(f'失败作业 {job} 缺少可归属的提交输入')
+        if receipt["status"] == "completed" and receipt.get("result_exit_code") not in (None, 0):
+            skipped.append(f"{job} 退出码异常")
             continue
-        later = [batch for j, batch in batches.items() if j != job
-                 and suite_jobs.get(j, {}).get('submission_verified') and precedes(receipt, receipts[j])]
-        outstanding = {}
-        for case, outcome in batches[job]['case_results'].items():
-            # A real comparison remains evidence even if the job later failed.
-            if type(outcome) is not bool and any(type(b['case_results'].get(case)) is bool
-                    and case_spec(b['rows'][case]) == case_spec(batches[job]['rows'][case]) for b in later):
+        info = trial.get("suite_jobs", {}).get(job, {})
+        rows = suites.get(job)
+        if (("suite_jobs" in trial and info.get("submission_verified") is not True)
+                or not isinstance(rows, list) or not rows):
+            skipped.append(f"{job} 无法核实提交时的用例")
+            continue
+        if info.get("missing_log"):
+            skipped.append(f"{job} 缺少日志")
+            continue
+        ids = [row.get("id") if isinstance(row, dict) else None for row in rows]
+        if any(type(i) is not int for i in ids) or len(set(ids)) != len(ids):
+            skipped.append(f"{job} 用例编号无效或重复")
+            continue
+        markers = optional(f"markers-{job}.json")
+        log = (directory / f"log-{job}.txt").read_bytes()
+        results = comparisons(log, ids, markers.get("invalid", []), markers.get("failed", []))
+        outputs = optional(f"outputs-{job}.json")
+        metrics = optional(f"metrics-{job}.json")
+        for row in rows:
+            case = row["id"]
+            key = (case, input_key(row))
+            outcome = results[case]
+            if type(outcome) is not bool:
+                incomplete.setdefault(key, {})[job] = outcome
                 continue
-            if type(outcome) is not bool and any(type(b['case_results'].get(case)) is bool
-                                                 for b in completed.values()):
-                pending.append(f'失败作业 {job} 用例 {case} 的重试顺序、输入或比较结果未核实')
-            else:
-                outstanding[case] = outcome
-        remaining[job] = dict(case_results=outstanding)
-    return complete_comparisons(remaining), pending
+            if row.get("aclnn_name", "").removeprefix("aclnn").replace("_", "").lower() != op.replace("_", "").lower():
+                raise ValueError("用例算子与任务不一致")
+            validate_inputs(row["inputs"])
+            samples[key].append(dict(job=job, row=row, passed=outcome,
+                                     output=outputs.get(str(case), {}).get("0") or {},
+                                     metrics=metrics.get(str(case), []) if not outcome else []))
+    if not samples:
+        if receipts and all(r["status"] == "failed" and r.get("failure_origin") == "harness" for r in receipts):
+            raise HarnessExecutionFailure("全部作业均因 Harness 失败")
+        raise ValueError("没有可核验的有效精度比较" + ("，" + skipped[0] if skipped else ""))
+    return samples, incomplete, skipped
+
+
+def report_scope(report, jobs):
+    """Optional job references scope the report's own counts, never evidence collection."""
+    evidence = report.get("evidence")
+    counts = report.get("atk_observed")
+    for source, field in ((counts, "job_ids"), (evidence, "formal_job_ids")):
+        ids = source.get(field) if isinstance(source, dict) else None
+        if isinstance(ids, list) and ids and all(isinstance(j, str) and j in jobs for j in ids):
+            return set(ids)
+    # A summary can name one particular batch even if the evidence list
+    # references every job. Never infer a role from a filename or batch size.
+    summary = str(report.get("verdict", {}).get("summary", ""))
+    named = {job for job in jobs if re.search(r"(?<![A-Za-z0-9_.-])" + re.escape(job)
+                                              + r"(?![A-Za-z0-9_.-])", summary)}
+    if len(named) == 1:
+        return named
+    ids = evidence.get("job_ids") if isinstance(evidence, dict) else None
+    if isinstance(ids, list) and ids and all(isinstance(j, str) and j in jobs for j in ids):
+        return set(ids)
+    return set(jobs)
+
+
+def report_totals(samples, incomplete, scope):
+    results = {}
+    for key, attempts in samples.items():
+        outcomes = {a["passed"] for a in attempts if a["job"] in scope}
+        if outcomes:
+            results[key] = outcomes
+    errors = {key for key, jobs in incomplete.items() if key not in results and
+              any(j in scope and status in ("execution_error", "accuracy_unavailable") for j, status in jobs.items())}
+    return dict(total_cases=len(results) + len(errors), accuracy_pass=sum(v == {True} for v in results.values()),
+                accuracy_false=sum(False in v for v in results.values()), unfinished=bool(errors))
 
 
 def reported_failures(report):
@@ -100,7 +122,9 @@ def reported_failures(report):
         raise ValueError("无法读取报告的异常用例集合")
     flags = set()
     for group in groups:
-        ids = group['case_ids']
+        ids = group.get("case_ids") if isinstance(group, dict) else None
+        if ids is None:
+            raise ValueError("报告异常分组缺少可核验的用例编号 case_ids")
         if not isinstance(ids, list) or any(type(i) is not int and
                 not (isinstance(i, str) and i.isdecimal()) for i in ids):
             raise ValueError("报告的异常用例 ID 格式无效")
@@ -108,109 +132,71 @@ def reported_failures(report):
     return flags
 
 
-def measure(op, trial):
-    path = Path(trial["report_path"])
+def comparisons_for(op, trial):
     verified_input = trial.get("verified_input")
     if not isinstance(verified_input, str) or not verified_input.strip():
         raise ValueError("缺少已核验的评分输入 verified_input")
     suite = Path(verified_input)
     suites = json.loads(suite.read_bytes())
+    return task_observations(op, trial, suite.parent, suites)
+
+
+def measure(op, trial):
+    samples, incomplete, skipped = comparisons_for(op, trial)
+    path = Path(trial["report_path"])
+    suite = Path(trial["verified_input"])
     report = json.loads(path.read_bytes())
-    workspace = path.parent.parent
     report_issues = []
-    scatter = trial.get('slug') == report_claims.SLUG
-    if scatter:
-        if path != suite.parent / report_claims.ARCHIVE or path.name not in trial['evaluation_hashes']:
-            raise ValueError('缺少已归档的 ScatterAdd 报告取证')
-        workspace = Path(trial['evaluation_result']['workspace'])
+    scatter = trial.get('slug') == reports.SLUG
+    bundle = reports.archive_name(trial.get('slug'), trial.get('evaluation_hashes', {}))
+    if bundle:
+        if path != suite.parent / bundle or bundle not in trial['evaluation_hashes']:
+            raise ValueError('缺少已归档的报告取证')
         report_issues = report['issues']
-        report = report_claims.analysis_view(report)
-    flags = reported_failures(report)
-    groups = report['s3_analysis']['failure_groups']
-    selected = scoring_jobs(report, trial, suite.parent)
-    suite_jobs = trial.get('suite_jobs', {})
-    batches = {}
-    rows_by_id = {}
-    ambiguous_specs = set()
-    for job, receipt in selected.items():
-        if receipt['status'] == 'completed' and job not in suites:
-            raise ValueError(f"无法核实正式作业 {job} 提交时的用例")
-        rows = suites.get(job)
-        if receipt['status'] == 'failed' and (not suite_jobs.get(job, {}).get('submission_verified')
-                                               or not isinstance(rows, list) or not rows):
+        if 'review' not in trial:
+            report = report_claims.analysis_view(report) if scatter else report['analysis']
+    # IDs are local to a batch. Qualify only reused IDs with different inputs.
+    by_id = defaultdict(list)
+    for key in samples:
+        by_id[key[0]].append(key)
+    labels = {key: case if len(keys) == 1 else f"{samples[key][0]['job']}:{case}"
+              for case, keys in by_id.items() for key in keys}
+    observations = {labels[k]: attempts for k, attempts in samples.items()}
+    rows = {case: attempts[0]["row"] for case, attempts in observations.items()}
+    failed = {case for case, attempts in observations.items() if any(not a["passed"] for a in attempts)}
+    fluctuating = {case for case in failed if any(a["passed"] for a in observations[case])}
+    result = dict(rows=rows, samples=observations, failed=failed, passed=set(rows) - failed,
+                  non_deterministic=fluctuating, skipped=skipped, report_issues=report_issues,
+                  case_count=len({spec for _, spec in samples}))
+    if 'review' in trial:
+        if trial['review'].get('state') == 'failed':
+            # A failed review blocks Q without invalidating verified ATK comparisons for E.
+            return dict(result, review_error=trial['review'].get('error') or '独立盲评待判')
+        from .judgment import assess
+        result.update(assess(trial, samples, incomplete, labels))
+        return result
+    # Direct inspection of archived runs predating blind review. Never used to assign J.
+    scope = report_scope(report, trial["jobs"])
+    flags = set()
+    for case in reported_failures(report):
+        keys = by_id.get(case, [])
+        if len(keys) > 1:
+            keys = [k for k in keys if any(a["job"] in scope for a in samples[k])]
+        if len(keys) != 1:
+            report_issues.append(f"报告异常用例 {case} 无法唯一对应真机输入")
             continue
-        if not isinstance(rows, list) or not rows:
-            raise ValueError(f"Missing or invalid formal suite: {job}")
-        ids = [row["id"] for row in rows]
-        if any(type(case) is not int for case in ids) or len(set(ids)) != len(ids):
-            raise ValueError(f"Invalid or duplicate case ID: {job}")
-        log = (suite.parent / f"log-{job}.txt").read_bytes().decode(errors="replace")
-        results = parse_atk_log(log, ids, error_label="unfinished")
-        batches[job] = {"case_results": results, "rows": {row['id']: row for row in rows}}
-        for row in rows:
-            case = row["id"]
-            if case in rows_by_id and case_spec(rows_by_id[case]) != case_spec(row):
-                ambiguous_specs.add(case)
-            rows_by_id[case] = row
-    if not batches:
-        if selected and all(r['status'] == 'failed' and r.get('failure_origin') == 'harness'
-                            for r in selected.values()):
-            raise HarnessExecutionFailure('正式作业均因 Harness 失败')
-        raise ValueError("No attributable completed formal suite")
-    observed, coverage_pending = reconcile_attempts(batches, selected, suite_jobs)
-    for case in ambiguous_specs:
-        observed[case] = f'Conflicting ATK specifications for case {case}'
-    rows = list(rows_by_id.values())
-    submitted = json.loads((workspace / "01_generate/submission/test_suite.json").read_bytes())
-    ids = {r["id"] for r in rows}
-    submitted_ids = {r['id'] for r in submitted}
-    if (not rows or ids != set(observed) or not flags <= submitted_ids or len(submitted) != len(submitted_ids)
-            or not ids <= submitted_ids or (ids != submitted_ids and not coverage_pending)):
-        raise ValueError("报告、用例和真机比较不能逐例对应")
-    outputs = {}
-    metrics = {}
-    for job, batch in batches.items():
-        file = suite.parent / f'metrics-{job}.json'
-        if file.name in trial.get('evaluation_hashes', {}):
-            for key, measurements in json.loads(file.read_bytes()).items():
-                case = int(key)
-                if batch['case_results'].get(case) is False:
-                    bucket = metrics.setdefault(case, [])
-                    bucket.extend(m for m in measurements if m not in bucket)
-        file = suite.parent / f"outputs-{job}.json"
-        if file.name in trial.get("evaluation_hashes", {}):
-            for case, values in json.loads(file.read_bytes()).items():
-                if type(batch['case_results'].get(int(case))) is not bool:
-                    continue
-                if case in outputs and outputs[case] != values:
-                    outputs[case] = {}
-                    continue
-                outputs[case] = values
-    for row in rows:
-        if row.get("aclnn_name", "").removeprefix("aclnn").replace("_", "").lower() != op.replace("_", "").lower():
-            raise ValueError("用例算子与任务不一致")
-        validate_inputs(row["inputs"])
-    failed = {i for i in ids if observed[i] is False}
-    # Both empty alert sets agree on every completed comparison.
+        flags.add(labels[keys[0]])
     agreement = len(flags & failed) / len(flags | failed) if flags or failed else 1.0
-    counts = report.get('atk_observed', {})
-    unfinished_count = counts.get('accuracy_unavailable')
-    execution_errors = counts.get('execution_error')
+    counts = report.get("atk_observed", {})
+    unfinished_count = counts.get("accuracy_unavailable")
+    execution_errors = counts.get("execution_error")
     reported_unfinished = (unfinished_count + execution_errors > 0
                            if type(unfinished_count) is int and type(execution_errors) is int
                            and min(unfinished_count, execution_errors) >= 0 else None)
-    # Only explicit execution-side attribution can turn a failed run into zero.
-    unfinished = {i for i in ids if observed[i] == 'unfinished'}
-    harness_unfinished = {i for i in unfinished if all(selected[j].get('failure_origin') == 'harness'
-                          for j, b in batches.items() if i in b['case_results'])}
-    unresolved = {i: v for i, v in observed.items() if type(v) is not bool and v != "unfinished"}
-    verdict = report.get('verdict', {}).get('status')
-    return dict(unresolved=unresolved, coverage_pending=coverage_pending,
-                unknown_specs=ambiguous_specs | (submitted_ids - ids),
-                attributed_failure=bool(unfinished) and unfinished == harness_unfinished and not coverage_pending,
-                rows=rows_by_id, flags=flags, failed=failed, passed={i for i in ids if observed[i] is True},
-                unfinished=unfinished, outputs=outputs,
-                metrics=metrics, groups=groups, counts=counts, report_issues=report_issues,
-                exhaustive_flags=(report.get('exhaustive_flags', True) if scatter else True),
-                reported_unfinished=reported_unfinished, verdict=verdict.lower() if isinstance(verdict, str) else None,
-                case_count=len(rows), agreement=agreement)
+    verdict = report.get("verdict", {}).get("status")
+    result.update(flags=flags, agreement=agreement,
+                groups=report["s3_analysis"]["failure_groups"], counts=counts,
+                report_totals=report_totals(samples, incomplete, scope),
+                exhaustive_flags=report.get("exhaustive_flags", True) if scatter else True,
+                reported_unfinished=reported_unfinished, verdict=verdict.lower() if isinstance(verdict, str) else None)
+    return result

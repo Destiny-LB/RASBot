@@ -34,7 +34,12 @@ def allowed(value, spans):
     return type(value) is int and any(lo <= value <= hi for lo, hi in spans)
 
 
+def allowed_axes(ranks, spans):
+    return {(r, d % r) for r in ranks for d in range(-r, r) if allowed(d, spans)}
+
+
 def bind(behavior, names, bound, source):
+    modes = MODES[behavior]
     tensor, attr = (bound[n] for n in names[:2])
     ranks = [r for r in values(tensor, 'shapes', 'dim_numbers') if type(r) is int and 1 <= r <= 8]
     spans = integer_ranges(attr)
@@ -43,19 +48,22 @@ def bind(behavior, names, bound, source):
     rule = dict(structural=behavior, inputs=list(names), ranks=ranks, spans=spans, source=source)
     if behavior == 'pool3d':
         rule['ranks'] = [r for r in ranks if r in (4, 5)]
-        if 3 not in values(attr, 'tuple_numbers') or not any(hi >= max(2,lo) for lo,hi in spans):
+        if 3 not in values(attr, 'tuple_numbers') or not any(hi >= 1 for _, hi in spans):
             return []
+        if not any(hi >= 2 for _, hi in spans):
+            modes = ('even_bins',)
     else:
-        axes = {(r, d % r) for r in ranks for d in range(-r, r) if allowed(d, spans)}
+        axes = allowed_axes(ranks, spans)
         if not axes:
             return []
-        if behavior == 'scan' and {d == r-1 for r,d in axes if r >= 2} != {True, False}:
-            return []
+        if behavior == 'scan':
+            modes = [mode for mode in modes if any((d == r-1) == (mode == 'last_axis') for r, d in axes)]
         if behavior == 'reduce':
             keep = bound[names[2]]
-            if ('bool' not in values(keep, 'dtypes') or
-                    {v for v in values(keep, 'ranges', 'valid') if type(v) is bool} != {False, True}):
+            if 'bool' not in values(keep, 'dtypes'):
                 return []
+            flags = [v for v in values(keep, 'ranges', 'valid') if type(v) is bool]
+            modes = [mode for mode in modes if (mode == 'keep_dimensions') in flags]
         if behavior == 'concatenate':
             counts = [n for n in values(tensor,'tuple_numbers') if type(n) is int and n >= 2]
             if not counts:
@@ -63,7 +71,7 @@ def bind(behavior, names, bound, source):
             rule['counts'] = counts
     if not rule['ranks']:
         return []
-    return [dict(rule, id=mode) for mode in MODES[behavior]]
+    return [dict(rule, id=mode) for mode in modes]
 
 
 def classify(inputs, rule):
@@ -96,7 +104,7 @@ def classify(inputs, rule):
     axes = [n % rank for n in numbers]
     axis = axes[0]
     if kind == 'scan':
-        if rank < 2 or shape[axis] <= 1:
+        if shape[axis] <= 1:
             return None
         return 'last_axis' if axis == rank-1 else 'nonlast_axis'
     if kind == 'reduce':

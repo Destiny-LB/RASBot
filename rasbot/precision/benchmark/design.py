@@ -14,6 +14,11 @@ class ScatterGeometry(NamedTuple):
     observed: dict
     spans: dict
 
+    @property
+    def deep_collision(self):
+        measured = self.observed['index'].get('deep_collision', {})
+        return measured.get(str(self.axis), True if self.depth >= 32 else None)
+
 
 def bounds(entry):
     values = entry.get('range_values')
@@ -60,12 +65,28 @@ def log_points(row, output, tolerance):
                         scores[key] = 2
     if n*width > 32 and n*width % 32:
         scores['tail'] = 1
-        if output.get('tail_signal', 0) > tolerance:
-            scores['tail'] = 2
-        elif span and -1 < span[0] <= span[1] and span[0]*span[1] > 0:
-            if min(abs(math.log1p(x)) for x in span) > tolerance:
+        if 'tail_signal' in output:
+            if output['tail_signal'] > tolerance:
+                scores['tail'] = 2
+        elif span:
+            lo, hi = (rounded_input(value, dtype) for value in span)
+            if (math.isfinite(hi) and -1 < lo <= hi and lo * hi > 0
+                    and min(abs(math.log1p(lo)), abs(math.log1p(hi))) > tolerance):
                 scores['tail'] = 2
     return scores
+
+
+def rounded_input(value, dtype):
+    fmt = {'fp16':'e', 'fp32':'f', 'fp64':'d', 'bf16':'f'}[dtype]
+    try:
+        raw = struct.pack('>' + fmt, value)
+    except OverflowError:
+        return math.copysign(math.inf, value)
+    if dtype == 'bf16':
+        bits = int.from_bytes(raw, 'big')
+        # Round float32 to bfloat16, ties to even.
+        raw = ((bits + 0x7fff + ((bits >> 16) & 1)) & 0xffff0000).to_bytes(4, 'big')
+    return struct.unpack('>' + fmt, raw)[0]
 
 
 def scatter_geometry(row, output):
@@ -100,7 +121,7 @@ def scatter_points(row, output):
             if initial == [2**24,2**24] and values == [1,1] and depth >= 2:
                 levels['small_updates'] = 2
     actual = observed['src']
-    if depth >= 32 and actual.get('max', 0) - actual.get('min', 0) >= 100:
+    if geometry.deep_collision and actual.get('max', 0) - actual.get('min', 0) >= 100:
         levels['deep_wide'] = 2
     elif updates >= 32 and values and max(map(abs, values)) >= 100:
         levels['deep_wide'] = 1
@@ -160,8 +181,7 @@ def sign_level(entry, output, sign):
     return 2 if lo == hi == 0 else int(lo <= 0 <= hi)
 
 
-def semantic_points(row, output, rules):
-    levels = {}
+def named_inputs(row):
     inputs = {}
     for argument in row['inputs']:
         if isinstance(argument, dict):
@@ -170,6 +190,15 @@ def semantic_points(row, output, rules):
             name = argument[0].get('name')
             if all(e.get('name') == name for e in argument):
                 inputs[name] = argument
+    return inputs
+
+
+def semantic_points(row, output, rules):
+    return behavior_levels(named_inputs(row), output, rules)
+
+
+def behavior_levels(inputs, output, rules):
+    levels = {}
     for rule in rules:
         key = rule['id']
         levels[key] = 0

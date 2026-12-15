@@ -12,6 +12,11 @@ from . import CONNECT_ENVIRONMENT_HINT
 QUEUE_PATH = 'PATH="$PWD/.venv/bin:$PATH"'
 
 
+def evidence_command(*args):
+    """Use the same Python search path as the queue readiness check."""
+    return QUEUE_PATH + " " + shlex.join(["python3", "-I", "-", *args])
+
+
 def require_config(store):
     env = vars(store).get("hardware_environment")
     if env is not None:

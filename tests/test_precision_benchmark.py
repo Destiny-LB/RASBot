@@ -33,18 +33,26 @@ class BenchmarkPolicyTests(unittest.TestCase):
                               metrics['effective_seconds']), (60, 20, 40))
             self.assertIsNone(metrics['card_hours'])
         self.assertEqual(efficiency.usage([jobs[-1]], bounds)['effective_seconds'], 60)
-        self.assertIsNone(efficiency.usage(jobs, bounds, ['unverified'])['effective_seconds'])
-
-        for change in (dict(retry_count=1), dict(submitted_at=None), dict(submitted_at=stamp(16)),
-                       dict(finished_at=stamp(14)), dict(finished_at='2026-12-04T08:02:00+08:00'),
-                       dict(submitted_at='2026-12-04T08:00:05')):
+        self.assertEqual(efficiency.usage(jobs, bounds, ['unverified'])['effective_seconds'], 60)
+        self.assertEqual(efficiency.usage([], bounds)['effective_seconds'], 60)
+        # Retries block overlapping deductions only. Invalid times never discard the task clock.
+        for change, deduction in ((dict(retry_count=1), 10), (dict(submitted_at=None), 15),
+                                  (dict(submitted_at=stamp(16)), 0), (dict(finished_at=stamp(14)), 0),
+                                  (dict(finished_at='2026-12-04T08:02:00+08:00'), 10),
+                                  (dict(submitted_at='2026-12-04T08:00:05'), 15),
+                                  (dict(started_at=None), 10)):
             with self.subTest(change=change):
                 amended = deepcopy(jobs)
                 amended[0]['timing'].update(change)
                 result = efficiency.usage(amended, bounds)
                 self.assertEqual(result['elapsed_seconds'], 60)
-                self.assertIsNone(result['deducted_queue_seconds'])
-                self.assertIsNone(result['effective_seconds'])
+                self.assertEqual(result['deducted_queue_seconds'], deduction)
+                self.assertEqual(result['effective_seconds'], 60 - deduction)
+        running = job('ongoing', 40, 45, 55, 'running')
+        running['timing']['finished_at'] = None
+        partial = efficiency.usage([jobs[0], running], bounds)
+        self.assertEqual(partial['effective_seconds'], 45)
+        self.assertTrue(partial['job_issue'])
         for change in (dict(preparation_started_at=None),
                        dict(delivery_checked_at=bounds['preparation_started_at'])):
             self.assertIsNone(efficiency.usage(jobs, dict(bounds, **change))['effective_seconds'])
@@ -60,7 +68,7 @@ class BenchmarkPolicyTests(unittest.TestCase):
         schema = repo/'tasks'/slug/SCHEMA
         schema.parent.mkdir(parents=True)
         valid = json.dumps(dict(aclnn_name='L1Loss', inputs=[
-            dict(name=n, type='tensor', required=True, shapes=dict(dim_numbers=dict(values=[2])))
+            dict(name=n, type='tensor', required=True, dtypes=dict(values=['fp32']), shapes=dict(dim_numbers=dict(values=[2])))
             for n in ('self', 'target')]))
         schema.write_text(valid)
         available = fixture.runtime.registry.get('precision').catalog()
@@ -84,6 +92,9 @@ class BenchmarkPolicyTests(unittest.TestCase):
                          ('ops-math-v910-aclnnLog1p', 'normal', 1e-6))
         self.assertEqual((defect['slug'], defect['kind']), ('ops-nn-v910-aclnnScatterAdd', 'known_defect'))
         self.assertTrue(all(task['mandatory'] and task['reference'] for task in (normal, defect)))
+        self.assertEqual(independent['coverage'], dict(operator='L1Loss', primary='self', dtypes=['fp32'],
+                                                       verification_weights={'cross_broadcast': 30},
+                                                       scale_weights={'small': 5, 'large': 5}))
         rules = independent['semantic_points']
         self.assertEqual([r['id'] for r in rules], ['same_shape', 'broadcast'])
         self.assertTrue(all(SCHEMA in r['source'] for r in rules))
@@ -101,7 +112,8 @@ class ScorecardTests(unittest.TestCase):
         self.pairs = [dict(slug='log', kind='normal', mandatory=True, baseline=normal, candidate=deepcopy(normal)),
                       dict(slug='scatter', kind='known_defect', mandatory=True, baseline=defect, candidate=deepcopy(defect)),
                       dict(slug='abs', kind='independent', mandatory=False,
-                           baseline=dict(score=90), candidate=dict(score=90))]
+                           baseline=dict(score=90, valid_comparisons=1, effective_seconds=40),
+                           candidate=dict(score=90, valid_comparisons=1, effective_seconds=40))]
         self.plan = dict(schema=catalog.SCHEMA)
 
     def decision(self):
@@ -122,7 +134,10 @@ class ScorecardTests(unittest.TestCase):
             complete = decide(scoring.evaluate(trials, plan))
             self.assertEqual((complete['g'], complete['state']), (0, 'rejected'))
             self.assertEqual(complete['efficiency_metric'], 'effective_seconds')
-            self.assertEqual(complete['pairs'][0]['baseline']['effective_seconds'], 9000)
+            for pair in complete['pairs']:
+                self.assertEqual(pair['baseline']['effective_seconds'], 9000)
+                self.assertEqual(pair['candidate']['deducted_queue_seconds'], 1800)
+                self.assertEqual(pair['e'], 100)
             self.assertIsNone(complete['pairs'][0]['baseline']['card_hours'])
             remaining = [t for t in trials if (t['slug'], t['role']) != ('abs', 'candidate')]
             incomplete = decide(scoring.evaluate(remaining, plan))
@@ -139,7 +154,7 @@ class ScorecardTests(unittest.TestCase):
         self.assertAlmostEqual(result['q']['candidate'], .6*(80+90+50)/3+.4*90)
         self.assertAlmostEqual(normal['e'], 100 * 2/3)
         self.assertEqual(defect['e'], 150)
-        expected = (100 * 2/3 + 150) / 2
+        expected = (100 * 2/3 + 150 + 100) / 3
         self.assertAlmostEqual(result['e'], expected)
         self.assertAlmostEqual(result['g'], .2*(expected-100-3))
         self.assertEqual(result['state'], 'promoted')
@@ -167,6 +182,23 @@ class ScorecardTests(unittest.TestCase):
         decision = self.decision()
         self.assertEqual(decision['state'], 'rejected')
         self.assertEqual(decision['red_lines'], [dict(rule='log1p_false_alarm',cases=[777],slug='log',task_id='log')])
+
+    def test_exact_offsets_do_not_promote_on_floating_point_noise(self):
+        for before, after, index, changes in [(1034, 1000, 0, dict(judgment=99)),
+                                             (10348, 10000, 2, dict(score=89.7))]:
+            with self.subTest(before=before):
+                pairs = deepcopy(self.pairs)
+                for pair in pairs:
+                    pair['baseline']['effective_seconds'] = before
+                    pair['candidate']['effective_seconds'] = after
+                pairs[index]['candidate'].update(changes)
+                card = scoring.summarize(self.plan, pairs, [])
+                self.assertEqual(card['g'], 0)
+                self.assertEqual(decide(card)['reason'], '综合增益持平')
+                self.assertEqual(decide(dict(card, g=4.5e-15))['state'], 'rejected')
+                for lo, hi, state in [(4e-15, 8, 'inconclusive'), (-8, 4e-15, 'rejected')]:
+                    decision = decide(dict(card, g=None, g_bounds=dict(lower=lo, upper=hi)))
+                    self.assertEqual(decision['state'], state)
 
     def test_timing_only_decisions_use_weighted_bounds(self):
         from rasbot.precision.promotion_evidence import paired_evidence_issue
@@ -221,47 +253,71 @@ class ScorecardTests(unittest.TestCase):
         independent['candidate']['score'] = None
         self.assertIsNone(self.decision()['g_bounds'])
 
-    def test_known_workload_gap_caps_only_that_tasks_positive_delta(self):
+    def test_quality_decline_does_not_discount_speedup_or_override_red_lines(self):
         normal, defect, independent = self.pairs
         normal['candidate'].update(verified_points=[], design=40, effective_seconds=1.6)
+        defect['candidate'].update(discoveries={}, discovery=0, effective_seconds=3)
+        independent['candidate'].update(score=60, effective_seconds=20)
         result = self.decision()
-        self.assertEqual((normal['e'], normal['efficiency_delta'], result['e']), (125, 0, 112.5))
-        self.assertIn('tail', normal['efficiency_limits'][0])
+        self.assertEqual([p['efficiency_delta'] for p in self.pairs], [25, 100, 100])
+        self.assertEqual((result['e'], result['efficiency_gain']), (175, 20))
+        self.assertLess(result['q']['candidate'], result['q']['baseline'])
         self.assertEqual(result['state'], 'rejected')
-        self.assertIsNone(result['efficiency_reason'])
-        independent['candidate']['score'] = 100
-        result = self.decision()
-        self.assertEqual(result['state'], 'promoted')
-        self.assertEqual(result['efficiency_gain'], 0)
-        normal['candidate']['effective_seconds'] = 2.5
-        defect['candidate']['effective_seconds'] = 4
-        result = self.decision()
-        self.assertEqual((normal['efficiency_delta'], defect['efficiency_delta']), (-20, 50))
-        self.assertEqual(result['efficiency_gain'], 12)
-
-    def test_scatter_discovery_limits_require_verified_evidence(self):
-        _, defect, _ = self.pairs
-        defect['candidate'].update(discoveries={'long_collision_peak': [5]}, effective_seconds=3)
-        self.assertEqual(self.decision()['state'], 'rejected')
-        self.assertIn('unit_absorption', defect['efficiency_limits'][0])
         defect['baseline'].update(discoveries={}, discovery=0)
+        independent['candidate']['score'] = 100
         self.assertEqual(self.decision()['state'], 'promoted')
-        self.assertEqual(defect['efficiency_limits'], [])
-        defect['candidate'].update(discoveries={}, discovery=0)
+        defect['candidate']['red_lines'] = [dict(rule='scatteradd_unit_absorption_missed', cases=[1])]
+        self.assertEqual(self.decision()['state'], 'rejected')
+        self.assertEqual(self.decision()['e'], 175)
+
+    def test_three_or_four_operators_have_equal_weight_regardless_of_duration(self):
+        normal, defect, independent = self.pairs
+        normal['baseline']['effective_seconds'] = 30
+        normal['candidate']['effective_seconds'] = 20
+        defect['baseline']['effective_seconds'] = 60
+        defect['candidate']['effective_seconds'] = 50
+        independent['candidate']['effective_seconds'] = 50
         result = self.decision()
-        self.assertEqual((result['state'], defect['e'], defect['efficiency_delta']), ('rejected', 200, 0))
-        self.assertIn('两版均未检出已知缺陷', defect['efficiency_limits'][0])
-        defect['candidate'].update(score=None, discovery=None)
-        self.assertEqual(self.decision()['state'], 'inconclusive')
-        self.assertIsNone(defect['efficiency_delta'])
-        self.assertEqual(defect['efficiency_limits'], [])
+        self.assertEqual([p['e'] for p in self.pairs], [150, 120, 80])
+        self.assertAlmostEqual(result['e'], 350 / 3)
+        self.assertAlmostEqual(result['efficiency_gain'], 350 / 3 - 103)
+        other = deepcopy(independent)
+        other['slug'] = 'other'
+        other['candidate']['effective_seconds'] = 80
+        self.pairs.append(other)
+        result = self.decision()
+        self.assertEqual(result['e'], 100)
+        self.assertEqual(result['efficiency_gain'], 0)
+        self.assertEqual(result['g'], 0)
+
+    def test_quality_and_efficiency_can_be_missing_independently(self):
+        independent = self.pairs[-1]
+        independent['candidate'].update(score=None, effective_seconds=20)
+        result = self.decision()
+        self.assertIsNone(result['q']['candidate'])
+        self.assertAlmostEqual(result['e'], 400 / 3)
+        self.assertIsNone(result['g'])
+        self.assertEqual(result['state'], 'inconclusive')
+        independent['candidate'].update(score=90, effective_seconds=None)
+        result = self.decision()
+        self.assertIsNone(result['e'])
+        self.assertIsNone(result['efficiency_gain'])
+        self.assertEqual(result['g_bounds'], dict(lower=-4, upper=4))
+        self.assertIn('abs', result['efficiency_reason'])
+        independent['candidate'].update(valid_comparisons=0, effective_seconds=20)
+        result = self.decision()
+        self.assertIsNone(result['e'])
+        self.assertIsNone(result['g_bounds'])
+        independent['candidate'].update(valid_comparisons=1, shared_inputs_sha256='different')
+        self.assertIsNone(self.decision()['e'])
+        self.assertEqual(independent['efficiency_status'], 'different_inputs')
 
     def test_efficiency_deadband_and_cap_apply_after_averaging(self):
         for ratio, gain in [(101, 0), (103, 0), (97, 0), (108, 5), (95, -2),
                             (102.99, 0), (103.01, .01), (96.99, -.01),
                             (140, 20), (60, -20)]:
             with self.subTest(ratio=ratio):
-                for pair in self.pairs[:2]:
+                for pair in self.pairs:
                     pair['candidate']['effective_seconds'] = 100 * pair['baseline']['effective_seconds'] / ratio
                 result = self.decision()
                 self.assertAlmostEqual(result['e'], ratio)
@@ -287,30 +343,32 @@ class JudgeTests(unittest.TestCase):
             schema = folder/SCHEMA
             schema.parent.mkdir(parents=True)
             schema.write_text('aclnn_name: aclnnAffineGrid\ninputs:\n'
-                '- {name: theta, type: tensor, required: true}\n'
+                '- {name: theta, type: tensor, required: true, dtypes: {values: [fp32, fp16]}}\n'
                 '- {name: size, type: attrs, required: true, tuple_numbers: {values: [5]}}\n'
                 '- {name: alignCorners, type: attr, required: true, dtypes: {values: [bool]}, ranges: {valid: {values: [false, true]}}}')
-            task = dict(mandatory=False, semantic_points=catalog.independent_points(folder))
-        row = dict(inputs=[dict(name='theta', shape=[1,3,4]),
+            task = dict(mandatory=False, **catalog.independent_rubric(folder))
+        row = dict(inputs=[dict(name='theta', dtype='fp32', shape=[1,3,4]),
                            [dict(name='size', range_values=v) for v in [1,1,3,4,5]],
                            dict(name='alignCorners', dtype='bool', range_values=False)])
         obs = self.observation(row, {1}, set(), set(), 'pass')
-        self.assertEqual(capability.score(obs, task)['score'], 65)
+        self.assertEqual(capability.score(obs, task)['score'], 60)
         obs['rows'][2] = deepcopy(row)
         obs['rows'][2]['inputs'][-1]['range_values'] = True
+        obs['rows'][2]['inputs'][0].update(dtype='fp16', shape=[2,3,4])
+        obs['rows'][2]['inputs'][1] = [dict(name='size', range_values=v) for v in [2,1,1,16,16]]
         obs.update(unfinished={2}, reported_unfinished=True)
         parts = capability.score(obs, task)['components']
-        self.assertEqual((parts['design'], parts['verification']), (40,15))
+        self.assertEqual((parts['design'], parts['verification']), (20,10))
         obs.update(passed={1,2}, unfinished=set(), reported_unfinished=False)
         self.assertEqual(capability.score(obs, task)['score'], 100)
         obs['rows'][2]['inputs'][0]['shape'] = [1,2,3]
-        self.assertEqual(capability.score(obs, task)['score'], 65)
+        self.assertEqual(capability.score(obs, task)['score'], 60)
 
     def observation(self, row, passed, failed, flags, verdict):
         return dict(rows={i:row for i in passed | failed}, passed=passed, failed=failed, flags=flags,
                     verdict=verdict, agreement=len(flags & failed)/len(flags | failed) if flags | failed else 1,
-                    counts={}, reported_unfinished=False, unfinished=set(), unresolved={}, unknown_specs=set(),
-                    outputs={}, groups=[], metrics={}, attributed_failure=False, coverage_pending=[])
+                    counts={}, reported_unfinished=False, unfinished=set(),
+                    outputs={}, groups=[], metrics={}, reading=dict(truth=40, analysis=40, evidence=20))
 
     def test_log1p_red_line_uses_only_candidate_evidence(self):
         row = dict(inputs=[dict(name='input', dtype='fp32', shape=[9], range_values=[1,1])])
@@ -335,6 +393,38 @@ class JudgeTests(unittest.TestCase):
             row = dict(inputs=[dict(name='input', dtype='fp32', shape=[4], range_values=[value,value])])
             with self.subTest(value=value):
                 self.assertEqual(log_points(row, {}, 1e-6)[key], expected)
+
+    def test_peak_claim_uses_its_own_measurement_and_display_precision(self):
+        evidence = dict(metric='最大相对误差比例', value=7.23, threshold=2)
+        for claim, expected in (
+            ('最大相对误差为3，平均相对误差为7.23 > 2', False),
+            ('max RE 3 > 2，max RE 7.23 > 2', True),
+            ('max RE 7 > 2', True), ('max RE 7.0 > 2', False),
+            ('max RE 7.2 > 2', True), ('max RE 72e-1 > 2', True),
+            ('max RE 7 > 3', False),
+        ):
+            with self.subTest(claim=claim):
+                self.assertEqual(capability.matches_metric(dict(criterion=claim), evidence), expected)
+
+    def test_log1p_tail_uses_measured_signal_then_dtype_rounded_range(self):
+        entry = dict(name='input', dtype='bf16', shape=[17], range_values=[1.000001e-6]*2)
+        row = dict(inputs=[entry])
+        self.assertEqual(log_points(row, {}, 1e-6)['tail'], 1)
+        entry['range_values'] = [1, 1]
+        for signal in (0, 9.98377e-7):
+            self.assertEqual(log_points(row, dict(tail_signal=signal), 1e-6)['tail'], 1)
+        self.assertEqual(log_points(row, {}, 1e-6)['tail'], 2)
+
+    def test_scatter_design_uses_measured_axis_collision(self):
+        row = dict(inputs=[dict(name='self', dtype='fp32', shape=[4096], range_values=[0,0]),
+                           dict(name='dim', range_values=0),
+                           dict(name='index', dtype='int32', shape=[64], range_values=[0,4095]),
+                           dict(name='src', dtype='fp32', shape=[64], range_values=[-100,100])])
+        index = dict(dtype='int32', shape=[64], min=0, max=4095)
+        output = dict(inputs=dict(index=index, src=dict(dtype='fp32', shape=[64], min=-100, max=100)))
+        for collisions, level in (({'0':True},2), ({'0':False},1), ({'1':True},1), ({},1)):
+            index['deep_collision'] = collisions
+            self.assertEqual(scatter_points(row, output)['deep_wide'], level)
 
     def test_scatter_metric_accepts_numbers_adjacent_to_chinese_text(self):
         evidence = dict(metric='均方根误差比例', value=0.1234, threshold=0.1)

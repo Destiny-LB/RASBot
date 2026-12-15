@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
+import sys
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -30,6 +32,18 @@ def _io_path(path):
     if name.startswith("\\\\"):
         return Path("\\\\?\\UNC\\" + name[2:])
     return Path("\\\\?\\" + name)
+
+
+def _retry_readonly_removal(operation, path, error):
+    if isinstance(error, tuple):  # Python 3.10–3.11 onerror
+        error = error[1]
+    if os.name == 'nt' and isinstance(error, PermissionError) and operation is os.unlink:
+        info = os.lstat(path)
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not (info.st_mode & stat.S_IWRITE):
+            os.chmod(path, stat.S_IWRITE)
+            operation(path)
+            return
+    raise error
 
 
 def read_task(c, task):
@@ -69,37 +83,71 @@ class Store:
         self._recover_workspace_deletions()
 
     def _purge_workspace(self, staged):
-        # The task is already gone. Retain the marker if cleanup has to be retried.
+        # Keep the marker until the directory has been removed successfully.
         try:
             try:
-                shutil.rmtree(staged)
+                if sys.version_info >= (3, 12):
+                    shutil.rmtree(staged, onexc=_retry_readonly_removal)
+                else:
+                    shutil.rmtree(staged, onerror=_retry_readonly_removal)
             except FileNotFoundError as error:
                 if error.filename != str(staged):
                     raise
             with self.connect() as c:
                 c.execute("DELETE FROM deleted_workspaces WHERE name=?", (staged.name,))
         except (OSError, sqlite3.Error) as error:
-            logger.warning("已删除任务的目录将在下次启动时清理：%s", error)
+            logger.warning("工作目录将在下次启动时清理：%s", error)
 
     def _recover_workspace_deletions(self):
-        runs = self.root / 'runs'
-        if runs.resolve() != runs:
-            raise ValueError("任务目录指向了其他位置")
+        locations = [('runs', 'tasks', '.deleting-'), ('evolution', 'evolution_runs', '.deleting-evolution-')]
+        pending = []
         with self.connect() as c:
             c.execute("BEGIN IMMEDIATE")
             committed = {row[0] for row in c.execute("SELECT name FROM deleted_workspaces")}
-            for staged in runs.glob('.deleting-*'):
-                match = re.fullmatch(r'\.deleting-([0-9a-f]{32})-[0-9a-f]{32}', staged.name)
-                if not match or staged.name in committed or staged.resolve() != staged:
+            for folder, table, prefix in locations:
+                parent = self.root / folder
+                if parent.resolve() != parent:
+                    raise ValueError("工作目录指向了其他位置")
+                pattern = re.compile(re.escape(prefix) + r'([0-9a-f]{32})-[0-9a-f]{32}')
+                for name in committed:
+                    staged = parent / name
+                    if pattern.fullmatch(name) and staged.resolve() == staged:
+                        pending.append(staged)
+                if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                     continue
-                # A crash after rename but before commit leaves the original task intact.
-                original = runs / match[1]
-                if not original.exists() and c.execute("SELECT 1 FROM tasks WHERE id=?", (match[1],)).fetchone():
-                    _io_path(staged).rename(_io_path(original))
-        for name in committed:
-            staged = runs / name
-            if re.fullmatch(r'\.deleting-[0-9a-f]{32}-[0-9a-f]{32}', name) and staged.resolve() == staged:
-                self._purge_workspace(_io_path(staged))
+                for staged in parent.glob(prefix + '*'):
+                    match = pattern.fullmatch(staged.name)
+                    if not match or staged.name in committed or staged.resolve() != staged:
+                        continue
+                    # A crash before commit leaves the original record intact.
+                    original = parent / match[1]
+                    if not original.exists() and c.execute(f"SELECT 1 FROM {table} WHERE id=?", (match[1],)).fetchone():
+                        _io_path(staged).rename(_io_path(original))
+        for staged in pending:
+            self._purge_workspace(_io_path(staged))
+
+    def stage_workspace_deletion(self, db, directory):
+        """Commit the record deletion only after its workspace has been moved aside."""
+        if directory.resolve() != directory or not re.fullmatch(r'[0-9a-f]{32}', directory.name):
+            raise ValueError("工作目录路径无效")
+        path = _io_path(directory)
+        if not path.exists():
+            return None
+        if not path.is_dir():
+            raise ValueError("工作目录路径无效")
+        prefix = '.deleting-evolution-' if directory.parent.name == 'evolution' else '.deleting-'
+        staged = path.with_name(f"{prefix}{directory.name}-{uuid.uuid4().hex}")
+        db.execute("INSERT INTO deleted_workspaces VALUES(?)", (staged.name,))
+        try:
+            path.rename(staged)
+        except OSError as error:
+            raise ValueError(f"无法移走工作目录：{error}") from error
+        try:
+            db.commit()
+        except sqlite3.Error:
+            staged.rename(path)
+            raise
+        return staged
 
     @contextmanager
     def connect(self):
@@ -211,17 +259,7 @@ class Store:
                     release = getattr(bound, 'release_workspace', None)
                     if release:
                         release(directory)
-                staged = path.with_name(f".deleting-{identity}-{uuid.uuid4().hex}")
-                c.execute("INSERT INTO deleted_workspaces VALUES(?)", (staged.name,))
-                try:
-                    path.rename(staged)
-                except OSError as error:
-                    raise ValueError(f"无法移走任务目录：{error}") from error
-                try:
-                    c.commit()
-                except sqlite3.Error:
-                    staged.rename(path)
-                    raise
+                staged = self.stage_workspace_deletion(c, directory)
         if staged is not None:
             self._purge_workspace(staged)
         for bound,sid in closed:

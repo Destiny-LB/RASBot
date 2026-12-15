@@ -9,19 +9,6 @@ from rasbot.precision.benchmark.catalog import SCHEMA as PRECISION_BENCHMARK
 from .trials import next_paired_task
 
 
-def task_evaluations(store, task_id):
-    with store.connect() as db:
-        row = db.execute("""SELECT r.id, r.body FROM task_workflows AS w
-                            JOIN evolution_runs AS r ON r.id = json_extract(w.body, '$.experiment_id')
-                            WHERE w.task_id = ? AND json_extract(w.body, '$.evolution_trial') = 1""",
-                         (task_id,)).fetchone()
-    if row is None:
-        return []
-    run = json.loads(row['body'])
-    return [dict(run_id=row['id'], role=t['role'], evaluation=t['meta_evaluation'], decision=run.get('decision'))
-            for t in run['trials'] if t['task_id'] == task_id and t.get('meta_evaluation')]
-
-
 def history_scorecard(store, run):
     """Publish the committed, scored decision once for subsequent development sessions."""
     decision = run.get("decision") or {}

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from rasbot.precision.evaluation.provenance import verify
+from rasbot.precision.execution.provenance import capture
 from rasbot.precision.hardware.workspace_receipts import workspace_receipts
 
 
@@ -23,21 +23,24 @@ class ProvenanceTests(unittest.TestCase):
             route = dict(root="/queue", queue_role="npu", server="server")
             def query(cmd, script):
                 return json.dumps(workspace_receipts(root, "/task")).encode()
-            with patch("rasbot.precision.evaluation.provenance.Queue") as queue:
+            with patch("rasbot.precision.execution.provenance.Queue") as queue:
                 queue.return_value.execute.side_effect = query
-                source = verify("task", "v", route, "/task")
+                source = capture("task", "v", route, "/task", root)
                 self.assertEqual(source["status"], "verified")
                 self.assertEqual([(j["job_id"], j["status"]) for j in source["jobs"]],
                                  [("one", "completed"), ("retry", "failed")])
+                self.assertEqual((root/"receipt-one.json").read_bytes(), (root/"completed/one.json").read_bytes())
+                self.assertFalse((root/"receipt-other.json").exists())
+                self.assertNotIn("raw", source["jobs"][0])
                 timing = source["jobs"][0]["timing"]
                 self.assertEqual(timing["submitted_at"], datetime(2026, 12, 4, 1).astimezone(timezone.utc).isoformat())
                 self.assertEqual(timing["started_at"], "2026-12-04T02:00:00+00:00")
                 self.assertIsNone(timing["finished_at"])
                 (root / "analysis.json").write_text("a different format")
-                self.assertEqual(verify("task", "v", route, "/task"), source)
+                self.assertEqual(capture("task", "v", route, "/task", root), source)
                 queue.return_value.execute.side_effect = None
                 queue.return_value.execute.return_value = b"[]"
-                self.assertEqual(verify("task", "v", route, "/empty")["status"], "not_found")
+                self.assertEqual(capture("task", "v", route, "/empty", root)["status"], "not_found")
                 queue.return_value.execute.side_effect = ConnectionError("offline")
                 with self.assertRaises(OSError):
-                    verify("task", "v", route, "/task")
+                    capture("task", "v", route, "/task", root)

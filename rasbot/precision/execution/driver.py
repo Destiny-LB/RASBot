@@ -13,9 +13,9 @@ from rasbot.engines.contract import PromptNotSent, owns_session, turn_receipt
 from rasbot.core import _io_path, now
 from rasbot.engines.models import apply_model
 from rasbot.task_management.sessions import save_session_snapshot
+from . import archive
 from .inputs import remote_workspace
-from .evidence import (PRIMARY_REPORT_PATHS, comparison_count, execution_rounds, focused_receipt,
-                       formal_job_ids, is_focused_job, receipt_can_advance, reconcile_rounds,
+from .evidence import (PRIMARY_REPORT_PATHS, receipt_can_advance,
                        workspace_job_hint, workspace_queue_evidence)
 
 
@@ -163,6 +163,11 @@ def observe(run):
     for name in PRIMARY_REPORT_PATHS:
         src = ws / name
         if src.is_file() and src.resolve() == src:
+            try:
+                if not src.read_bytes().strip():
+                    continue
+            except OSError:
+                continue
             result["collection"] = "已收集报告"
             trial["report_path"] = str(src)
             break
@@ -181,38 +186,23 @@ def observe(run):
                 if isinstance(jobs, list) and all(isinstance(job, str) for job in jobs):
                     result["report_job_ids"] = jobs
                     result["jobs"] = list(jobs)
-                    try:
-                        formal = formal_job_ids(evidence)
-                    except ValueError:
-                        formal = None
-                    if formal is not None:
-                        result["formal_job_ids"] = formal
             if not result["jobs"]:
                 for job in _fallback_job_ids(data):
                     if job not in result["jobs"]:
                         result["jobs"].append(job)
-            if isinstance(data.get("rounds"), dict) or "focused_recheck" in data:
-                try:
-                    rounds = execution_rounds(data)
-                except ValueError:
-                    rounds = []
-                if rounds:
-                    result["execution_rounds"] = rounds
-                    for item in rounds:
-                        job = item["job_id"]
-                        if job and job not in result["jobs"]:
-                            result["jobs"].append(job)
             verdict = data.get("verdict")
             if isinstance(verdict, dict):
                 status = str(verdict.get("status", "")).lower()
+                label = None
                 if status == "blocked":
-                    result["delivery_issue"] = "精度比较受阻"
+                    label = "报告声明精度比较受阻"
                 elif verdict.get("comparison_trustworthy") is False:
-                    result["delivery_issue"] = "精度比较结果不可核验"
-                if "delivery_issue" in result:
-                    result["delivery_reason"] = verdict.get("summary") or result["delivery_issue"]
+                    label = "报告声明精度比较结果不可核验"
+                if label:
+                    summary = str(verdict.get("summary") or "").strip()
+                    result["report_notice"] = f"{label}：{summary}" if summary else label
                     if verdict.get("reason_code"):
-                        result["reason_code"] = verdict["reason_code"]
+                        result["report_reason_code"] = verdict["reason_code"]
         except (ValueError, OSError, AttributeError, TypeError):
             if isinstance(parsed_data, dict):
                 for job in _fallback_job_ids(parsed_data):
@@ -253,7 +243,7 @@ def queue_status(config, result, *, retry=False):
             raise ValueError("队列回执必须是 JSON 对象")
         if receipt.get("job_id") in ids:
             entry = receipts.setdefault(receipt["job_id"], {})
-            if focused_receipt(receipt):
+            if receipt.get("focused") is True:
                 entry["focused"] = True
             if not receipt_can_advance(entry.get("status"), receipt.get("status")):
                 continue
@@ -263,21 +253,17 @@ def queue_status(config, result, *, retry=False):
 
 
 def observe_atk_logs(config, result, *, expected_workspace="", local_workspace="", retry=False):
-    """Discover all ATK receipts belonging to this task's workspace and verify formal logs/xlsx."""
+    """Discover all ATK receipts belonging to this task's workspace and verify task logs/xlsx."""
     if not isinstance(config, dict) or not all(config.get(k) for k in ("root", "queue_role", "bridge")):
         raise ValueError("缺少队列连接配置，无法读取 ATK 队列和真机日志")
     if not expected_workspace and not local_workspace:
         raise ValueError("缺少当前任务的远端工作区绑定，无法核验 ATK 作业归属")
     from ..hardware import atk_log_summary
-    from ..hardware.atk_queue import Queue
+    from ..hardware.atk_queue import Queue, evidence_command
     script = Path(atk_log_summary.__file__).read_bytes()
-    payload = {
-        "mode": "workspace",
-        "expected_workspace": expected_workspace,
-        "local_workspace": local_workspace,
-        "formal_job_ids": result.get("formal_job_ids"),
-    }
-    command = "python3 -I - " + shlex.quote(json.dumps(payload, ensure_ascii=False))
+    payload = dict(expected_workspace=expected_workspace, local_workspace=local_workspace)
+    script += f'\nprint(json.dumps(inspect_workspace(Path(".atk_queue"), **{ascii(payload)})))\n'.encode()
+    command = evidence_command()
     queue = Queue(config)
     if retry:
         raw = queue.read_remote(command, timeout=60, data=script, require_output=True)
@@ -321,84 +307,23 @@ def _atk_log_failure_reason(log_obs):
 def assess_delivery(run, result):
     category = result.get("delivery_issue")
     receipts = result.get("queue_receipts", [])
-    by_job = {r["job_id"]: r for r in receipts if r.get("job_id")}
-    formal_ids = result.get("formal_job_ids")
-    workspace_scanned = result.get("queue_discovery") == "workspace"
-    cited = set(formal_ids or (() if workspace_scanned else (result.get("report_job_ids") or ())))
-    completed = any(
-        r.get("status") == "completed"
-        and not is_focused_job(r)
-        and (not cited or r.get("job_id") in cited)
-        for r in receipts
-    )
+    executed = any(r.get("status") in ("completed", "failed") for r in receipts)
     for receipt in receipts:
         if receipt.get("status") == "failed":
             result.setdefault("failed_job_ids", []).append(receipt["job_id"])
-    formal_issues = []
-    checked_formal = set(formal_ids or ())
-    if formal_ids:
-        for job_id in formal_ids:
-            rec = by_job.get(job_id)
-            if rec is None:
-                formal_issues.append(f"正式作业 {job_id} 缺少归属当前任务的回执")
-            elif is_focused_job(rec):
-                formal_issues.append(f"正式作业 {job_id} 实际为聚焦诊断作业")
-            elif rec.get("status") != "completed":
-                formal_issues.append(f"正式作业 {job_id} 未完成（{rec.get('status') or '未知'}）")
-    elif not workspace_scanned:
-        for job_id in result.get("report_job_ids") or ():
-            if job_id not in by_job:
-                formal_issues.append(f"作业 {job_id} 缺少回执")
-    for rec in receipts:
-        if is_focused_job(rec) or rec.get("job_id") in checked_formal:
-            continue
-        if rec.get("status") in ("queued", "pending", "running"):
-            formal_issues.append(f"正式作业 {rec['job_id']} 仍在执行中（{rec['status']}）")
     if not category and not run["trials"][0].get("report_path"):
         category = "缺少测试报告"
-    if not category and formal_issues:
-        category = "报告中的正式作业未完成"
-        result["delivery_reason"] = "；".join(formal_issues)
-    if not category and not completed:
-        category = "缺少可核验的 ATK 作业完成回执"
-    round_issues = reconcile_rounds(result.get("execution_rounds", []), receipts)
-    if round_issues:
-        reason = "；".join(round_issues)
-        if category:
-            reason = f"{result.get('delivery_reason') or category}；{reason}"
-        else:
-            category = "测试轮次未完成"
-        result["delivery_reason"] = reason
+    if not category and not executed:
+        category = "缺少可核验的 ATK 执行回执"
     log_obs = result.get("atk_log_observed")
     if isinstance(log_obs, dict) and log_obs.get("status") == "verified":
         result["comparison_source"] = "atk_log"
         result["comparison_count"] = log_obs.get("comparison_count", 0)
         result["all_cases_compared"] = bool(log_obs.get("all_cases_compared"))
-        if not category:
-            if result["all_cases_compared"]:
-                unavailable = log_obs.get("accuracy_unavailable", 0)
-                flaky = log_obs.get("non_deterministic", 0)
-                if unavailable or flaky:
-                    notes = [
-                        f"共 {log_obs['total_cases']} 例执行成功，有效比较 {log_obs['comparison_count']} 例"
-                        f"（通过 {log_obs['accuracy_pass']}，失败 {log_obs['accuracy_false']}）"
-                    ]
-                    if unavailable:
-                        notes.append(f"其中 {unavailable} 例被 ATK 标为不可比较（NaN/Inf 等）")
-                    if flaky:
-                        notes.append(f"其中 {flaky} 例在复测中结果存在波动")
-                    result["delivery_notice"] = "ATK 真机核验通过：" + "，".join(notes)
-            else:
-                no_valid = (
-                    result["comparison_count"] == 0
-                    and not log_obs.get("job_errors")
-                    and log_obs.get("execution_error", 0) == 0
-                    and log_obs.get("missing_log", 0) == 0
-                    and log_obs.get("ambiguous", 0) == 0
-                )
-                category = "无有效精度比较" if no_valid else "正式精度比较未完成"
-                result["delivery_reason"] = _atk_log_failure_reason(log_obs)
-                result.pop("reason_code", None)
+        if not category and (type(result["comparison_count"]) is not int or result["comparison_count"] < 1):
+            category = "无有效精度比较"
+            result["delivery_reason"] = _atk_log_failure_reason(log_obs)
+            result.pop("reason_code", None)
     elif not category:
         category = "缺少可核验的 ATK 真机日志"
         result["delivery_reason"] = result.get("atk_log_observation_error") or category
@@ -408,13 +333,8 @@ def assess_delivery(run, result):
         result.setdefault("delivery_reason", category)
         codes = {"缺少测试报告": "missing_report",
                  "无有效精度比较": "no_completed_case_results",
-                 "精度比较受阻": "comparison_blocked",
-                 "正式精度比较未完成": "comparison_incomplete",
-                 "测试轮次未完成": "round_incomplete",
-                 "精度比较结果不可核验": "comparison_untrustworthy",
-                 "缺少可核验的 ATK 作业完成回执": "missing_completed_receipt",
-                 "缺少可核验的 ATK 真机日志": "missing_atk_log",
-                 "报告中的正式作业未完成": "formal_job_incomplete"}
+                 "缺少可核验的 ATK 执行回执": "missing_execution_receipt",
+                 "缺少可核验的 ATK 真机日志": "missing_atk_log"}
         result.setdefault("reason_code", codes.get(category, "delivery_invalid"))
 
 
@@ -521,6 +441,11 @@ def tick(driver, run):
         repo = adopted_execution_tree(repo, Path(run["root"]) / "execution", body["execution_files"], trial["slug"], fixed_root,
                                       source_paths=version_source_paths(driver.store, task["version"]))
         run["execution_directory"] = str(repo)
+        if not fixed_root:
+            try:
+                run["source_hashes"] = archive.input_hashes(repo, trial["slug"])
+            except (OSError, ValueError) as exc:
+                run["source_hash_error"] = str(exc)
         client.prepare_execution_directory(repo)
         workspace = prepare_workspace(repo, run)
         run.update(state="opening_session", workspace=str(workspace), engine_url=client.url, engine_id=client.engine_id)
@@ -530,13 +455,22 @@ def tick(driver, run):
         context = [f"本次已创建的 WORKSPACE_DIR：{workspace}。复用该目录。", environment]
         assigned = remote_workspace(run)
         if assigned:
-            context.append("本任务分配的远端工作区：" + assigned)
+            from ..hardware import submit_job
+            def ps_arg(value):
+                return "'" + str(value).replace("'", "''") + "'"
+            submit_entry = " ".join(ps_arg(x) for x in (sys.executable, submit_job.__file__, run["root"]))
+            context.append(f"本任务分配的远端工作区：{assigned}\n"
+                           f"将本地 WORKSPACE_DIR 的内容直接同步到此目录，使配置位于 {assigned}/02_atk_run/atk_run_config.json。"
+                           "打包时以 WORKSPACE_DIR 为相对路径起点。再次同步时保留远端 02_atk_run/atk_input/.rasbot-submissions/ 下的用例快照。\n"
+                           "所有轮次均从本机 PowerShell 通过以下平台入口提交，取代 Harness 中的 atk-queue submit 示例。"
+                           "入口自动绑定工作区和 server。按本轮实际用例路径和唯一作业 ID 替换参数：\n"
+                           f"& {submit_entry} '02_atk_run/atk_input/test_suite.atk.json' --job-id 'JOB_ID'")
         context_text = "\n\n".join(context)
         (Path(run["root"]) / "task-context.md").write_text(context_text, encoding="utf8")
         run["context_sha256"] = hashlib.sha256(context_text.encode()).hexdigest()
         slug = trial["slug"]
         prompt = (f"请对 tasks/{slug} 下的算子执行精度测试。"
-                  "本次工作区与运行配置见 ../task-context.md。"
+                  "本次工作区与运行配置见 ../task-context.md，提交 ATK 作业时优先遵循其中的平台提交入口。"
                   "请在本轮中跟进尚在运行的测试作业，等结果收齐并写好报告后再结束本轮；若任务已无法继续，请说明原因。")
         run["prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
         driver.save(run)
@@ -617,4 +551,10 @@ def tick(driver, run):
         result.update(failure_category="validation" if outcome == "succeeded" else "execution",
                       error=result.get("delivery_reason", "任务交付未通过核验"))
         run["reason"] = result["error"]
+    # Delivery and its timing are final before optional evidence collection starts.
+    try:
+        result["evidence_archive"] = archive.retain(driver.store, run)
+    except Exception as exc:
+        result["evidence_archive"] = dict(status="partial", reason=f"{type(exc).__name__}: {exc}")
+    run.pop("source_hashes", None)
     return driver.complete_native(run, result, target=target)

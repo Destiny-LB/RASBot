@@ -3,20 +3,29 @@ POLICY = "precision-qeg"
 BASIS = "native-dfj-redlines"
 
 
+def canonical_gain(value):
+    # Only remove cancellation noise at zero. Keep all other gains unrounded.
+    return 0.0 if abs(value) < 5e-14 else value
+
+
 def gain_limits(scorecard):
     g = scorecard.get('g')
     if g is not None:
-        return g, g
+        return canonical_gain(g), canonical_gain(g)
     bounds = scorecard.get('g_bounds') or {}
     lower, upper = bounds.get('lower'), bounds.get('upper')
     if lower is not None and upper is not None and lower <= upper:
-        return lower, upper
+        return canonical_gain(lower), canonical_gain(upper)
     return None, None
 
 
 def decide(scorecard):
     decision = dict(scorecard, promotion_policy=POLICY, basis=BASIS)
     lower, upper = gain_limits(scorecard)
+    if scorecard.get('g') is not None:
+        decision['g'] = lower
+    elif lower is not None:
+        decision['g_bounds'] = dict(lower=lower, upper=upper)
     if scorecard['red_lines']:
         state, reason = 'rejected', '候选命中晋升红线'
     elif lower is not None and lower > 0:

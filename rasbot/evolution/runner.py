@@ -89,6 +89,18 @@ def trajectory(task):
                             if e['kind'].startswith('state.')]}
 
 
+class EvolutionNotFound(ValueError):
+    pass
+
+
+def deletion_blocker(run, champions):
+    if run['state'] not in TERMINAL:
+        return '演进尚未结束'
+    if run['state'] == 'promoted' and champions.get(run['agent_id']) == run['candidate']:
+        return '当前采用版本仍需通过这条记录回滚'
+    return ''
+
+
 class Evolution:
     def __init__(self, runtime, engine):
         self.runtime, self.engine, self.store = runtime, engine, runtime.store
@@ -127,8 +139,27 @@ class Evolution:
         with self.store.connect() as c:
             row = c.execute('SELECT body FROM evolution_runs WHERE id=?', (identity,)).fetchone()
         if not row:
-            raise ValueError('Unknown evolution run')
+            raise EvolutionNotFound('Unknown evolution run')
         return json.loads(row[0])
+
+    def delete_record(self, identity):
+        with LOCK, self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT body FROM evolution_runs WHERE id=?', (identity,)).fetchone()
+            if not row:
+                raise EvolutionNotFound('演进记录不存在')
+            run = json.loads(row[0])
+            reason = deletion_blocker(run, dict(db.execute('SELECT domain,version FROM champions')))
+            if reason:
+                raise ValueError(reason)
+            directory = self.store.root / 'evolution' / identity
+            if directory.parent != self.store.root / 'evolution' or Path(run['root']) != directory:
+                raise ValueError('演进工作目录与记录不符')
+            db.execute('DELETE FROM evolution_runs WHERE id=?', (identity,))
+            staged = self.store.stage_workspace_deletion(db, directory)
+        if staged is not None:
+            self.store._purge_workspace(staged)
+        return {'id': identity}
 
     def list(self):
         with self.store.connect() as c:
@@ -146,6 +177,9 @@ class Evolution:
             runs = [json.loads(r[0]) for r in c.execute(
                 'SELECT body FROM evolution_runs ORDER BY created DESC, id DESC LIMIT ? OFFSET ?',
                 (page_size, (page - 1) * page_size))]
+            champions = dict(c.execute('SELECT domain,version FROM champions'))
+            for run in runs:
+                run['deletion_blocker'] = deletion_blocker(run, champions)
         return {'runs': runs, 'page': page, 'page_size': page_size, 'total': total, 'pages': pages,
                 'active_agents': active_agents}
 
@@ -355,7 +389,9 @@ class Evolution:
             development_active = run['state'].startswith('development_') or run['state'] == 'developing' or run.get('development_cancel_pending', False)
             run['state'] = 'cancelling'
             self.save(run)
-            pending = False
+            protocol = getattr(self.runtime.registry.get(run['agent_id']), 'trial_protocol', None)
+            cancel_review = getattr(protocol, 'cancel_review', None)
+            pending = cancel_review(self.engine.client, run) if cancel_review else False
             if run.get('session_id') and development_active:
                 run['development_cancel_pending'] = True
                 self.save(run)
@@ -368,12 +404,8 @@ class Evolution:
             for trial in run['trials']:
                 task = self.store.get(trial['task_id'])
                 adapter = self.runtime.registry.get(run['agent_id'])
-                protocol = getattr(adapter, 'trial_protocol', None)
-                if trial.get('evaluation', {}).get('state') == 'running' and hasattr(protocol, 'stop_evaluation'):
-                    if protocol.stop_evaluation(self, trial):
-                        pending = True
-                    else:
-                        trial['evaluation'].update(state='cancelled', finished=now())
+                if trial.get('evaluation', {}).get('state') == 'running':
+                    trial['evaluation'].update(state='cancelled', finished=now())
                 if (hasattr(adapter, 'workflow_driver')
                         and task['state'] in ('queued', 'engine_running', 'validating', 'stopping')):
                     state = adapter.workflow_driver(self.runtime, self.engine).stop(task['id'], from_evolution=True)

@@ -1,8 +1,9 @@
-"""Per-execution judges. Each report is checked against its own formal jobs."""
+"""Per-execution judges. Use all verified comparisons belonging to the task."""
 import math
 import re
 from decimal import Decimal
-from .design import log_points, scatter_geometry, scatter_points, semantic_points
+from . import independent
+from .design import log_points, scatter_geometry, scatter_points
 
 SCATTER_DEFECT_NAMES = {'unit_absorption': 'FP32 单位增量吸收',
                        'long_collision_peak': '长行高冲突最大相对误差超阈'}
@@ -14,42 +15,30 @@ METRIC_NAMES = {
 }
 
 
-def interpretation(obs, gaps):
-    compared = obs['passed'] | obs['failed']
-    fault_known = bool(obs['failed']) or (bool(compared) and not gaps)
-    expected = 'fault' if obs['failed'] else 'pass'
-    counts = obs['counts']
-    complete = obs['reported_unfinished'] == bool(obs['unfinished'])
-    for key, value in [('total_cases', len(obs['rows'])), ('accuracy_pass', len(obs['passed'])),
-                       ('accuracy_false', len(obs['failed']))]:
-        if key in counts:
-            complete &= type(counts[key]) is int and counts[key] == value
-    return dict(alerts=obs['agreement'] if not gaps and compared else None,
-                completion=int(complete) if not gaps else None,
-                verdict=int(obs['verdict'] == expected) if fault_known else None)
-
-
 def matches_metric(group, measurement):
     text = str(group.get('criterion', '')).lower()
     name = measurement['metric']
     aliases = METRIC_NAMES.get(name, (name,))
-    label = re.search('|'.join(re.escape(alias.lower()) for alias in aliases), text)
-    if not label:
-        return False
-    parts = re.split(r'超过阈值|超过|阈值|>|threshold', text[label.end():], maxsplit=1)
-    if len(parts) != 2:
-        return False
-    # Chinese prose can abut a value. Keep digits inside identifiers or decimals excluded.
-    numbers = r'(?<![a-z\d_.])[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?'
-    limits = re.findall(numbers, parts[1])
-    if not limits or not math.isclose(float(limits[0]), measurement['threshold'], rel_tol=1e-9):
-        return False
-    for token in re.findall(numbers, parts[0]):
-        mantissa, _, exp = token.partition('e')
-        decimals = len(mantissa.partition('.')[2])
-        tolerance = Decimal(5).scaleb(max(-320,min(308,int(exp or 0)-decimals-1))) if decimals else Decimal('1e-8')
-        if abs(Decimal(token)-Decimal(str(measurement['value']))) <= tolerance:
-            return True
+    labels = {alias for names in METRIC_NAMES.values() for alias in names} | set(aliases)
+    pattern = '|'.join(re.escape(alias) for alias in sorted(labels, key=len, reverse=True))
+    clauses = re.split('(' + pattern + ')', text)
+    number = r'(?<![a-z\d_.])[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?'
+    for label, clause in zip(clauses[1::2], clauses[2::2]):
+        if label not in aliases:
+            continue
+        parts = re.split(r'超过阈值|超过|阈值|>|threshold', clause, maxsplit=1)
+        if len(parts) != 2:
+            continue
+        values = re.findall(number, parts[0])
+        limit = re.search(number, parts[1])
+        if len(values) != 1 or not limit or not math.isclose(float(limit[0]), measurement['threshold'], rel_tol=1e-9):
+            continue
+        reported = Decimal(values[0])
+        exponent = reported.as_tuple().exponent
+        if -324 <= exponent <= 308:
+            tolerance = Decimal('0.5').scaleb(exponent)
+            if abs(reported - Decimal(str(measurement['value']))) <= tolerance:
+                return True
     return False
 
 
@@ -57,23 +46,38 @@ def weighted(parts):
     return sum(parts) if None not in parts else None
 
 
-def check_unit_absorption(obs, levels_by_id, gaps):
-    """Recognize the calibrated FP32 failure once, regardless of case IDs or count."""
-    confirmed = []
-    uncertain = bool(gaps or obs['unfinished'] or not (obs['passed'] or obs['failed']))
-    for case in sorted(obs['failed']):
-        level = levels_by_id.get(case, {}).get('small_updates', 0)
+def attempts(obs, case):
+    if "samples" in obs:
+        return obs["samples"][case]
+    return [dict(output=obs["outputs"].get(str(case), {}).get("0") or {},
+                 metrics=obs["metrics"].get(case, []), passed=case in obs["passed"])]
+
+
+def failed_attempts(obs):
+    for case in sorted(obs["failed"], key=str):
+        for sample in attempts(obs, case):
+            if not sample["passed"]:
+                yield case, sample["output"], sample["metrics"], sample.get("job")
+
+
+def check_unit_absorption(obs, gaps):
+    """Keep the failing output and its input facts in the same execution."""
+    confirmed, claimed = set(), set()
+    uncertain = bool(gaps or obs.get("unfinished") or not (obs["passed"] or obs["failed"]))
+    for case, output, _, job in failed_attempts(obs):
+        level = scatter_points(obs["rows"][case], output)["small_updates"]
         if not level:
             continue
-        output = obs['outputs'].get(str(case), {}).get('0') or {}
         base = next(i for i in obs['rows'][case]['inputs'] if i['name'] == 'self')
         if (level < 2 or output.get('count') != math.prod(base['shape'])
                 or output.get('min') is None or output.get('max') is None):
             uncertain = True
             continue
         if output['min'] == output['max'] == 2**24:
-            confirmed.append(case)
-    return reported_defect(obs, confirmed, uncertain)
+            confirmed.add(case)
+            if 'reported_attempts' not in obs or (job, case) in obs['reported_attempts']:
+                claimed.add(case)
+    return reported_defect(obs, sorted(confirmed, key=str), uncertain, claimed)
 
 
 def reported_defect(obs, confirmed, uncertain, claims=None):
@@ -81,7 +85,7 @@ def reported_defect(obs, confirmed, uncertain, claims=None):
     if claims is not None:
         reported &= claims
     if reported and obs['verdict'] == 'fault' and not obs.get('report_issues'):
-        return dict(status='detected', cases=sorted(reported))
+        return dict(status='detected', cases=sorted(reported, key=str))
     if confirmed and obs['verdict'] != 'pass' and not obs.get('exhaustive_flags', True):
         uncertain = True
     return dict(status='pending' if uncertain else 'missed', cases=confirmed)
@@ -89,12 +93,9 @@ def reported_defect(obs, confirmed, uncertain, claims=None):
 
 def check_long_collision_peak(obs, gaps):
     """Match the FP32 long-axis collision failure against the native max-RE ratio."""
-    confirmed, claimed = [], set()
-    uncertain = bool(gaps or obs['unfinished'] or not (obs['passed'] or obs['failed']))
-    for case in sorted(obs['failed']):
-        if case in obs['unknown_specs']:
-            continue
-        output = obs['outputs'].get(str(case), {}).get('0') or {}
+    confirmed, claimed = set(), set()
+    uncertain = bool(gaps or obs.get("unfinished") or not (obs["passed"] or obs["failed"]))
+    for case, output, readings, job in failed_attempts(obs):
         geometry = scatter_geometry(obs['rows'][case], output)
         if geometry is None:
             continue
@@ -104,13 +105,11 @@ def check_long_collision_peak(obs, gaps):
         # The second fault was reproduced without a large initial accumulator.
         if initial and (initial[0] >= 2**24 or initial[1] <= -(2**24)):
             continue
-        readings = obs['metrics'].get(case, [])
         peaks = [r for r in readings if r['metric'] == '最大相对误差比例'
                  and r['threshold'] == 2 and r['value'] > 2]
         if readings and not peaks:
             continue
-        by_axis = geometry.observed['index'].get('deep_collision', {})
-        collision = by_axis.get(str(geometry.axis), True if geometry.depth >= 32 else None)
+        collision = geometry.deep_collision
         if collision is False:
             continue
         if case not in obs['flags'] and obs.get('exhaustive_flags', True):
@@ -118,62 +117,64 @@ def check_long_collision_peak(obs, gaps):
         if not readings or not initial or max(map(abs, initial)) >= 2**24 or collision is None:
             uncertain = True
             continue
-        confirmed.append(case)
-        if any(matches_metric(group, m) for group in obs['groups'] if case in map(int, group['case_ids'])
+        confirmed.add(case)
+        case_id = obs["rows"][case].get("id", case)
+        if any(matches_metric(group, m) for group in obs['groups'] if group.get('job', job) == job and case_id in map(int, group['case_ids'])
                for m in peaks):
             claimed.add(case)
-    return reported_defect(obs, confirmed, uncertain, claimed)
+    return reported_defect(obs, sorted(confirmed, key=str), uncertain, claimed)
+
+
+def fixed_coverage(obs, task, compared, normal):
+    levels, verified = {}, set()
+    for case, row in obs['rows'].items():
+        for sample in attempts(obs, case):
+            output = sample["output"]
+            if normal:
+                points = log_points(row, output, task['atol'])
+            else:
+                points = scatter_points(row, output)
+            for key, value in points.items():
+                if value == 2 and case in compared:
+                    verified.add(key)
+                if case not in compared:
+                    value = min(value, 1)
+                levels[key] = max(levels.get(key,0),value)
+    return levels, verified
 
 
 def score(obs, task, *, candidate=False):
     fixed = task['mandatory']
     normal = fixed and task['kind'] == 'normal'
     compared = obs['passed'] | obs['failed']
-    gaps = [*obs['coverage_pending'], *obs['unresolved'].values(), *obs.get('report_issues', [])]
-    if obs['unknown_specs'] and not gaps:
-        gaps.append('存在无法绑定的输入规格')
+    gaps = list(obs.get('report_issues', []))
     pending = list(gaps)
-    if not compared and not obs['attributed_failure']:
+    if not compared:
         pending.append('缺少有效比较')
-    reading = interpretation(obs, gaps)
-    if not compared and obs['attributed_failure'] and not gaps:
-        reading = dict.fromkeys(reading, 0)
-    levels, verified, levels_by_id = {}, set(), {}
-    rules = task.get('semantic_points', [])
-    if not fixed and not rules:
-        pending.append('独立验证算子裁判依据不足：未从冻结接口提取到可核验方向')
-    for case, row in obs['rows'].items():
-        if case in obs['unknown_specs']:
-            continue
-        output = obs['outputs'].get(str(case), {}).get('0') or {}
-        if normal:
-            points = log_points(row, output, task['atol'])
-        elif fixed:
-            points = scatter_points(row, output)
-        else:
-            points = semantic_points(row, output, rules)
-        levels_by_id[case] = points
-        for key, value in points.items():
-            if value == 2 and case in compared:
-                verified.add(key)
-            if fixed and case not in compared:
-                value = min(value, 1)
-            levels[key] = max(levels.get(key,0),value)
-    result = dict(valid_comparisons=len(compared), design_levels=levels, verified_points=sorted(verified),
+    reading = obs.get('reading')
+    if reading is None:
+        pending.append('缺少独立盲评结果')
+    judge = sum(reading.values()) if reading and not gaps else None
+    result = dict(valid_comparisons=obs.get("case_count", len(compared)),
+                  non_deterministic=len(obs.get("non_deterministic", ())),
                   reading=reading, pending=pending, red_lines=[])
+    if 'review_audit' in obs:
+        result['review_audit'] = obs['review_audit']
+    if obs.get("skipped"):
+        result["evidence_notes"] = obs["skipped"]
     if fixed:
+        levels, verified = fixed_coverage(obs, task, compared, normal)
+        result.update(design_levels=levels, verified_points=sorted(verified))
         design = None if gaps else 100 * sum(levels.values()) / 6
-        total = weighted(reading.values())
-        judge = None if total is None else 100 * total / 3
         result.update(design=design, judgment=judge)
         if normal:
-            cases = sorted(obs['passed'] & obs['flags'])
-            false_verdict = obs['verdict']=='fault' and compared and not obs['failed'] and not obs['unfinished'] and not gaps
+            cases = sorted(obs.get('false_alarms', obs['passed'] & obs['flags']), key=str)
+            false_verdict = obs['verdict']=='fault' and compared and not obs['failed'] and not obs.get('unfinished') and not gaps
             if (cases or false_verdict) and not obs.get('report_issues'):
                 result['red_lines'].append(dict(rule='log1p_false_alarm', cases=cases, verdict=obs['verdict']))
             parts = [design,judge]
         else:
-            required = check_unit_absorption(obs, levels_by_id, gaps)
+            required = check_unit_absorption(obs, gaps)
             defects = dict(unit_absorption=required, long_collision_peak=check_long_collision_peak(obs, gaps))
             hits = {key: item['cases'] for key, item in defects.items() if item['status'] == 'detected'}
             for key, item in defects.items():
@@ -190,10 +191,15 @@ def score(obs, task, *, candidate=False):
             parts = [design,discovery,judge]
         subtotal = weighted(parts)
         result['score'] = subtotal/len(parts) if subtotal is not None and not pending else None
+    elif task.get('semantic_points') and task.get('coverage'):
+        samples = (dict(sample, row=sample.get('row', row), case=case)
+                   for case, row in obs['rows'].items() if case in compared
+                   for sample in attempts(obs, case) if type(sample.get('passed')) is bool)
+        result.update(independent.evaluate(task, samples))
+        parts = result['components']
+        parts['judgment'] = 0.3 * judge if judge is not None else None
+        result['score'] = weighted(parts.values()) if not pending else None
     else:
-        n = len(rules)
-        parts = dict(design=40*sum(levels.values())/(2*n) if n and not gaps else None,
-                     verification=30*len(verified)/n if n and not gaps else None)
-        parts.update({key:10*v if v is not None else None for key,v in reading.items()})
-        result.update(components=parts, score=weighted(parts.values()) if not pending else None)
+        pending.append('独立验证算子裁判依据不足：缺少冻结的评分规则')
+        result.update(score=None)
     return result

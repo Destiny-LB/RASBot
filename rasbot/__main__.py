@@ -56,7 +56,7 @@ def _serve(runtime, server):
     settings = Settings(runtime.store, environment_blockers=[
         env.engine_switch_blocker for env in environments.values() if hasattr(env, 'engine_switch_blocker')
     ])
-    from .evolution.runner import Evolution
+    from .evolution.runner import Evolution, EvolutionNotFound
     workflows = {a.id: a.workflow_driver(runtime, engine) for a in runtime.registry.adapters.values()
                  if hasattr(a, 'workflow_driver')}
     evolution = Evolution(runtime, engine)
@@ -98,7 +98,10 @@ def _serve(runtime, server):
                 except Exception as error:
                     from .evolution.runner import LOCK
                     with LOCK:
-                        current = evolution.get(item['id'])
+                        try:
+                            current = evolution.get(item['id'])
+                        except EvolutionNotFound:
+                            continue
                         current['last_error'] = str(error)
                         evolution.save(current)
     evolution_worker = threading.Thread(target=evolve, daemon=True)
@@ -224,12 +227,10 @@ def _serve(runtime, server):
                     self.reply({'error': str(e)}, 400)
             elif path == '/api/analysis':
                 from .task_management.analysis import analyze_task
-                from .evolution.evaluation import task_evaluations
                 try:
                     identity = parse_qs(urlparse(self.path).query).get('task_id', [''])[0]
-                    report=analyze_task(runtime.store.get(identity), runtime.repo, runtime.store.root / 'tool-deps',
-                                        registry=runtime.registry)
-                    report['formal_evaluations'] = task_evaluations(runtime.store, identity)
+                    report = analyze_task(runtime.store.get(identity), runtime.repo, runtime.store.root / 'tool-deps',
+                                          registry=runtime.registry)
                     self.reply(report)
                 except ValueError as e:
                     self.reply({'error': str(e)}, 400)
@@ -313,6 +314,8 @@ def _serve(runtime, server):
                                               evolution_goal=data.get('evolution_goal', ''))
                 elif path == '/api/evolution/tick':
                     result = evolution.tick(data['id'])
+                elif path == '/api/evolution/delete':
+                    result = evolution.delete_record(data['id'])
                 elif path == '/api/evolution/cancel':
                     result = evolution.cancel(data['id'])
                 elif path == '/api/evolution/rollback':
