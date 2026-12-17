@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from rasbot.core import Store
-from rasbot.agents import DemoAgent
+from agent_fixture import StubAgent
 from rasbot.runtime import Runtime
 from rasbot.evolution.selection import Selection
 
@@ -19,7 +19,7 @@ class SelectionTests(unittest.TestCase):
         for slug in ('a', 'b'):
             (self.runtime.repo / 'prompts' / (slug + '.md')).write_text('task')
         repo = self.runtime.repo
-        class CatalogFixture(DemoAgent):
+        class CatalogFixture(StubAgent):
             id = 'catalog-fixture'
             evolution = True
             evolution_goal = 'Evaluate diagnosis selection'

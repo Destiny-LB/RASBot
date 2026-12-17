@@ -586,12 +586,11 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                                 decision={"basis":"native-dfj-redlines"}), adopt=True)
             tid = runtime.create("precision", "sample")
             self.assertEqual(store.get(tid)["version"], candidate)
-            evolution.rollback("evolution-task")
-            after = runtime.create("precision", "sample")
-            self.assertEqual(store.get(after)["version"], store.get(original)["version"])
+            from rasbot.version_management.adoption import rollback
+            with self.assertRaisesRegex(ValueError, '未结束'):
+                rollback(store, 'precision', candidate, 1)
             (repo / "prompts/sample.md").unlink()
             (repo / "prompts/generate_prompt__repo_version_DS_aclnnName.py").unlink()
-            self.assertEqual(store.get(runtime.create("precision", "sample"))["version"], base)
             driver = PrecisionWorkflows(runtime, engine)
             driver.advance_once(driver.detail(tid))
             tree = Path(driver.detail(tid)["execution_directory"])
@@ -603,3 +602,10 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             self.assertFalse((tree/"scripts/common/removed.py").exists())
             self.assertTrue((repo/"scripts/common/removed.py").is_file())
             self.assertFalse((repo/"scripts/common/new.py").exists())
+            with store.connect() as db:
+                pending = db.execute("SELECT id,state FROM tasks WHERE domain='precision'").fetchall()
+            for task_id,state in pending:
+                store.transition(task_id,state,'cancelled',{})
+            rollback(store, 'precision', candidate, 1)
+            self.assertEqual(store.get(tid)['version'], candidate)
+            self.assertEqual(store.get(runtime.create("precision", "sample"))["version"], base)

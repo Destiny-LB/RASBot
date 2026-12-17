@@ -8,8 +8,9 @@ def analysis_view(bundle):
     analysis = bundle['analysis']
     if not isinstance(analysis, dict):
         raise ValueError('分析报告格式无效')
-    if isinstance(analysis.get('s3_analysis', {}).get('failure_groups'), list):
-        return dict(analysis, exhaustive_flags=True)
+    section = analysis.get('s3_analysis')
+    if isinstance(section, dict) and isinstance(section.get('failure_groups'), list):
+        return analysis
     groups = []
     status = None
     for source, text in bundle['texts'].items():

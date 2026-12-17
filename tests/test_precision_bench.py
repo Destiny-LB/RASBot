@@ -105,7 +105,6 @@ class BenchmarkTests(unittest.TestCase):
         trial = self.trial("candidate", "Expm1", [1,1], flags=[1])
         self.write_log(trial["verified_input"], [False, True])
         score = bench.measure("Expm1",trial)
-        self.assertEqual(score["agreement"],0)
         self.assertEqual(score["failed"] - score["flags"], {0})
         self.assertEqual(score["flags"] - score["failed"], {1})
 
@@ -153,7 +152,7 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(obs["failed"], {"extra:0"})
         self.assertEqual(obs["non_deterministic"], set())
         self.assertEqual(stats_match(obs), 1)
-        self.assertEqual(obs["agreement"], 0)
+        self.assertFalse(obs["flags"] & obs["failed"])
         data["evidence"]["job_ids"] = ["job", "extra"]
         data["verdict"]["summary"] = "本次统计来自作业 (job)，另有补充验证"
         report.write_text(json.dumps(data))
@@ -210,7 +209,7 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(result['red_lines'], [])
         self.write_log(candidate['verified_input'], [False])
         result = card()
-        self.assertEqual(result["pairs"][0]["candidate"]["valid_comparisons"], 1)
+        self.assertEqual(result["pairs"][0]["candidate"]["case_count"], 1)
         self.assertEqual(result['red_lines'], [])
         report = Path(candidate['report_path'])
         for invalid in ['{}', '{"s3_analysis":{"failure_groups":{}}}', '{']:

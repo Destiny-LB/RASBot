@@ -26,3 +26,16 @@ class PagingTests(unittest.TestCase):
             self.assertEqual(len(evolution.page(1,10)['runs']), 10)
             with self.assertRaises(ValueError): evolution.page(0)
             with self.assertRaises(ValueError): evolution.page(1,1000)
+
+    def test_linked_run_uses_the_current_page_size_and_stable_order(self):
+        with tempfile.TemporaryDirectory() as root:
+            runtime = Runtime(Store(root))
+            evolution = Evolution(runtime, Service(runtime))
+            with runtime.store.connect() as db:
+                for i in range(12):
+                    run = dict(id=f'{i:02d}', state='cancelled')
+                    db.execute('INSERT INTO evolution_runs VALUES(?,?,?)', (run['id'], json.dumps(run), 'today'))
+            self.assertEqual(evolution.page(run_id='06'), evolution.page(2))
+            self.assertEqual(evolution.page(page_size=10, run_id='06'), evolution.page(1, 10))
+            self.assertEqual(evolution.page(run_id='00'), evolution.page(3))
+            self.assertEqual(evolution.page(run_id='removed'), evolution.page(1))

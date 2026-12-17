@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from rasbot.core import Store
-from rasbot.precision.execution.driver import adopted_execution_tree, version_source_paths
+from rasbot.precision.execution.driver import adopted_execution_tree
 from rasbot.precision.evaluation.protocol import freeze_trial_inputs
 
 
@@ -31,7 +31,7 @@ class VersionLoadingTests(unittest.TestCase):
             for version,files in ((base,initial),(candidate,candidate_files),(descendant,candidate_files)):
                 for frozen in (None,frozen_root/'fixed/sample'):
                     target=root/(version+('-frozen' if frozen else '-live'))
-                    adopted_execution_tree(repo,target,files,'sample',frozen,source_paths=version_source_paths(store,version))
+                    adopted_execution_tree(repo,target,files,'sample',frozen,source_paths=store.versions.source_paths(version))
                     for name,content in files.items(): self.assertEqual((target/name).read_text(),content)
                     self.assertEqual((target/'custom/removed.yaml').exists(),version==base)
                     self.assertEqual((target/runnable).read_text(),'pass')
@@ -49,6 +49,6 @@ class VersionLoadingTests(unittest.TestCase):
             base=store.version({'execution_files':{'base.py':'pass'}})
             store.version({'execution_files':{'sibling.py':'pass'}},base)
             current=store.version({'execution_files':{'current.py':'pass'}},base)
-            self.assertEqual(version_source_paths(store,current),{'base.py','current.py'})
+            self.assertEqual(store.versions.source_paths(current),{'base.py','current.py'})
             with self.assertRaisesRegex(ValueError,'Missing'):
-                version_source_paths(store,'missing-version')
+                store.versions.source_paths('missing-version')

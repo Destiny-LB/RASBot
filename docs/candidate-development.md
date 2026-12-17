@@ -36,7 +36,7 @@
 
 交付版本一致性校验仅确认声明的检查版本与交付源码一致，不证明检查器实际完成了审查，也不证明测试充分或改进有效。检查质量由检查器负责，实际收益由后续评测判断。
 
-检查器运行 candidate_version.py 获取当前源码摘要，检查前后版本必须一致，变化后重新检查。平台只接收候选文件，以及 JSON：status=completed，review.status=passed，review.findings 描述依据和未验证项，review.version 填工具输出。受阻可返回 status=blocked 和 findings。
+检查器运行 candidate_version.py 获取当前源码摘要，检查前后版本必须一致，变化后重新检查。平台只接收候选文件，以及 JSON：status=completed，review.status=passed，review.findings 描述依据和未验证项，review.version 填工具输出。有源码变化时，执行引擎同时返回非空的 `improvements` 数组。每项只用 `title`、`before`、`after` 描述改进项、改进前和改进后。平台校验这三项均为非空文本。摘要随首次注册的版本保留，独立于版本 ID。受阻可返回 status=blocked 和 findings。
 
 不要求模型填写子智能体 ID、委派工具调用 ID 或逐文件哈希清单；它们留在引擎记录中。原生多智能体能力属于引擎适配与接入验证，当前通用 ACP 接口不提供统一能力证明；不能把简化交付校验当成已验证原生双智能体执行。
 

@@ -128,8 +128,7 @@ class NativeTests(unittest.TestCase):
             rt = Runtime(Store(root / "store"), repo)
             version = rt.baseline_for('precision')
             skill.write_bytes(b"another revision")
-            with rt.store.connect() as c:
-                body = json.loads(c.execute("select body from versions where id=?", (version,)).fetchone()[0])
+            body = rt.store.versions.load(version)
             self.assertEqual(body["execution_files"], {"openskill/01_generate_test_rules.md": "working-tree revision\r\n"})
             self.assertEqual(Runtime(rt.store, repo).baseline_for('precision'), version)
 
@@ -146,8 +145,8 @@ class NativeTests(unittest.TestCase):
                 events.append({"kind":"panel.snapshot","payload":{"artifact":str(path)}})
             trace = trajectory({"id":"task","slug":"sample","state":"task_succeeded","events":events,
                                 "result":{"native_workspace":tmp}})
-            self.assertEqual(trace["tool_outcomes"], {"shell:completed":2})
-            self.assertEqual(len(trace["token_usage"]), 2)
+            self.assertNotIn("tool_outcomes", trace)
+            self.assertEqual(trace["token_usage"], [{"output": 2}, {"output": 2}])
             from rasbot.task_management.analysis import diagnose
             diagnosis = diagnose({"state":"task_succeeded", "events":events, "result":{"native_workspace":tmp}})
             self.assertEqual(diagnosis["context_status"], "available")

@@ -1,5 +1,4 @@
 """Transactional state and immutable version registry; standard-library only."""
-import hashlib
 import json
 import logging
 import os
@@ -70,7 +69,14 @@ class Store:
             c.executescript('''
             CREATE TABLE IF NOT EXISTS versions(id TEXT PRIMARY KEY, parent TEXT,
                 body TEXT NOT NULL, created TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS version_adoptions(
+                seq INTEGER PRIMARY KEY, agent_id TEXT NOT NULL,
+                previous TEXT NOT NULL REFERENCES versions(id), version TEXT NOT NULL REFERENCES versions(id),
+                run_id TEXT NOT NULL, created TEXT NOT NULL, scorecard TEXT, evaluator_id TEXT,
+                reverts INTEGER UNIQUE REFERENCES version_adoptions(seq));
+            CREATE INDEX IF NOT EXISTS adoption_agent ON version_adoptions(agent_id,seq);
             CREATE TABLE IF NOT EXISTS champions(domain TEXT PRIMARY KEY, version TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS evolution_runs(id TEXT PRIMARY KEY, body TEXT NOT NULL, created TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, domain TEXT NOT NULL,
                 slug TEXT NOT NULL, version TEXT NOT NULL REFERENCES versions(id),
                 state TEXT NOT NULL, result TEXT NOT NULL, created TEXT NOT NULL);
@@ -80,6 +86,8 @@ class Store:
                 payload TEXT NOT NULL, created TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS deleted_workspaces(name TEXT PRIMARY KEY);
             ''')
+        from .version_management.registry import Registry
+        self.versions = Registry(self)
         self._recover_workspace_deletions()
 
     def _purge_workspace(self, staged):
@@ -162,16 +170,7 @@ class Store:
 
     def version(self, body, parent=None):
         with self.connect() as c:
-            return self.insert_version(c, body, parent)
-
-    @staticmethod
-    def insert_version(c, body, parent):
-        raw = json.dumps(body, ensure_ascii=False, sort_keys=True)
-        identity = hashlib.sha256((str(parent) + raw).encode()).hexdigest()[:20]
-        if parent and not c.execute('SELECT 1 FROM versions WHERE id=?', (parent,)).fetchone():
-            raise ValueError('Unknown parent version')
-        c.execute('INSERT OR IGNORE INTO versions VALUES(?,?,?,?)', (identity, parent, raw, now()))
-        return identity
+            return self.versions.register(c, body, parent)
 
     def create(self, domain, slug, version, request_id=None, *, workflow_record=None, check_binding=None):
         if not isinstance(domain, str) or not domain:
@@ -289,7 +288,20 @@ class Store:
 
     def snapshot(self):
         with self.connect() as c:
-            tasks = c.execute('SELECT * FROM tasks ORDER BY created DESC')
+            c.execute('BEGIN')
+            rows = c.execute("""SELECT t.*, json_extract(w.body, '$.evolution_trial') AS evolution_trial
+                                FROM tasks t LEFT JOIN task_workflows w ON w.task_id=t.id
+                                ORDER BY t.created DESC""")
+            tasks = {r['id']: dict(r, evolution_trial=bool(r['evolution_trial']), evolution_links=[]) for r in rows}
+            # Reused trials may belong to several runs, including runs other than their creator.
+            for run_id, task_id, role in c.execute("""
+                    SELECT r.id, json_extract(t.value,'$.task_id'), json_extract(t.value,'$.role')
+                    FROM evolution_runs r, json_each(r.body,'$.trials') t
+                    ORDER BY r.created DESC, r.id DESC"""):
+                if task_id in tasks:
+                    task = tasks[task_id]
+                    task['evolution_trial'] = True
+                    task['evolution_links'].append({'run_id': run_id, 'role': role})
             versions = c.execute("""SELECT id, json_extract(body, '$.agent_id') AS agent_id
                                     FROM versions ORDER BY created DESC""")
-            return {'tasks': [dict(row) for row in tasks], 'versions': [dict(row) for row in versions]}
+            return {'tasks': list(tasks.values()), 'versions': [dict(row) for row in versions]}

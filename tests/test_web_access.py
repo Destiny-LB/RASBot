@@ -10,6 +10,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
+from agent_fixture import StubAgent
 from rasbot.__main__ import serve
 from rasbot.core import Store
 from rasbot.runtime import Runtime
@@ -78,16 +79,42 @@ class WebAccessTests(unittest.TestCase):
     def test_state_returns_version_summaries_and_versions_returns_source(self):
         source = 'Precision Harness fixture source'
         version = self.runtime.store.version({'agent_id': 'precision', 'execution_files': {'skill.md': source}})
+        unknown = self.runtime.store.version({'agent_id': 'unregistered'})
         headers = [('Host', f'localhost:{self.port}')]
         status, body = self.request('GET', '/api/state', headers)
         self.assertEqual(status, 200)
-        summaries = {v['id']: v for v in json.loads(body)['versions']}
+        snapshot = json.loads(body)
+        self.assertEqual([a['id'] for a in snapshot['agents'] if a['available']], ['precision'])
+        summaries = {v['id']: v for v in snapshot['versions']}
+        self.assertEqual(set(summaries), {version})
         self.assertEqual(summaries[version], {'id': version, 'agent_id': 'precision'})
         self.assertNotIn(source.encode(), body)
         status, body = self.request('GET', '/api/versions', headers)
         self.assertEqual(status, 200)
-        detail = next(v for v in json.loads(body)['versions'] if v['id'] == version)
+        [detail] = json.loads(body)['versions']
+        self.assertEqual(detail['id'], version)
+        self.assertEqual({p.name for p in self.runtime.store.versions.root.iterdir()}, {version, unknown})
         self.assertEqual(detail['file_diffs'][0]['content'], source)
+
+    def test_dashboard_links_trials_to_existing_runs_only(self):
+        store = self.runtime.store
+        version = store.version({'agent_id': 'precision'})
+        ordinary = create_workflow(store, 'precision', 'sample', version)
+        trial = create_workflow(store, 'precision', 'sample', version, evolution_trial=True, experiment_id='deleted')
+        orphan = create_workflow(store, 'precision', 'sample', version, evolution_trial=True, experiment_id='deleted')
+        with store.connect() as db:
+            for name, role in [('a', 'candidate'), ('b', 'baseline')]:
+                body = dict(id=name, state='rejected', trials=[dict(task_id=trial, role=role)],
+                            evidence=[dict(id=ordinary)])
+                db.execute('INSERT INTO evolution_runs VALUES(?,?,?)', (name, json.dumps(body), name))
+        status, raw = self.request('GET', '/api/state', [('Host', f'localhost:{self.port}')])
+        self.assertEqual(status, 200)
+        tasks = {t['id']: t for t in json.loads(raw)['tasks']}
+        self.assertFalse(tasks[ordinary]['evolution_trial'])
+        self.assertTrue(tasks[orphan]['evolution_trial'])
+        self.assertEqual(tasks[orphan]['evolution_links'], [])
+        self.assertEqual(tasks[trial]['evolution_links'], [
+            {'run_id': 'b', 'role': 'baseline'}, {'run_id': 'a', 'role': 'candidate'}])
 
     def test_analysis_returns_task_diagnostics_without_evolution_decisions(self):
         store = self.runtime.store
@@ -100,7 +127,8 @@ class WebAccessTests(unittest.TestCase):
             report = json.loads(raw)
             self.assertEqual(report['task_id'], identity)
             self.assertIn('category', report['diagnosis'])
-            self.assertIn('quality', report)
+            self.assertIn('generation_integrity', report['evidence'])
+            self.assertTrue({'quality', 'input_diversity', 'meta_evaluation'}.isdisjoint(report))
             self.assertNotIn('formal_evaluations', report)
 
     def test_report_link_tracks_available_original_in_list_and_detail(self):
@@ -170,9 +198,10 @@ class WebAccessTests(unittest.TestCase):
             'stopping': 'cancelling', 'cancelled': 'cancelled', 'task_succeeded': 'succeeded',
             'execution_failed': 'failed', 'preparation_failed': 'failed', 'validation_failed': 'failed',
         }
+        self.runtime.registry.register(StubAgent())
         expected = {}
         for internal, public in pairs.items():
-            tid = self.runtime.create('demo', internal)
+            tid = self.runtime.create(StubAgent.id, internal)
             self.runtime.store.transition(tid, 'queued', internal, {})
             expected[tid] = public
             with self.subTest(state=internal):
@@ -189,7 +218,8 @@ class WebAccessTests(unittest.TestCase):
         headers = [('Host', f'localhost:{self.port}')]
         _, page = self.request(headers=headers)
         token = re.search(rb"'X-RASBot-Token':'([^']+)'", page).group(1).decode()
-        tid = self.runtime.create('demo', 'test')
+        self.runtime.registry.register(StubAgent())
+        tid = self.runtime.create(StubAgent.id, 'test')
         status, body = self.request('POST', '/api/advance', headers + [('X-RASBot-Token', token)],
                                     json.dumps({'id': tid}).encode())
         self.assertEqual(status, 200)

@@ -52,7 +52,8 @@ class EngineFlowTests(unittest.TestCase):
         (Path(dev['package'])/'scripts/generation/helper.py').write_text('print(23)')
         adapter=self.runtime.registry.get('precision')
         version = version_from_hashes(hashes(adapter.collect_development(dev)))
-        report={'status':'completed','review':{'status':'passed','findings':'independent review','version':version}}
+        report={'status':'completed','improvements':[dict(title='Helper',before='Original',after='Print 23')],
+                'review':{'status':'passed','findings':'independent review','version':version}}
         self.client.session_context.return_value=[{'type':'assistant','content':[
             {'type':'tool','name':'Task','toolCallId':'child-call','state':{'status':'completed'}},
             {'type':'text','text':json.dumps(report)}]}, {'type':'idle','outcome':'succeeded'}]
@@ -89,8 +90,7 @@ class EngineFlowTests(unittest.TestCase):
         self.assertEqual(started['candidate'], run['candidate'])
         with self.runtime.store.connect() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM task_workflows').fetchone()[0], 1)
-            body = json.loads(db.execute('SELECT body FROM versions WHERE id=?',
-                                         (run['candidate'],)).fetchone()[0])
+        body = self.runtime.store.versions.load(run['candidate'])
         self.assertEqual(body['execution_files']['scripts/generation/helper.py'], 'print(23)')
         self.assertEqual(self.client.open_session.call_count,count+1)
 
@@ -123,7 +123,8 @@ class EngineFlowTests(unittest.TestCase):
         baseline.write_bytes(original)
         (Path(dev['package'])/'scripts/generation/helper.py').write_text('print(29)')
         files = self.runtime.registry.get('precision').collect_development(dev)
-        report = {'status':'completed','review':{'status':'passed','findings':'rechecked','version':version_from_hashes(hashes(files))}}
+        report = {'status':'completed','improvements':[dict(title='Helper',before='Original',after='Print 29')],
+                  'review':{'status':'passed','findings':'rechecked','version':version_from_hashes(hashes(files))}}
         self.client.session_context.return_value = bad + [
             {'type':'assistant','content':[{'type':'text','text':json.dumps(report)}]},
             {'type':'idle','outcome':'succeeded'}]
@@ -168,11 +169,13 @@ class EngineFlowTests(unittest.TestCase):
         from rasbot.precision.development.sources import changes
 
         run = self.evo.create([self.task], ['holdout'], self.model, evolution_goal='Coverage')
-        rollback = {'time': '2026-01-02', 'event': 'rolled back to initial Harness'}
+        base = self.runtime.baseline_for('precision')
+        child = self.evo.store.version({'agent_id':'precision','name':'old'}, base)
+        rollback = {'time': '2026-01-02', 'version': base}
         scored = dict(schema='precision-benchmark', pairs=[{'slug': 'historical-operator'}],
                       q={'baseline': 70, 'candidate': 80}, e=103, g=8.6)
         previous = [
-            dict(id='adopted', agent_id='precision', state='promoted', timeline=[rollback],
+            dict(id='adopted', agent_id='precision', state='promoted', timeline=[],
                  evolution_goal='Track coverage', baseline='v1', candidate='v2', decision=scored,
                  development={'root': 'prior-development', 'source_changes': {'paths': ['check.py']}}),
             dict(id='failed', agent_id='precision', state='failed', reason='engine unavailable',
@@ -181,6 +184,8 @@ class EngineFlowTests(unittest.TestCase):
             dict(id='other', agent_id='other', state='promoted'),
         ]
         with self.evo.store.connect() as db:
+            db.execute("INSERT INTO version_adoptions(agent_id,previous,version,run_id,created) VALUES('precision',?,?,'adopted','2026-01-01')",(base,child))
+            db.execute("INSERT INTO version_adoptions(agent_id,previous,version,run_id,created,reverts) VALUES('precision',?,?,'adopted','2026-01-02',last_insert_rowid())",(child,base))
             db.executemany('INSERT INTO evolution_runs VALUES(?,?,?)',
                            [(p['id'], json.dumps(p), '2026-01-01') for p in previous])
         dev = self.evo.tick(run['id'])['development']

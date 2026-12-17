@@ -49,12 +49,20 @@ def summarize(root, mode):
                         summary['inputs'][name] = input_facts(torch, x)
                         if (mode == 'scatter' and name == 'index' and x.ndim == output.ndim
                                 and x.dtype in (torch.int32, torch.int64)):
-                            collisions = {}
+                            collisions, repeated = {}, {}
                             for axis, width in enumerate(output.shape):
-                                if width >= 4096 and x.shape[axis] >= 32:
-                                    indices = x.movedim(axis, -1).sort(dim=-1).values
+                                if x.shape[axis] < 2 or any(n > output.shape[k] for k, n in enumerate(x.shape) if k != axis):
+                                    continue
+                                deep = width >= 4096 and x.shape[axis] >= 32
+                                if x.shape[axis] > width and not deep:
+                                    repeated[str(axis)] = True
+                                    continue
+                                indices = x.movedim(axis, -1).sort(dim=-1).values
+                                repeated[str(axis)] = bool((indices[..., 1:] == indices[..., :-1]).any())
+                                if deep:
                                     collisions[str(axis)] = bool((indices[..., 31:] == indices[..., :-31]).any())
                             summary['inputs'][name]['deep_collision'] = collisions
+                            summary['inputs'][name]['repeated'] = repeated
                         if mode == 'log1p' and x.numel() and x.shape == output.shape:
                             tail = x.numel() % max(1, 32 // x.element_size())
                             if tail:

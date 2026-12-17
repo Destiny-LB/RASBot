@@ -1,31 +1,13 @@
 """Domain registration and dispatch."""
 from copy import deepcopy
-import json
 import re
 
-
-class DemoAgent:
-    id = 'demo'
-    name = '平台流程演示'
-    available = True
-    execution = False
-    evolution = False
-    task_label = '演示任务'
-    harness_id = 'demo'
-    evaluator_id = None
-    evolution_goal = None
-    def catalog(self): return []
-    def title(self, key): return '流程演示 · ' + key
-    def prepare(self, runtime, task, target):
-        evidence = {'synthetic': True, 'note': 'Platform lifecycle demonstration; no reliability verdict'}
-        (target / 'evidence.json').write_text(json.dumps(evidence), encoding='utf-8')
-        return 'task_succeeded', evidence
 
 class AgentRegistry:
     @classmethod
     def builtins(cls, repo):
         from .precision.agent import PrecisionAgent
-        return cls([PrecisionAgent(repo), DemoAgent()])
+        return cls([PrecisionAgent(repo)])
 
     def __init__(self, agents):
         self.adapters = {}

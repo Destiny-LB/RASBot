@@ -89,42 +89,39 @@ def workspace_queue_evidence(workspace):
     return receipts, locations, submissions
 
 
-def generation_integrity(result):
-    """Recheck only fixed artifacts inside this platform task's own workspace."""
-    validation = result.get('validation', {})
-    fields = {'suite_sha256': '01_generate/submission/test_suite.json',
-              'atk_input_sha256': '02_atk_run/atk_input/test_suite.atk.json'}
-    if not any(validation.get(k) for k in fields):
-        return {'status': 'not_recorded', 'verified': False, 'issues': []}
+def input_integrity(path, expected):
+    """Check the execution input only. Intermediate generator files are not execution evidence."""
+    try:
+        if path.resolve() != path:
+            raise ValueError('真机输入路径不符')
+        if not isinstance(expected, str) or not re.fullmatch('[0-9a-f]{64}', expected):
+            raise ValueError('真机输入摘要无效')
+        digest = hashlib.sha256()
+        with path.open('rb') as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                digest.update(chunk)
+        if digest.hexdigest() != expected:
+            raise ValueError('真机输入摘要不一致')
+    except (ValueError, OSError) as exc:
+        return dict(status='invalid', verified=False, issues=[str(exc)])
+    return dict(status='verified', verified=True, issues=[])
+
+
+def generation_integrity(result, run_root=None):
+    expected = result.get('validation', {}).get('atk_input_sha256')
+    if not expected:
+        return dict(status='not_recorded', verified=False, issues=[])
     if not result.get('workspace'):
-        return {'status': 'invalid', 'verified': False, 'issues': ['missing_workspace']}
-    root = Path(result['workspace']).resolve()
-    issues = []
-    for key, relative in fields.items():
-        if key == "suite_sha256" and key not in validation:
-            continue  # Only legacy archives recorded the generator's intermediate file.
-        expected = validation.get(key)
-        if not isinstance(expected, str) or len(expected) != 64:
-            issues.append('missing_digest:' + key)
-            continue
-        file = root / relative
-        try:
-            if key == "atk_input_sha256" and result.get("verified_input"):
-                file = Path(result["verified_input"])
-                if file.resolve() != root.parent.parent / "evidence/executed-suite.json":
-                    raise ValueError("Invalid task evidence suite location")
-            elif not file.resolve().is_relative_to(root):
-                issues.append('outside_workspace:' + relative)
-                continue
-            digest = hashlib.sha256()
-            with file.open('rb') as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-                    digest.update(chunk)
-            if digest.hexdigest() != expected:
-                issues.append('digest_mismatch:' + relative)
-        except (ValueError, OSError):
-            issues.append('missing_or_unreadable:' + relative)
-    return {'status': 'verified' if not issues else 'invalid', 'verified': not issues, 'issues': issues}
+        return dict(status='invalid', verified=False, issues=['missing_workspace'])
+    workspace = Path(result['workspace']).resolve()
+    if run_root is not None and workspace.parent != run_root.resolve() / 'workspace':
+        return dict(status='invalid', verified=False, issues=['任务工作区路径不符'])
+    path = workspace / '02_atk_run/atk_input/test_suite.atk.json'
+    if result.get('verified_input'):
+        path = workspace.parent.parent / 'evidence/executed-suite.json'
+        if Path(result['verified_input']).resolve() != path:
+            return dict(status='invalid', verified=False, issues=['真机输入归档路径不符'])
+    return input_integrity(path, expected)
 
 
 def task_evidence(task):
@@ -132,7 +129,6 @@ def task_evidence(task):
     completed = (task.get('domain') == 'precision' and task.get('workflow_state') == 'task_succeeded'
                  and task['result'].get('delivery_status') == 'verified')
     return {'version': VERSION, 'generation_passed': validation.get('passed'),
-            'generation_integrity': generation_integrity(task['result']),
             'hardware_status': 'workflow_completed' if completed else 'not_evaluated',
             'root_cause_confirmed': None,
             'scope': 'Workflow completion; per-case accuracy is recorded in the ATK results'}

@@ -2,7 +2,8 @@
 from ..promotion import canonical_gain
 from .observations import HarnessExecutionFailure, measure, operator_name
 from .capability import score
-from .efficiency import EFFICIENCY_DEADBAND, EFFICIENCY_GAIN_CAP, credited_gain, task_efficiency, usage
+from .efficiency import (EFFICIENCY_DEADBAND, EFFICIENCY_GAIN_CAP, EFFICIENCY_LINEAR_LIMIT,
+                         credited_gain, task_duration, task_efficiency)
 
 
 FIXED_WEIGHT = 0.6
@@ -25,19 +26,20 @@ def score_execution(trials, task, role):
         return arm
     try:
         arm['shared_inputs_sha256'] = trial['shared_inputs_sha256']
-        arm.update(usage(trial.get('provenance', {}).get('jobs', []), trial.get('task_timing'),
-                         trial.get('observed_job_ids', [])))
+        arm.update(task_duration(trial.get('provenance', {}).get('jobs', []), trial.get('task_timing'),
+                                 trial.get('observed_job_ids', [])))
         observation = measure(operator_name(task['slug']), trial)
-        arm['case_count'] = arm['valid_comparisons'] = observation['case_count']
-        if observation.get('review_error'):
+        arm['case_count'] = observation['case_count']
+        if observation.get('review_error') and task.get('kind') != 'known_defect':
             arm['pending'].append(observation['review_error'])
             return arm
         arm.update(score(observation, task, candidate=role == 'candidate'))
     except HarnessExecutionFailure as exc:
+        arm['case_count'] = 0
         if not task['mandatory'] and not task.get('semantic_points'):
             arm['pending'].append('独立验证算子裁判依据不足')
             return arm
-        arm.update(score=0, design=0, discovery=0, judgment=0, verified_points=[], discoveries={}, valid_comparisons=0, reason=str(exc))
+        arm.update(score=0, design=0, discovery=0, judgment=0, verified_points=[], discoveries={}, reason=str(exc))
     except (KeyError, IndexError, AttributeError, TypeError, ValueError, ArithmeticError,
             FileNotFoundError, NotADirectoryError) as exc:
         arm['pending'].append(str(exc))
@@ -123,4 +125,5 @@ def summarize(benchmark, pairs, issues):
     return dict(schema=benchmark['schema'], pairs=pairs, breakdown=breakdown, q=q, e=e, g=g, g_bounds=g_bounds,
                 efficiency_metric="effective_seconds", efficiency_scope="all_operators",
                 efficiency_deadband=EFFICIENCY_DEADBAND, efficiency_gain=efficiency_gain,
+                efficiency_linear_limit=EFFICIENCY_LINEAR_LIMIT, efficiency_gain_limit=EFFICIENCY_GAIN_CAP,
                 efficiency_reason=reason, issues=issues, red_lines=red_lines)

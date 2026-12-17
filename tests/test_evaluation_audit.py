@@ -9,9 +9,47 @@ from rasbot.core import Store
 from rasbot.runtime import Runtime
 from rasbot.precision.execution.workflow import PrecisionWorkflows, create_workflow
 from rasbot.precision.audit import audit
+from rasbot.task_management.analysis import analyze_task
 
 
 class AuditTests(unittest.TestCase):
+    def test_incomplete_store_is_reported_without_rebuilding_versions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = Store(root / 'data')
+            identity, _ = self.complete_task(store)
+            store.versions.root.rename(root / 'unavailable')
+            with store.connect() as db:
+                db.execute('DROP TABLE version_adoptions')
+            report = audit(store.root, root / 'audit')
+            self.assertEqual(report['missing_tables'], ['version_adoptions'])
+            self.assertEqual(report['tasks'][0]['task_id'], identity)
+            self.assertIn('source_error', report['versions'][0])
+            self.assertFalse(store.versions.root.exists())
+            self.assertIn('version_adoptions', (root / 'audit/report.md').read_text(encoding='utf8'))
+
+    def test_unreadable_version_does_not_hide_other_versions_or_tasks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = Store(root / 'data')
+            identity, _ = self.complete_task(store)
+            good = store.get(identity)['version']
+            missing = store.version({'agent_id': 'precision', 'name': 'missing'})
+            damaged = store.version({'agent_id': 'precision', 'execution_files': {'skill.md': 'original'}})
+            (store.versions.root / missing / 'manifest.json').unlink()
+            (store.versions.root / damaged / 'source' / 'skill.md').write_text('tampered')
+            report = audit(store.root, root / 'audit')
+            records = {v['id']: v for v in report['versions']}
+            self.assertEqual(report['tasks'][0]['task_id'], identity)
+            self.assertEqual(json.loads(records[good]['body'])['name'], 'baseline')
+            markdown = (root / 'audit/report.md').read_text(encoding='utf8')
+            for version in (missing, damaged):
+                self.assertTrue(records[version]['source_error'])
+                self.assertIsNone(records[version]['body'])
+                self.assertIn(version, markdown)
+            self.assertEqual(markdown.count('校验失败 ·'), 2)
+            self.assertNotIn('tampered', (root / 'audit/report.json').read_text(encoding='utf8'))
+
     def test_audit_skips_linked_package_but_includes_regular_package(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -41,8 +79,7 @@ class AuditTests(unittest.TestCase):
         driver = PrecisionWorkflows(Runtime(store), None)
         ws = store.root / 'runs' / identity / 'workspace' / 'fixture'
         for name, raw in (('01_generate/submission/test_suite.json', '[{"id":1,"inputs":[{"shape":[1]}]}]'),
-                          ('02_atk_run/atk_input/test_suite.atk.json', '[]'),
-                          ('01_generate/report/trigger_coverage.json', '{"triggers":[]}')):
+                          ('02_atk_run/atk_input/test_suite.atk.json', '[]')):
             path = ws / name
             path.parent.mkdir(parents=True)
             path.write_text(raw)
@@ -72,11 +109,11 @@ class AuditTests(unittest.TestCase):
                 self.assertIsNone(item['matches_recorded_hash'])
             artifacts = root / 'audit/artifacts' / identity
             self.assertEqual((artifacts / 'atk_input.json').read_bytes(), b'[]')
-            self.assertEqual((artifacts / 'trigger_coverage.json').read_bytes(),
-                             (ws / '01_generate/report/trigger_coverage.json').read_bytes())
+            self.assertEqual({p.name for p in artifacts.iterdir()}, {'suite.json', 'atk_input.json'})
+            self.assertTrue({'quality', 'input_diversity'}.isdisjoint(task))
             self.assertIn('未记录摘要', (root / 'audit/report.md').read_text(encoding='utf8'))
             self.assertEqual(store.get(identity), before)
-            for module in ('core.py', 'precision/audit.py', 'task_management/service.py', 'evolution/promotion.py'):
+            for module in ('core.py', 'precision/audit.py', 'task_management/service.py', 'version_management/adoption.py'):
                 self.assertIn(module, report['source_sha256'])
                 self.assertTrue((root / 'audit/source' / module).is_file())
             with self.assertRaises(FileExistsError):
@@ -115,14 +152,29 @@ class AuditTests(unittest.TestCase):
             task, = report['tasks']
             self.assertEqual(report['evolution'][0]['decision'], decision)
             self.assertEqual(task['input_source'], 'task_evidence')
-            self.assertEqual(task['evidence']['generation_integrity']['status'], 'invalid')
+            self.assertEqual(task['evidence']['generation_integrity']['status'], 'verified')
+            self.assertIsNone(task['archive_issue'])
             self.assertFalse(task['integrity']['suite']['matches_recorded_hash'])
             self.assertTrue(task['integrity']['atk_input']['matches_recorded_hash'])
             artifacts = root / 'audit/artifacts' / identity
             self.assertEqual((artifacts / 'atk_input.json').read_bytes(), executed.read_bytes())
             self.assertEqual((artifacts / 'suite.json').read_bytes(), suite.read_bytes())
 
+            def check(name, expected):
+                online = analyze_task(store.get(identity), run_root=ws.parent.parent)
+                offline = audit(store.root, root / name)['tasks'][0]
+                self.assertEqual(offline['evidence'], online['evidence'])
+                self.assertEqual(offline['evidence']['generation_integrity']['status'], expected)
+                self.assertEqual(bool(offline['archive_issue']), expected == 'invalid')
+                return offline['integrity']['atk_input']
+
+            with store.connect() as c:
+                c.execute("UPDATE tasks SET result=json_remove(result,'$.workspace') WHERE id=?", (identity,))
+            self.assertTrue(check('no-workspace', 'verified')['matches_recorded_hash'])
+            executed.write_bytes(b'[]')
+            self.assertFalse(check('changed-execution', 'invalid')['matches_recorded_hash'])
             manifest.write_bytes(b"{}")
-            invalid = audit(store.root, root / 'invalid')['tasks'][0]['integrity']
-            self.assertFalse(invalid['atk_input']['matches_recorded_hash'])
+            self.assertFalse(check('invalid', 'invalid')['present_in_data_root'])
             self.assertFalse((root / 'invalid/artifacts' / identity / 'atk_input.json').exists())
+            manifest.unlink()
+            self.assertFalse(check('missing', 'invalid')['present_in_data_root'])

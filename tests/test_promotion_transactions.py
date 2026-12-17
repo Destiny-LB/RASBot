@@ -22,9 +22,9 @@ class PromotionTests(unittest.TestCase):
         task = self.runtime.store.get(trial['task_id'])
         run.update(state='promoted', decision={'basis':'native-dfj-redlines'})
         self.evo.save(run, adopt=True)
-        with self.assertRaisesRegex(ValueError, '回滚'):
-            self.evo.delete_record(run['id'])
-        self.evo.rollback(run['id'])
+        from rasbot.version_management.adoption import rollback
+        self.runtime.store.transition(trial['task_id'], task['state'], 'task_succeeded', task['result'])
+        task = self.runtime.store.get(trial['task_id'])
         root = Path(run['root'])
         card = root / 'benchmark-scorecard.json'
         card.write_text('{}')
@@ -42,6 +42,8 @@ class PromotionTests(unittest.TestCase):
         self.assertEqual((kept['version'], kept['result']), (task['version'], task['result']))
         self.assertEqual(kept['events'], task['events'])
         self.assertFalse(root.exists())
+        rollback(self.runtime.store, 'precision', run['candidate'], 1)
+        self.assertEqual(self.runtime.adopted(), run['baseline'])
         self.assertFalse(list(root.parent.glob('.deleting-*')))
         self.assertEqual(report.read_text(), 'keep')
 

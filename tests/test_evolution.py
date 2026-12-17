@@ -197,26 +197,27 @@ class EvolutionTests(unittest.TestCase):
         dev=run['development']
         (Path(dev['package'])/'scripts/generation/helper.py').write_text('print(2)')
         files=self.runtime.registry.get('precision').collect_development(dev)
-        result={'status':'completed','review':{'status':'passed','findings':'checked','version':version_from_hashes(hashes(files))}}
+        result={'status':'completed','improvements':[dict(title='Helper',before='Original',after='Print 2')],
+                'review':{'status':'passed','findings':'checked','version':version_from_hashes(hashes(files))}}
         self.client.session_context.return_value=[{'type':'assistant','content':[{'type':'tool','name':'Task','toolCallId':'task-1','state':{'status':'completed'}},{'type':'text','text':json.dumps(result)}]}, {'type':'idle','outcome':'succeeded'}]
         frozen = self.evo.tick(run['id'])
         self.assertEqual(frozen['state'], 'evaluating')
         self.assertEqual(frozen['trials'], [])
         return self.evo.tick(run['id'])
 
-    def test_candidate_is_immutable_child_and_meta_advisory(self):
+    def test_candidate_is_immutable_child_without_diagnostic_scores(self):
         r = self.deliver_candidate(self.create())
         self.assertEqual(len(r['trials']), 1)
         with self.runtime.store.connect() as c:
-            child = c.execute('SELECT parent,body FROM versions WHERE id=?', (r['candidate'],)).fetchone()
-            baseline = json.loads(c.execute('SELECT body FROM versions WHERE id=?', (r['baseline'],)).fetchone()[0])
+            child = c.execute('SELECT parent FROM versions WHERE id=?', (r['candidate'],)).fetchone()
+        baseline = self.runtime.store.versions.load(r['baseline'])
         self.assertEqual(child[0], r['baseline'])
-        candidate = json.loads(child[1])
+        candidate = self.runtime.store.versions.load(r['candidate'])
         self.assertNotEqual(candidate['execution_files'], baseline['execution_files'])
         self.assertEqual(dict(candidate, execution_files=baseline['execution_files']), baseline)
-        self.assertNotIn('meta_evaluation', json.loads(child[1]))
+        self.assertNotIn('meta_evaluation', candidate)
         prompt = self.client.send_prompt.call_args.args[1]
-        self.assertTrue(json.loads(child[1])['execution_files'])
+        self.assertTrue(candidate['execution_files'])
         self.assertNotIn('You plan AI reliability experiments.', prompt)
 
 
@@ -253,7 +254,7 @@ class EvolutionTests(unittest.TestCase):
         for relative in ('evolution/runner.py', 'evolution/trials.py', 'task_management/service.py',
                          'task_management/lifecycle.py', 'precision/execution/driver.py', 'precision/execution/workflow.py',
                          'task_management/sessions.py', 'task_management/analysis.py',
-                         'engines/contract.py', 'engines/acp_client.py', 'engines/models.py', 'precision/development/command_timeouts.py',
+                         'engines/contract.py', 'engines/acp_client.py', 'engines/models.py', 'precision/evaluation/verification.py',
                          f"engines/{r['engine_id']}.py"):
             self.assertTrue((snapshot / relative).is_file(), relative)
 

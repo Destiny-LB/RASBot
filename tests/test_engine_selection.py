@@ -76,7 +76,7 @@ class EngineSelectionTests(unittest.TestCase):
         engines = self.settings.public()['engines']
         self.assertEqual([(e['id'], e['available']) for e in engines],
                          [('dsh', True), ('opencode', False), ('claude', False), ('codex', False), ('antigravity', False)])
-        self.store.create('demo','running',self.store.version({'name':'test'}))
+        self.store.create('fixture','running',self.store.version({'name':'test'}))
         self.clients['opencode'].models.return_value = [{'id':'chat'}]
         self.clients['dsh'].info.side_effect = RuntimeError('offline')
         with self.assertRaisesRegex(ValueError,'当前任务'):
@@ -85,7 +85,6 @@ class EngineSelectionTests(unittest.TestCase):
 
     def test_active_evolution_task_blocks_switch_between_tasks(self):
         with self.store.connect() as c:
-            c.execute('CREATE TABLE evolution_runs(id TEXT PRIMARY KEY, body TEXT, created TEXT)')
             c.execute('INSERT INTO evolution_runs VALUES(?,?,?)',
                       ('evolution-task', json.dumps({'agent_id':'precision','state':'planned'}), 'now'))
         with self.assertRaisesRegex(ValueError,'evolution-task'):
@@ -120,7 +119,7 @@ class EngineSelectionTests(unittest.TestCase):
         self.assertEqual(settings.selected, 'opencode')
 
     def test_queued_task_blocks_switch(self):
-        self.store.create('demo','test',self.store.version({'name':'test'}))
+        self.store.create('fixture','test',self.store.version({'name':'test'}))
         with self.assertRaisesRegex(ValueError,'任务'):
             self.settings.select(self.engine,'opencode')
 
@@ -148,7 +147,7 @@ class EngineSelectionTests(unittest.TestCase):
         transport.write.assert_called_with({'id':1,'result':{'outcome':{'outcome':'cancelled'}}})
 
     def test_cross_engine_panel_reads_journal_without_contacting_engine(self):
-        task = self.store.create('demo','test',self.store.version({'name':'test'}))
+        task = self.store.create('fixture','test',self.store.version({'name':'test'}))
         dsh = DshClient(self.store.root)
         dsh.journal('sid','user',{'text':'start'})
         dsh.journal('sid','update',{'sessionUpdate':'tool_call','toolCallId':'x','title':'shell','status':'in_progress'})
@@ -165,7 +164,7 @@ class EngineSelectionTests(unittest.TestCase):
             service.panel_send(task,'unexpected')
 
     def test_cross_engine_opencode_journal(self):
-        task = self.store.create('demo','test',self.store.version({'name':'test'}))
+        task = self.store.create('fixture','test',self.store.version({'name':'test'}))
         client = OpenCodeClient(self.store.root)
         client.journal('sid', 'user', {'text':'hello'})
         self.store.transition(task, 'queued', 'task_succeeded',
@@ -188,7 +187,7 @@ class EngineSelectionTests(unittest.TestCase):
             self.assertIs(self.settings.client_for_session(client.url,'example'),client)
             self.settings.start(self.engine)
             self.assertEqual(self.settings.selected,'example')
-            task = self.store.create('demo','test',self.store.version({'name':'test'}))
+            task = self.store.create('fixture','test',self.store.version({'name':'test'}))
             self.store.transition(task,'queued','task_succeeded',
                                   {'engine_id':'example','engine_url':client.url,'session_id':'s'})
             other = SimpleNamespace(engine_id='opencode',url=client.url)

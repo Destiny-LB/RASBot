@@ -10,14 +10,13 @@ class IntegrityTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.suite = self.root / '01_generate/submission/test_suite.json'
         self.atk = self.root / '02_atk_run/atk_input/test_suite.atk.json'
-        for path in (self.suite, self.atk):
-            path.parent.mkdir(parents=True); path.write_bytes(b'[]')
+        self.atk.parent.mkdir(parents=True)
+        self.atk.write_bytes(b'[]')
         digest = hashlib.sha256(b'[]').hexdigest()
         self.task = {'id': 'test', 'domain': 'precision', 'state': 'task_succeeded', 'events': [],
                      'result': {'workspace': str(self.root), 'validation': {
-                         'passed': True, 'suite_sha256': digest, 'atk_input_sha256': digest}}}
+                         'passed': True, 'atk_input_sha256': digest}}}
 
     def test_hashes_verified_for_current_task_only(self):
         self.assertTrue(generation_integrity(self.task['result'])['verified'])

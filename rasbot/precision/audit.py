@@ -1,9 +1,8 @@
-"""Offline baseline snapshot + shadow audit. Reads SQLite without mutating scores."""
+"""Read-only audit of platform versions, task evidence and evolution decisions."""
 import argparse
 import hashlib
 import json
 import os
-import shutil
 import sqlite3
 import stat
 from datetime import datetime, timezone
@@ -12,7 +11,7 @@ from pathlib import Path
 import rasbot
 from rasbot.task_management.analysis import analyze_task
 from rasbot.core import read_task
-from rasbot.precision.execution.archive import read_manifest
+from rasbot.version_management.registry import read_body
 
 
 def package_sources(directory):
@@ -33,34 +32,21 @@ def audit_task(task, run_root, artifacts):
     workspace = Path(result['workspace']) if result.get('workspace') else None
     if workspace and (workspace.parent != run_root / 'workspace' or workspace.resolve() != workspace):
         workspace = None
-        result.pop('workspace')
+    report = analyze_task(task, run_root=run_root)
+    evidence = report['evidence']
+    hashes = evidence.get('input_hashes', {})
     inputs = {'suite': workspace / '01_generate/submission/test_suite.json' if workspace else None,
               'atk_input': workspace / '02_atk_run/atk_input/test_suite.atk.json' if workspace else None}
-    validation = {}
-    source = "workspace"
+    source = evidence['input_source']
     issue = None
-    if (result.get("evidence_archive") or {}).get("status") == "complete":
-        inputs["atk_input"] = None
-        source = "task_evidence"
-        try:
-            record = read_manifest(run_root, task)
-            executed = run_root / "evidence/executed-suite.json"
-            if not workspace or executed.resolve() != executed or record["status"] != "complete":
-                raise ValueError("任务证据路径或状态不符")
-            validation = dict(atk_input_sha256=record["files"]["executed-suite.json"])
-            if "suite_sha256" in record:
-                validation["suite_sha256"] = record["suite_sha256"]
-            inputs["atk_input"] = executed
-            result.update(verified_input=str(executed), validation=validation,
-                          agent_manifest={"protected": record["protected"]})
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            issue = str(exc)
-    report = analyze_task(task)
+    if source == 'task_evidence':
+        inputs['atk_input'] = run_root / 'evidence/executed-suite.json' if hashes.get('atk_input') else None
+        issue = '；'.join(evidence['generation_integrity']['issues']) or None
     artifacts.mkdir(parents=True)
     integrity = {}
     for name, path in inputs.items():
         present = path is not None and path.resolve() == path and path.is_file()
-        expected = validation.get(name + '_sha256')
+        expected = hashes.get(name)
         actual = None
         if present:
             raw = path.read_bytes()
@@ -68,10 +54,6 @@ def audit_task(task, run_root, artifacts):
             actual = hashlib.sha256(raw).hexdigest()
         integrity[name] = {'present_in_data_root': present, 'recorded_sha256': expected,
                            'sha256': actual, 'matches_recorded_hash': actual == expected if expected else None}
-    if workspace:
-        ledger = workspace / '01_generate/report/trigger_coverage.json'
-        if ledger.resolve() == ledger and ledger.is_file():
-            shutil.copyfile(ledger, artifacts / 'trigger_coverage.json')
     report.update(slug=task['slug'], harness=task['version'], integrity=integrity,
                   input_source=source, archive_issue=issue)
     return report
@@ -100,16 +82,27 @@ def audit(data, output):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(raw)
         hashes[relative.as_posix()] = hashlib.sha256(raw).hexdigest()
-    report = {'created': datetime.now(timezone.utc).isoformat(), 'mode': 'shadow-only',
+    report = {'created': datetime.now(timezone.utc).isoformat(), 'mode': 'read-only',
               'source_sha256': hashes, 'tasks': [], 'versions': [], 'evolution': [],
               'limits': ['No hardware execution', 'No promotion or historical score changes',
-                         'No proof of numerical coverage; runtime environment is not fully frozen']}
+                         'Runtime environment is not fully frozen']}
     c = sqlite3.connect((data / 'rasbot.db').as_uri() + '?mode=ro', uri=True)
     c.row_factory = sqlite3.Row
     try:
         c.execute('BEGIN')
-        report['versions'] = [dict(r) for r in c.execute('SELECT * FROM versions')]
+        for row in c.execute('SELECT * FROM versions'):
+            version = dict(row)
+            try:
+                body = read_body(data / 'versions', row)
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                version.update(body=None, source_error=str(exc))
+            else:
+                version['body'] = json.dumps(body, ensure_ascii=False, sort_keys=True)
+            report['versions'].append(version)
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        report['missing_tables'] = sorted({'version_adoptions', 'champions', 'evolution_runs'} - tables)
+        if 'version_adoptions' in tables:
+            report['version_adoptions'] = [dict(r) for r in c.execute('SELECT * FROM version_adoptions ORDER BY seq')]
         if 'champions' in tables: report['champions'] = [dict(r) for r in c.execute('SELECT * FROM champions')]
         if 'evolution_runs' in tables:
             for r in c.execute('SELECT body FROM evolution_runs'):
@@ -123,12 +116,18 @@ def audit(data, output):
     finally:
         c.close()
     (output / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
-    lines = ['# 离线审计：版本快照与任务诊断', '', '本报告不修改历史分数，不触发晋升。', '',
-             '|任务|Harness|规则数|重复规格数|引用问题数|用例摘要|ATK 输入摘要|','|---|---|---:|---:|---:|---|---|']
+    lines = ['# 离线审计：版本快照与任务诊断', '', '本报告不修改历史分数，不触发晋升。', '']
+    if report['missing_tables']:
+        lines += ['审计数据不完整，缺少数据表 ' + '、'.join(report['missing_tables']), '']
+    lines += ['## 版本校验', '']
+    for version in report['versions']:
+        status = '校验失败 · ' + version['source_error'] if 'source_error' in version else '校验通过'
+        lines.append(f"- `{version['id']}`　{status}")
+    lines += ['', '## 任务证据', '', '|任务|Harness|用例摘要|ATK 输入摘要|证据异常|', '|---|---|---|---|---|']
     for t in report['tasks']:
-        d=t.get('input_diversity',{});q=t['quality']
-        lines.append(f"|{t['slug']} / {t['task_id'][:8]}|{t['harness']}|{d.get('case_count','N/A')}|{d.get('duplicate_excess','N/A')}|{q.get('issue_count','N/A')}|{digest_status(t['integrity']['suite'])}|{digest_status(t['integrity']['atk_input'])}|")
-    lines += ['', '限制：规格差异不等于有效覆盖；引用一致不等于意图正确；没有硬件缺陷检出证据。']
+        issues = '；'.join(t['evidence']['generation_integrity']['issues']).replace('|', '｜') or '—'
+        lines.append(f"|{t['slug']} / {t['task_id'][:8]}|{t['harness']}|"
+                     f"{digest_status(t['integrity']['suite'])}|{digest_status(t['integrity']['atk_input'])}|{issues}|")
     (output / 'report.md').write_text('\n'.join(lines), encoding='utf-8')
     return report
 
@@ -139,4 +138,4 @@ if __name__ == '__main__':
     parser.add_argument('--output', required=True)
     args=parser.parse_args()
     r=audit(args.data,args.output)
-    print(f"Shadow audit saved: {args.output}; tasks={len(r['tasks'])}")
+    print(f"Offline audit saved: {args.output}; tasks={len(r['tasks'])}")

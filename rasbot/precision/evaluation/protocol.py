@@ -78,7 +78,7 @@ def advance(evo, run):
         result = verification.load_cell(evo.store, trial, task)
         trial["evaluation_result"] = result
         verification.verify_cell(evo, run, trial)
-        collect_cell(evo, trial, dict(task, result={**task["result"], **result}))
+        collect_cell(trial, dict(task, result={**task["result"], **result}))
         trial["evaluation"].update(state="completed", finished=now(), seconds=round(time.monotonic()-started, 3))
     except (ValueError, KeyError, TypeError, AttributeError, IndexError, FileNotFoundError, NotADirectoryError) as exc:
         return finish(evo, run, trial, exc)
@@ -107,9 +107,8 @@ def finish(evo, run, trial=None, error=None):
     return evaluation.finish(evo, run, verify=verification.verify_cell, score=score, decide=promotion.decide)
 
 
-def collect_cell(evo, trial, task):
+def collect_cell(trial, task):
     from rasbot.evolution.runner import trajectory
-    from ..development.diagnostics import diagnose
 
     trial.update(
         terminal_state=task["state"],
@@ -117,25 +116,20 @@ def collect_cell(evo, trial, task):
         observed_job_ids=task["result"].get("jobs", []),
         trajectory=trajectory(task),
     )
-    metrics = diagnose(task, evo.runtime.repo, evo.store.root / "tool-deps")
-    trial["meta_evaluation"] = metrics
+
 
 # Protocol owned by the Precision adapter. The controller supplies a frozen
 # experiment and consumes the resulting tasks and independent decision.
 states = {'native_cell', 'native_evaluation', 'native_review'}
 evaluator_modules = ('task_management/analysis.py',) + tuple(
     f'precision/{name}.py' for name in (
-        '__init__', 'agent', 'analysis', 'evaluation_policy', 'package',
-        'promotion', 'quality',
-        'benchmark/__init__', 'benchmark/catalog', 'benchmark/capability',
+        '__init__', 'agent', 'analysis', 'package', 'promotion',
+        'benchmark/__init__', 'benchmark/catalog', 'benchmark/capability', 'benchmark/scatter_defects', 'benchmark/legacy_metrics',
         'benchmark/efficiency', 'benchmark/rubric', 'benchmark/structural', 'benchmark/design', 'benchmark/independent', 'benchmark/judgment', 'benchmark/report_claims', 'benchmark/scoring',
         'evaluation/__init__', 'evaluation/protocol', 'evaluation/verification', 'evaluation/review',
         'execution/native_metrics', 'execution/tensor_outputs', 'execution/reports',
         'execution/provenance', 'execution/archive', 'benchmark/observations',
-        'development/__init__', 'development/diagnostics', 'development/risk_profile',
-        'development/traceability', 'development/sources',
-        'development/implementation', 'development/command_timeouts',
-        'development/workspace',
+        'development/__init__', 'development/sources', 'development/implementation', 'development/workspace',
         'execution/__init__', 'execution/driver', 'execution/evidence', 'execution/inputs',
         'execution/workflow',
         'hardware/__init__', 'hardware/atk_queue', 'hardware/atk_log_summary', 'hardware/environment', 'hardware/queue_probe',

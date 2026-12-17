@@ -2,7 +2,8 @@ from engine_fixture import mock_client
 import tempfile
 import unittest
 from pathlib import Path
-from rasbot.agents import AgentRegistry, DemoAgent
+from agent_fixture import StubAgent
+from rasbot.agents import AgentRegistry
 from rasbot.core import Store
 from rasbot.runtime import Runtime
 from rasbot.evolution.runner import Evolution
@@ -10,7 +11,7 @@ from rasbot.evolution.selection import Selection
 from rasbot.task_management.sessions import Service
 
 
-class FixtureAgent(DemoAgent):
+class FixtureAgent(StubAgent):
     id = 'fixture'
     name = 'Test-only reliability adapter'
     execution = True
@@ -77,7 +78,7 @@ class AgentTests(unittest.TestCase):
         for identity in ('sdc', 'resilience', 'unknown'):
             with self.assertRaises(ValueError): self.runtime.create(identity, 'task')
         with self.assertRaises(ValueError):
-            self.runtime.create('fixture', 'recovery-a', self.runtime.baseline_for('demo'))
+            self.runtime.create('fixture', 'recovery-a', self.store.version({'agent_id': 'other'}))
         self.assertNotEqual(self.runtime.adopted('fixture'), self.runtime.adopted('precision'))
 
     def test_selection_and_evolution_use_adapter_contract(self):
@@ -96,7 +97,7 @@ class AgentTests(unittest.TestCase):
         self.assertFalse(any('no-precision-repo' in p for p in run['assets']))
         snapshot = Path(run['root']) / 'evaluator-snapshot'
         self.assertTrue((snapshot / 'engines/models.py').is_file())
-        self.assertFalse((snapshot / 'precision/development/command_timeouts.py').exists())
+        self.assertFalse((snapshot / 'precision/evaluation/verification.py').exists())
 
     def test_custom_evaluator_and_adoption_are_not_precision_scoped(self):
         source = self.runtime.create('fixture', 'recovery-a')
@@ -115,9 +116,8 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(run['state'], 'promoted')
         self.assertEqual(self.runtime.adopted('fixture'), candidate)
         self.assertEqual(self.runtime.adopted('precision'), self.runtime.baseline_for('precision'))
-        self.assertIsNone(run['previous_champion'])
-        evolution.rollback(run['id'])
-        self.assertIsNone(self.runtime.champion('fixture'))
+        from rasbot.version_management.adoption import rollback
+        rollback(self.store, 'fixture', candidate, 1)
         self.assertEqual(self.runtime.adopted('fixture'), run['baseline'])
 
     def test_invalid_registry_identity_rejected(self):

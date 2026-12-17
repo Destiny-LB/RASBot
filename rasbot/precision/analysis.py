@@ -1,32 +1,33 @@
-"""Analyze precision evidence and case traceability."""
-import hashlib
-import json
-from pathlib import Path
-from .quality import diversity
-from .execution.evidence import task_evidence
-
-from .development.traceability import VERSION, traceability
+"""Read execution evidence without re-evaluating the Harness generation strategy."""
+from .execution.archive import read_manifest
+from .execution.evidence import generation_integrity, input_integrity, task_evidence
 
 
-def analyze(task, report, repo, dependencies):
+def analyze(task, report, run_root=None):
+    result = task['result']
     if task['state'] in ('validation_failed', 'execution_failed'):
-        result = task['result']
         reason = result.get('delivery_reason') or result.get('error')
         if reason:
             report['diagnosis']['validation_reason'] = reason
-    report['evidence'] = task_evidence(task)
-    from .development.diagnostics import diagnose
-    report['meta_evaluation'] = diagnose(task, repo, dependencies)
-    workspace = task['result'].get('workspace')
-    if not workspace:
-        report['quality'] = {'status': 'unavailable'}; return report
-    root = Path(workspace)
-    paths = [root / '01_generate/submission/test_suite.json', root / '01_generate/report/trigger_coverage.json']
-    try:
-        raw = [p.read_bytes() for p in paths]
-        report['quality'] = traceability(*[json.loads(b) for b in raw])
-        report['input_diversity'] = diversity(json.loads(raw[0]))
-        report['quality']['artifact_sha256'] = [hashlib.sha256(b).hexdigest() for b in raw]
-    except (OSError, ValueError, TypeError):
-        report['quality'] = {'version': VERSION, 'status': 'unavailable_or_invalid'}
+    evidence = report['evidence'] = task_evidence(task)
+    stamp = result.get('evidence_archive') or {}
+    if stamp.get('status') == 'complete':
+        evidence['input_source'] = 'task_evidence'
+        try:
+            if run_root is None:
+                raise ValueError('缺少任务证据目录')
+            record = read_manifest(run_root, task)
+            if record['status'] != 'complete':
+                raise ValueError('任务证据归档不完整')
+            executed = run_root / 'evidence' / 'executed-suite.json'
+            expected = record['files'][executed.name]
+            integrity = input_integrity(executed, expected)
+            evidence['input_hashes'] = dict(atk_input=expected, suite=record.get('suite_sha256'))
+        except (OSError, TypeError, KeyError, ValueError) as exc:
+            integrity = dict(status='invalid', verified=False, issues=[str(exc)])
+    else:
+        evidence['input_source'] = 'task_evidence' if result.get('verified_input') else 'workspace'
+        integrity = generation_integrity(result, run_root)
+        evidence['input_hashes'] = dict(atk_input=result.get('validation', {}).get('atk_input_sha256'))
+    evidence['generation_integrity'] = integrity
     return report

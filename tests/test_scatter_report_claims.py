@@ -42,8 +42,7 @@ class ScatterReportTests(unittest.TestCase):
             target.write_text(json.dumps(value))
         self.md.write_text(self.text, encoding='utf8')
         store = MagicMock(root=self.store_root)
-        store.connect.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = [
-            json.dumps(dict(execution_files={}))]
+        store.versions.load.return_value = dict(execution_files={})
         run = dict(workspace=str(self.root), execution_directory=str(fixed), fixed_inputs=str(fixed), harness='v',
                    jobs=['formal'], queue_route={}, remote_workspace='/work')
         trial = dict(slug=slug, task_id='trial')
@@ -66,7 +65,7 @@ class ScatterReportTests(unittest.TestCase):
         store.get.return_value = dict(result=result, version='v')
         verify_cell(SimpleNamespace(store=store), dict(candidate='v'), trial)
         obs = measure('scatteradd',trial)
-        self.assertEqual(capability.score(obs,dict(kind='known_defect',mandatory=True))['discovery'], 50)
+        self.assertEqual(capability.score(obs,dict(kind='known_defect',mandatory=True))['discovery'], 25)
         Path(trial['report_path']).write_text('{}')
         with self.assertRaisesRegex(ValueError, '指纹'):
             verify_cell(SimpleNamespace(store=store), dict(candidate='v'), trial)

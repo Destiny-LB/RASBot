@@ -3,15 +3,15 @@ import json
 from pathlib import Path
 from rasbot.core import now
 from rasbot.source_package import hashes
+from rasbot.version_management.registry import validate_improvements
 from .requests import submit, confirmed
 from .development_workspace import prepare
 from .roles import goal_prompt
 
 
 def start(evo, run):
-    with evo.store.connect() as c:
-        body = json.loads(c.execute('SELECT body FROM versions WHERE id=?', (run['baseline'],)).fetchone()[0])
     try:
+        body = evo.store.versions.load(run['baseline'])
         return prepare(evo, run, body)
     except (OSError, ValueError, RuntimeError) as error:
         return fail(evo, run, '工作区准备失败：' + str(error))
@@ -38,7 +38,8 @@ def prompt(evo, run):
         '诊断来自选定的历史运行，version 是当时的实际版本；matches_development_baseline 为 false 时须对照当前源码核实问题是否仍存在，不能将历史失败直接归因于当前版本。\n' +
         adapter.development_prompt(dev) + '\n诊断材料：' + json.dumps(run['evidence'], ensure_ascii=False) +
         '\n交付反馈：' + json.dumps(dev.get('delivery_feedback'), ensure_ascii=False) +
-        '\n最终只返回 JSON：{"status":"completed|blocked","review":{"status":"passed|blocked","findings":"检查依据、结果及未验证项","version":"版本工具输出"}}。受阻时可只返回 status=blocked 和 findings。')
+        '\n按实际改动归纳 improvements，每项描述相对基线的变化。数量按需，不预测评测效果。'
+        '最终只返回 JSON：{"status":"completed|blocked","improvements":[{"title":"改进项","before":"改进前","after":"改进后"}],"review":{"status":"passed|blocked","findings":"检查依据、结果及未验证项","version":"版本工具输出"}}。受阻时可只返回 status=blocked 和 findings。')
 
 
 
@@ -179,7 +180,7 @@ def advance(evo, run):
             text = ('平台基础验收未通过，请在当前会话中组织开发器修复、检查器复核并重新交付。'
                     '继续使用已有智能体和本轮目标；具体分工由你安排。'
                     '受保护材料必须恢复原样，不能更改验收标准或更新保护指纹。'
-                    '平台未运行业务测试。仍按原 JSON 契约返回检查依据、未验证项和版本工具输出。'
+                    '平台未运行业务测试。仍按原 JSON 契约返回 improvements、检查依据、未验证项和版本工具输出。'
                     '\n具体问题：' + dev['delivery_feedback'])
         else:
             text = prompt(evo, run)
@@ -209,14 +210,15 @@ def advance(evo, run):
         file_hashes = hashes(files)
         dev['source_changes'] = adapter.observe_development(dev, file_hashes)
         delivery = validate_delivery(dev['last_report'], version_from_hashes(file_hashes))
+        if dev['source_changes']['paths']:
+            delivery['improvements'] = validate_improvements(delivery.get('improvements'))
     except (ValueError, OSError, TypeError) as error:
         dev['delivery_feedback'] = str(error)
         dev['rejected_context_digest'] = context_digest(context)
         dev['status'] = 'ready'
         run['state'] = 'development_feedback_ready'
         return evo.save(run, '平台基础验收未通过，自动反馈原引擎：' + str(error))
-    with evo.store.connect() as c:
-        parent = json.loads(c.execute('SELECT body FROM versions WHERE id=?', (run['baseline'],)).fetchone()[0])
+    parent = evo.store.versions.load(run['baseline'])
     if files == parent['execution_files']:
         run.update(state='rejected', reason='未形成新候选', finished=now())
         return evo.save(run)

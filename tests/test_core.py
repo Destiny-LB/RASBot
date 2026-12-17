@@ -1,3 +1,4 @@
+from agent_fixture import StubAgent
 from engine_fixture import mock_client
 from rasbot.precision.execution.workflow import PrecisionWorkflows
 from rasbot.precision.execution.workflow import create_workflow
@@ -20,14 +21,15 @@ class CoreTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.store = Store(self.temp.name)
         self.runtime = Runtime(self.store, Path(self.temp.name) / 'missing')
+        self.runtime.registry.register(StubAgent())
 
-    def test_demo_persists_and_replay_does_not_duplicate(self):
-        identity = self.runtime.create('demo', 'test')
+    def test_task_persists_and_replay_does_not_duplicate(self):
+        identity = self.runtime.create(StubAgent.id, 'test')
         first = self.runtime.advance(identity)
-        second = Runtime(Store(self.temp.name)).advance(identity)
+        second = Runtime(Store(self.temp.name), registry=self.runtime.registry).advance(identity)
         self.assertEqual(first, second)
         self.assertEqual(first['state'], 'task_succeeded')
-        self.assertTrue(first['result']['synthetic'])
+        self.assertEqual(first['result']['slug'], 'test')
         self.assertEqual(len(first['events']), 3)
 
     def test_precision_driver_cannot_read_or_stop_another_agents_workflow(self):
@@ -43,8 +45,8 @@ class CoreTests(unittest.TestCase):
 
     def test_preparation_failure_is_terminal_and_has_public_failed_state(self):
         from unittest.mock import patch
-        identity = self.runtime.create('demo', 'test')
-        agent = self.runtime.registry.get('demo')
+        identity = self.runtime.create(StubAgent.id, 'test')
+        agent = self.runtime.registry.get(StubAgent.id)
         with patch.object(agent, 'prepare', side_effect=ValueError('workspace unavailable')):
             task = self.runtime.advance(identity)
         self.assertEqual(task['state'], 'preparation_failed')
@@ -56,7 +58,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(self.store.delete_task(identity)['deleted'], identity)
 
     def test_unregistered_task_state_cannot_enter_storage_or_timeline(self):
-        identity = self.runtime.create('demo', 'test')
+        identity = self.runtime.create(StubAgent.id, 'test')
         with self.assertRaisesRegex(ValueError, 'Unregistered task state'):
             self.store.transition(identity, 'queued', 'agent_specific_phase', {})
         task = self.store.get(identity)
@@ -82,7 +84,7 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM versions").fetchone()[0], 0)
 
     def test_claim_is_exclusive(self):
-        identity = self.runtime.create('demo', 'test')
+        identity = self.runtime.create(StubAgent.id, 'test')
         self.assertTrue(self.store.transition(identity, 'queued', 'preparing', {}))
         self.assertFalse(self.store.transition(identity, 'queued', 'preparing', {}))
 
@@ -107,7 +109,7 @@ class CoreTests(unittest.TestCase):
                 self.assertIsNone(c.execute(f"SELECT 1 FROM {table} WHERE {key}=?", (task,)).fetchone())
 
     def finished_task_with_report(self):
-        task = self.runtime.create('demo', 'sample')
+        task = self.runtime.create(StubAgent.id, 'sample')
         self.store.transition(task, 'queued', 'task_succeeded', {})
         directory = self.store.root / 'runs' / task
         directory.mkdir(parents=True, exist_ok=True)
@@ -162,7 +164,7 @@ class CoreTests(unittest.TestCase):
         import psutil
         from rasbot.engines.codex import CodexClient
 
-        task = self.runtime.create('demo', 'sample')
+        task = self.runtime.create(StubAgent.id, 'sample')
         directory = self.store.root / 'runs' / task / 'execution'
         directory.mkdir(parents=True)
         sibling = self.store.root / 'runs' / 'other'
@@ -193,7 +195,7 @@ class CoreTests(unittest.TestCase):
 
     def test_delete_task_retries_session_cleanup_before_removing_records(self):
         from unittest.mock import Mock
-        task = self.runtime.create('demo', 'sample')
+        task = self.runtime.create(StubAgent.id, 'sample')
         client = mock_client()
         self.store.transition(task, 'queued', 'task_succeeded', {'session_id':'ses_test','engine_url':client.url,'engine_id':client.engine_id})
         other = mock_client(client.url)
@@ -209,10 +211,10 @@ class CoreTests(unittest.TestCase):
         client.close_session.assert_called_with('ses_test')
 
     def test_version_lineage_does_not_mutate_baseline(self):
-        parent = self.runtime.baseline_for('demo')
+        parent = self.runtime.baseline_for(StubAgent.id)
         child = self.store.version({'instructions': 'new'}, parent)
-        identity = self.runtime.create('demo', 'test')
-        self.assertEqual(self.store.get(identity)['version'], self.runtime.adopted('demo'))
+        identity = self.runtime.create(StubAgent.id, 'test')
+        self.assertEqual(self.store.get(identity)['version'], self.runtime.adopted(StubAgent.id))
         self.assertNotEqual(child, parent)
         with self.assertRaises(ValueError):
             self.store.version({}, 'missing')

@@ -19,7 +19,7 @@ class ProvenanceTests(unittest.TestCase):
                                            ("other", "completed", "/task-2")):
                 (root / status / (job + ".json")).write_text(json.dumps(dict(
                     job_id=job, status=status, workspace=workspace, submitted_at="2026-12-04T01:00:00",
-                    started_at="2026-12-04T10:00:00+08:00")))
+                    started_at="2026-12-04T10:00:00+08:00", retry_count=1)))
             route = dict(root="/queue", queue_role="npu", server="server")
             def query(cmd, script):
                 return json.dumps(workspace_receipts(root, "/task")).encode()
@@ -33,6 +33,9 @@ class ProvenanceTests(unittest.TestCase):
                 self.assertFalse((root/"receipt-other.json").exists())
                 self.assertNotIn("raw", source["jobs"][0])
                 timing = source["jobs"][0]["timing"]
+                self.assertEqual(set(timing), {"retry_count", "failure_origin",
+                                               "submitted_at", "started_at", "finished_at"})
+                self.assertEqual(timing["retry_count"], 1)
                 self.assertEqual(timing["submitted_at"], datetime(2026, 12, 4, 1).astimezone(timezone.utc).isoformat())
                 self.assertEqual(timing["started_at"], "2026-12-04T02:00:00+00:00")
                 self.assertIsNone(timing["finished_at"])

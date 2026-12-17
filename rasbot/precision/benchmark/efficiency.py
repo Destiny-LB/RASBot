@@ -1,10 +1,11 @@
-"""Effective task duration, resource usage and credited efficiency gain."""
+"""Effective task duration and credited efficiency gain."""
 from datetime import datetime, timedelta
 from math import copysign
 
 
 EFFICIENCY_DEADBAND = 3
-EFFICIENCY_GAIN_CAP = 20
+EFFICIENCY_LINEAR_LIMIT = 10
+EFFICIENCY_GAIN_CAP = 2 * EFFICIENCY_LINEAR_LIMIT
 
 
 def timestamp(value):
@@ -14,8 +15,15 @@ def timestamp(value):
     return stamp
 
 
-def task_duration(jobs, task_timing, missing_receipts=False):
-    result = dict(elapsed_seconds=None, deducted_queue_seconds=None, effective_seconds=None)
+def task_duration(jobs, task_timing=None, observed_job_ids=()):
+    missing_receipts = set(observed_job_ids).difference(job.get('job_id') for job in jobs)
+    issue = None if jobs else '缺少作业回执'
+    if missing_receipts:
+        issue = '本任务记录的作业缺少对应队列回执'
+    if any(job.get('status') not in ('completed', 'failed')
+           or (job.get('timing') or {}).get('failure_origin') == 'external' for job in jobs):
+        issue = '作业未结束或受外部故障影响'
+    result = dict(job_issue=issue, elapsed_seconds=None, deducted_queue_seconds=None, effective_seconds=None)
     try:
         begin = timestamp(task_timing['preparation_started_at'])
         end = timestamp(task_timing['delivery_checked_at'])
@@ -67,51 +75,13 @@ def task_duration(jobs, task_timing, missing_receipts=False):
     return result
 
 
-def usage(jobs, task_timing=None, observed_job_ids=()):
-    hours = 0.0
-    retries = 0
-    cards_known = bool(jobs)
-    job_issue = None if jobs else '缺少作业回执'
-    missing = set(observed_job_ids).difference(job.get('job_id') for job in jobs)
-    if missing:
-        job_issue = '本任务记录的作业缺少对应队列回执'
-    retry_known = bool(jobs)
-    for job in jobs:
-        timing = job.get('timing') or {}
-        if job.get('status') not in ('completed', 'failed') or timing.get('failure_origin') == 'external':
-            job_issue = '作业未结束或受外部故障影响'
-        try:
-            start = datetime.fromisoformat(timing['started_at'])
-            end = datetime.fromisoformat(timing['finished_at'])
-            seconds = (end - start).total_seconds()
-            cards = timing.get('device_ids')
-            if cards is None and timing.get('device_id') is not None:
-                cards = [timing['device_id']]
-            if (seconds <= 0
-                    or not isinstance(cards, list) or not cards
-                    or any(type(i) is not int or i < 0 for i in cards)
-                    or len(cards) != len(set(cards)) or timing.get('retry_count')):
-                cards_known = False
-            else:
-                hours += seconds * len(cards) / 3600
-        except (ValueError, TypeError, KeyError):
-            cards_known = False
-        count = timing.get('harness_retry_count')
-        if type(count) is int and count >= 0:
-            retries += count
-        else:
-            retry_known = False
-    return dict(card_hours=hours if cards_known and not job_issue and hours > 0 else None, job_issue=job_issue,
-                retries=retries if retry_known else None, **task_duration(jobs, task_timing, bool(missing)))
-
-
 def task_efficiency(pair):
     baseline, candidate = pair['baseline'], pair['candidate']
-    result = dict(e=None, efficiency_delta=None, efficiency_reason=None, efficiency_status='measured')
+    result = dict(e=None, efficiency_reason=None, efficiency_status='measured')
     if baseline.get('shared_inputs_sha256') != candidate.get('shared_inputs_sha256'):
         result.update(efficiency_status='different_inputs', efficiency_reason='共享执行资产不同')
         return result
-    if not all(arm.get('valid_comparisons') for arm in (baseline, candidate)):
+    if not all(arm.get('case_count') for arm in (baseline, candidate)):
         result.update(efficiency_status='missing_comparison', efficiency_reason='算子任务缺少有效比较')
         return result
 
@@ -122,15 +92,17 @@ def task_efficiency(pair):
     if not all(arm.get('effective_seconds') for arm in (baseline, candidate)):
         result.update(efficiency_status='missing_timing', efficiency_reason='任务有效耗时不完整')
         return result
-    ratio = 100 * baseline['effective_seconds'] / candidate['effective_seconds']
-    result.update(e=ratio, efficiency_delta=ratio - 100)
+    result['e'] = 100 * baseline['effective_seconds'] / candidate['effective_seconds']
     return result
 
 
 def credited_gain(delta):
-    """Deduct the deadband once from the mean delta, then cap its magnitude."""
+    """Apply the deadband once to the mean delta and taper both gains and losses."""
     # Remove roundoff at the inclusive boundary of the duration ratios.
     excess = round(abs(delta) - EFFICIENCY_DEADBAND, 12)
     if excess <= 0:
         return 0.0
-    return copysign(min(EFFICIENCY_GAIN_CAP, excess), delta)
+    if excess <= EFFICIENCY_LINEAR_LIMIT:
+        return copysign(excess, delta)
+    # At x = 10, 20 - 100/x joins the linear branch with the same slope.
+    return copysign(EFFICIENCY_GAIN_CAP - EFFICIENCY_LINEAR_LIMIT ** 2 / excess, delta)

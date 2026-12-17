@@ -29,26 +29,6 @@ def _git_names(stream):
         raise ValueError("Incomplete git ls-files output")
 
 
-def version_source_paths(store, version):
-    """Paths owned by this version lineage, including files removed by descendants."""
-    paths, seen = set(), set()
-    with store.connect() as db:
-        while version is not None:
-            if version in seen:
-                raise ValueError("Cyclic execution version ancestry")
-            seen.add(version)
-            row = db.execute("SELECT parent, body FROM versions WHERE id=?", (version,)).fetchone()
-            if row is None:
-                raise ValueError("Missing execution version ancestor: " + version)
-            files = json.loads(row[1]).get('execution_files', {})
-            from rasbot.source_package import safe_path
-            if not isinstance(files, dict) or any(not safe_path(name) for name in files):
-                raise ValueError("Invalid execution version source paths")
-            paths.update(files)
-            version = row[0]
-    return paths
-
-
 def adopted_execution_tree(repo, root, files, slug, fixed_root=None, *, source_paths=()):
     from rasbot.source_package import materialize
     from ..package import validate_files
@@ -434,12 +414,10 @@ def tick(driver, run):
         bound = task['result'].get('engine_id')
         if bound and bound != client.engine_id:
             raise ValueError('无法连接任务绑定的执行引擎')
-        with driver.store.connect() as c:
-            row = c.execute("SELECT body FROM versions WHERE id=?", (task["version"],)).fetchone()
-        body = json.loads(row[0])
+        body = driver.store.versions.load(task["version"])
         fixed_root = Path(run["fixed_inputs"]) if run.get("fixed_inputs") else None
         repo = adopted_execution_tree(repo, Path(run["root"]) / "execution", body["execution_files"], trial["slug"], fixed_root,
-                                      source_paths=version_source_paths(driver.store, task["version"]))
+                                      source_paths=driver.store.versions.source_paths(task["version"]))
         run["execution_directory"] = str(repo)
         if not fixed_root:
             try:

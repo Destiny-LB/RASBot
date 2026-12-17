@@ -23,8 +23,10 @@ def write_history_index(store, run, path):
             prior = json.loads(row['body'])
             dev = prior.get('development') or {}
             changes = dev.get('source_changes') or {}
-            rollback = next((event for event in reversed(prior.get('timeline') or [])
-                             if str(event.get('event', '')).startswith('rolled back to ')), None)
+            event = connection.execute(
+                'SELECT created,version FROM version_adoptions WHERE run_id=? AND reverts IS NOT NULL',
+                (prior['id'],)).fetchone()
+            rollback = {'time': event['created'], 'version': event['version']} if event else None
             entry = {
                 'run_id': prior['id'], 'goal': prior.get('evolution_goal'),
                 'baseline': prior.get('baseline'), 'candidate': prior.get('candidate'),

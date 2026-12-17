@@ -31,7 +31,7 @@ python -m pip install -r requirements-tools.txt --target .rasbot/tool-deps
 python -m rasbot serve --repo ..\PrecisionTesting-main --port 8765
 ```
 
-打开 [本地工作台](http://127.0.0.1:8765)。任务、报告和演进记录默认保存在 `.rasbot/`。
+打开 [本地工作台](http://127.0.0.1:8765)。任务、报告和演进记录默认保存在 `.rasbot/`。版本源码、摘要和晋升成绩单保存在 `.rasbot/versions/`。备份时请一并保存数据库和版本目录。
 
 ## 运行精度测试
 
@@ -54,7 +54,7 @@ python -m rasbot serve --repo ..\PrecisionTesting-main --port 8765
 
 在「自主演进 → 演进记录」中可查看[评分与晋升依据](docs/evaluation.md)。候选满足采用条件时，结果为「已晋升」。触发晋升红线或确认综合增益不为正时，结果为「未晋升」。证据不足以判断时，结果为「无结论」。
 
-**版本采用与回滚。** 候选晋升后，新建普通任务使用该版本，下一次演进也以它为基线。可在「版本观测」查看版本谱系、源码差异和采用状态。当前采用的晋升版本可通过[回滚接口](docs/evolution.md#持久化接口与恢复)恢复到晋升前的版本。晋升和回滚均不改变已有任务的版本绑定，也不会覆盖本地 PrecisionTesting 仓库。
+**版本采用与回滚。** 候选晋升后，新建普通任务使用该版本，下一次演进也以它为基线。在「版本管理」可查看改进摘要、源码差异、采用历史和晋升成绩单。当前 Agent 的普通任务和演进任务全部结束后，可按采用历史逐次[回滚](docs/evolution.md#持久化接口与恢复)。晋升和回滚均不改变已有任务的版本绑定，也不会覆盖本地 PrecisionTesting 仓库。
 
 ## 开发与文档
 

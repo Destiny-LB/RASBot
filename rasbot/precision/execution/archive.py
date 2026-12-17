@@ -43,9 +43,7 @@ def shared_inputs(store, run, slug):
         if (path.resolve() != path or digest(path) != expected
                 or (frozen and digest(frozen / name) != expected)):
             raise ValueError("Fixed execution source changed: " + name)
-    with store.connect() as conn:
-        row = conn.execute("SELECT body FROM versions WHERE id=?", (run["harness"],)).fetchone()
-    if snapshot(execution) != json.loads(row[0])["execution_files"]:
+    if snapshot(execution) != store.versions.load(run["harness"])["execution_files"]:
         raise ValueError("Versioned execution files changed during task")
     return json.dumps(fixed, sort_keys=True).encode(), protected_digest((frozen or execution) / "tasks" / slug)
 
@@ -161,6 +159,8 @@ def collect_files(store, run, record, artifacts):
         # Blind review needs the same device-side violation evidence for every operator.
         raw = queue.execute(evidence_command(output), Path(native_metrics.__file__).read_bytes())
         (artifacts / f'metrics-{job}.json').write_bytes(raw)
+        if scatter:
+            record['suite_jobs'][job]['overflow_checked'] = True
     (artifacts / "executed-suite.json").write_text(json.dumps(suites_by_job, ensure_ascii=False), encoding="utf8")
     if not bundle["source_sha256"]:
         raise ValueError("缺少原始报告 03_report/analysis.json 或 Markdown、HTML 主报告")

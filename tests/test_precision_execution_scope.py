@@ -69,8 +69,7 @@ class ScopeTests(unittest.TestCase):
   import json
   version=self.version({'scripts/create_workspace.py':PREP+"(w/'origin').write_text('proposed')\n",
                         'prompts/prompt_template.md':'PROPOSED TEMPLATE'})
-  with self.runtime.store.connect() as db:
-   body=json.loads(db.execute('SELECT body FROM versions WHERE id=?',(version,)).fetchone()[0])
+  body=self.runtime.store.versions.load(version)
   agent = self.runtime.registry.get('precision')
   dev = agent.prepare_development(self.runtime, {}, self.root/'dev', body)
   self.assertNotIn('workspace',dev)

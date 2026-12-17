@@ -1,17 +1,12 @@
 """Creation, version binding and idempotent task registration."""
 
-import json
 
 
 def resolve_task(runtime, agent, slug, version):
     if agent.execution and (slug not in agent.catalog() or not agent.eligible(slug)):
         raise ValueError('Select a task from this Agent catalog')
     chosen = version or runtime.adopted(agent.id)
-    with runtime.store.connect() as c:
-        row = c.execute('SELECT body FROM versions WHERE id=?', (chosen,)).fetchone()
-    if not row:
-        raise ValueError('Unknown Harness version')
-    body = json.loads(row[0])
+    body = runtime.store.versions.load(chosen)
     if body.get('agent_id') != agent.id:
         raise ValueError('Harness version belongs to a different Agent')
     return chosen, body

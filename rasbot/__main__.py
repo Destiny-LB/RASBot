@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
 from .core import Store
 from .runtime import Runtime
-from .task_management.states import public_run, public_task_record, public_trial
+from .task_management.states import public_run, public_task_record
 
 
 class InstanceAlreadyRunning(RuntimeError):
@@ -38,7 +38,12 @@ def instance_lock(root):
 
 
 def serve(runtime, port):
-    with instance_lock(runtime.store.root), ThreadingHTTPServer(('127.0.0.1', port), BaseHTTPRequestHandler) as server:
+    with instance_lock(runtime.store.root):
+        serve_locked(runtime, port)
+
+
+def serve_locked(runtime, port):
+    with ThreadingHTTPServer(('127.0.0.1', port), BaseHTTPRequestHandler) as server:
         _serve(runtime, server)
 
 
@@ -189,6 +194,7 @@ def _serve(runtime, server):
                         summaries.update(driver.presentation_summary())
                 snapshot['tasks'] = [{**runtime.describe(t), **summaries.get(t['id'], {})}
                                      for t in snapshot['tasks']]
+                snapshot['versions'] = [v for v in snapshot['versions'] if v['agent_id'] in runtime.registry.adapters]
                 self.reply({**snapshot, 'agents': runtime.registry.public()})
             elif path.startswith('/api/agents/') and path.endswith('/tasks'):
                 try:
@@ -206,7 +212,8 @@ def _serve(runtime, server):
             elif path == '/api/evolution':
                 try:
                     query = parse_qs(urlparse(self.path).query)
-                    result = evolution.page(int(query.get('page', ['1'])[0]), int(query.get('page_size', ['5'])[0]))
+                    result = evolution.page(int(query.get('page', ['1'])[0]), int(query.get('page_size', ['5'])[0]),
+                                            run_id=query.get('run_id', [None])[0])
                 except ValueError as e:
                     return self.reply({'error': str(e)}, 400)
                 from .precision.promotion_evidence import paired_evidence_issue
@@ -229,23 +236,27 @@ def _serve(runtime, server):
                 from .task_management.analysis import analyze_task
                 try:
                     identity = parse_qs(urlparse(self.path).query).get('task_id', [''])[0]
-                    report = analyze_task(runtime.store.get(identity), runtime.repo, runtime.store.root / 'tool-deps',
-                                          registry=runtime.registry)
+                    task = runtime.store.get(identity)
+                    report = analyze_task(task, registry=runtime.registry,
+                                          run_root=runtime.store.root / 'runs' / task['id'])
                     self.reply(report)
                 except ValueError as e:
                     self.reply({'error': str(e)}, 400)
+            elif path == '/api/versions/scorecard':
+                from .version_management.adoption import scorecard
+                try:
+                    seq = int(parse_qs(urlparse(self.path).query).get('promotion_id', [''])[0])
+                    with runtime.store.connect() as db:
+                        self.reply(scorecard(runtime.store.versions, db, seq))
+                except (OSError, ValueError, OverflowError) as error:
+                    self.reply({'error': str(error)}, 400)
             elif path == '/api/versions':
-                from .evolution.version_history import version_history
+                from .version_management.audit import version_history
                 adopted = {a.id: runtime.adopted(a.id) for a in runtime.registry.adapters.values()}
-                versions = version_history(runtime.store, adopted, evolution.list())
+                versions = version_history(runtime.store, adopted)
                 versions = [v for v in versions if v['agent_id'] in runtime.registry.adapters]
                 for version in versions:
-                    adapter = runtime.registry.get(version['agent_id'])
-                    version['agent_name'] = adapter.name
-                    for evaluation in version['evaluations']:
-                        evaluation['trials'] = [public_trial(t) for t in evaluation['trials']]
-                        for trial in evaluation['trials']:
-                            trial['title'] = adapter.title(trial['slug'])
+                    version['agent_name'] = runtime.registry.get(version['agent_id']).name
                 self.reply({'versions': versions})
             elif path == '/api/engine':
                 try:
@@ -318,8 +329,9 @@ def _serve(runtime, server):
                     result = evolution.delete_record(data['id'])
                 elif path == '/api/evolution/cancel':
                     result = evolution.cancel(data['id'])
-                elif path == '/api/evolution/rollback':
-                    result = evolution.rollback(data['id'])
+                elif path == '/api/versions/rollback':
+                    from .version_management.adoption import rollback
+                    result = rollback(runtime.store, data['agent_id'], data['version'], data['promotion_id'])
                 elif path == '/api/settings/model':
                     from .engines.models import save_model
                     if data.get('engine_id', settings.selected) != settings.selected:
@@ -346,7 +358,7 @@ def _serve(runtime, server):
                     return self.reply({'error': 'Not found'}, 404)
                 if path in ('/api/tasks/stop', '/api/advance', '/api/panel/view'):
                     result = public_task_record(result)
-                elif path in ('/api/evolution/start', '/api/evolution/tick', '/api/evolution/cancel', '/api/evolution/rollback'):
+                elif path in ('/api/evolution/start', '/api/evolution/tick', '/api/evolution/cancel'):
                     result = public_run(result)
                 self.reply(result)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -375,20 +387,19 @@ def _serve(runtime, server):
 
 def main():
     parser = argparse.ArgumentParser(description='RASBot local reliability workbench')
-    parser.add_argument('command', choices=['serve', 'demo'], nargs='?', default='serve')
+    parser.add_argument('command', choices=['serve'], nargs='?', default='serve')
     parser.add_argument('--data', default='.rasbot')
     parser.add_argument('--repo', default=None)
     parser.add_argument('--port', type=int, default=8765)
     args = parser.parse_args()
-    runtime = Runtime(Store(args.data), args.repo)
-    if args.command == 'demo':
-        identity = runtime.create('demo', 'lifecycle')
-        print(json.dumps(runtime.advance(identity), ensure_ascii=False, indent=2))
-    else:
-        try:
-            serve(runtime, args.port)
-        except InstanceAlreadyRunning as error:
-            parser.exit(1, f'{error}\n')
+    try:
+        root = Path(args.data).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        # Acquire ownership before initializing the store.
+        with instance_lock(root):
+            serve_locked(Runtime(Store(root), args.repo), args.port)
+    except InstanceAlreadyRunning as error:
+        parser.exit(1, f'{error}\n')
 
 
 if __name__ == '__main__':

@@ -35,7 +35,7 @@ def score(op, cases, failed=(), outputs=None, task=None):
     samples = {i: [dict(row=row, job='run', passed=i not in failed, output=(outputs or {}).get(i, {}))]
                for i, row in rows.items()}
     obs = dict(rows=rows, passed=set(rows)-set(failed), failed=set(failed), samples=samples,
-               flags=set(failed), verdict='fault' if failed else 'pass', agreement=1,
+               flags=set(failed), verdict='fault' if failed else 'pass',
                counts={}, reported_unfinished=False, reading=dict(truth=40, analysis=40, evidence=20))
     return capability.score(obs, task or task_for(op))
 
@@ -72,7 +72,7 @@ class IndependentScores(unittest.TestCase):
     def test_unverifiable_comparisons_and_missing_rubric_do_not_get_credit(self):
         row = dict(id=17, inputs=scan([256], 0, 'fp16'))
         obs = dict(rows={17: row}, passed=set(), failed=set(), flags=set(), verdict='pass',
-                   counts={}, reported_unfinished=True, agreement=1, samples={})
+                   counts={}, reported_unfinished=True, samples={})
         task = task_for('Cumsum')
         result = capability.score(obs, task)
         self.assertIsNone(result['score'])

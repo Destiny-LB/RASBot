@@ -58,14 +58,23 @@ def violations(raw):
         for entry in entries:
             if not isinstance(entry, dict) or entry.get('result') is not False:
                 continue
+            error = str(entry.get('error_info') or '')
+            if re.search(r'\bgolden=normal,\s*benchmark=normal,\s*npu=(?:positive_|negative_)?inf\b', error, re.I):
+                yield dict(metric='finite_reference_overflow')
+            indicators = entry.get('new_benchmark_indicate') or {}
             for metric, actual, limit in re.findall(
-                    r'([\w]+)\(([+\-\d.eE]+)\)超过阈值\(([+\-\d.eE]+)\)', str(entry.get('error_info') or '')):
+                    r'([\w]+)\(([+\-\d.eE]+)\)超过阈值\(([+\-\d.eE]+)\)', error):
                 try:
                     value, threshold = float(actual), float(limit)
                 except ValueError:
                     continue
                 if math.isfinite(value) and math.isfinite(threshold) and value > threshold:
-                    yield dict(metric=metric, value=value, threshold=threshold)
+                    reading = dict(metric=metric, value=value, threshold=threshold)
+                    if metric == '均方根误差比例' and isinstance(indicators, dict):
+                        rmse = indicators.get('Actual_均方根误差')
+                        if type(rmse) in (float, int) and math.isfinite(rmse) and rmse >= 0:
+                            reading['actual_rmse'] = rmse
+                    yield reading
 
 
 def collect(root):

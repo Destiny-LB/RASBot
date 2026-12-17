@@ -3,7 +3,7 @@ import json
 import re
 from collections import defaultdict
 from pathlib import Path
-from . import report_claims
+from . import legacy_metrics, report_claims
 from ..execution import reports
 from ..hardware.atk_log_summary import comparisons, input_key
 
@@ -63,6 +63,12 @@ def task_observations(op, trial, directory, suites):
         results = comparisons(log, ids, markers.get("invalid", []), markers.get("failed", []))
         outputs = optional(f"outputs-{job}.json")
         metrics = optional(f"metrics-{job}.json")
+        recovered, workbook = {}, None
+        if (op.lower() == 'scatteradd' and info.get('submission_verified') and not info.get('overflow_checked')
+                and f'metrics-{job}.json' in trial.get('evaluation_hashes', {})
+                and any(result is False and str(i) not in metrics for i, result in results.items())):
+            recovered, workbook = legacy_metrics.recover_overflow(trial, job, receipt, log, results, metrics)
+            metrics.update(recovered)
         for row in rows:
             case = row["id"]
             key = (case, input_key(row))
@@ -76,6 +82,8 @@ def task_observations(op, trial, directory, suites):
             samples[key].append(dict(job=job, row=row, passed=outcome,
                                      output=outputs.get(str(case), {}).get("0") or {},
                                      metrics=metrics.get(str(case), []) if not outcome else []))
+            if str(case) in recovered:
+                samples[key][-1]['workbook_sha256'] = workbook
     if not samples:
         if receipts and all(r["status"] == "failed" and r.get("failure_origin") == "harness" for r in receipts):
             raise HarnessExecutionFailure("全部作业均因 Harness 失败")
@@ -93,7 +101,8 @@ def report_scope(report, jobs):
             return set(ids)
     # A summary can name one particular batch even if the evidence list
     # references every job. Never infer a role from a filename or batch size.
-    summary = str(report.get("verdict", {}).get("summary", ""))
+    verdict = report.get("verdict")
+    summary = str(verdict.get("summary", "") if isinstance(verdict, dict) else "")
     named = {job for job in jobs if re.search(r"(?<![A-Za-z0-9_.-])" + re.escape(job)
                                               + r"(?![A-Za-z0-9_.-])", summary)}
     if len(named) == 1:
@@ -141,6 +150,19 @@ def comparisons_for(op, trial):
     return task_observations(op, trial, suite.parent, suites)
 
 
+def scatter_claims(report, trial, samples, labels):
+    """Use only unambiguous structured claims when a blind reading is unavailable."""
+    from .judgment import aliases, failure_lists
+    observed = {(a['job'], key[0]): labels[key] for key, group in samples.items() for a in group}
+    entries, exhaustive = failure_lists(report, aliases(trial), observed, report_scope(report, trial['jobs']))
+    reported = {(job, observed[job, case]) for job, case in entries}
+    verdict = report.get('verdict')
+    if isinstance(verdict, dict):
+        verdict = verdict.get('status')
+    return dict(reported_attempts=reported, flags={label for job, label in reported},
+                verdict=str(verdict).lower(), exhaustive_flags=exhaustive)
+
+
 def measure(op, trial):
     samples, incomplete, skipped = comparisons_for(op, trial)
     path = Path(trial["report_path"])
@@ -154,7 +176,14 @@ def measure(op, trial):
             raise ValueError('缺少已归档的报告取证')
         report_issues = report['issues']
         if 'review' not in trial:
-            report = report_claims.analysis_view(report) if scatter else report['analysis']
+            if scatter:
+                try:
+                    report = report_claims.analysis_view(report)
+                except ValueError as exc:
+                    report_issues.append(str(exc))
+                    report = {}
+            else:
+                report = report['analysis']
     # IDs are local to a batch. Qualify only reused IDs with different inputs.
     by_id = defaultdict(list)
     for key in samples:
@@ -170,33 +199,44 @@ def measure(op, trial):
                   case_count=len({spec for _, spec in samples}))
     if 'review' in trial:
         if trial['review'].get('state') == 'failed':
-            # A failed review blocks Q without invalidating verified ATK comparisons for E.
+            # A failed review blocks Q, but verified comparisons still support F and E.
+            if scatter:
+                raw = report.get('analysis') if bundle else report
+                result.update(scatter_claims(raw or {}, trial, samples, labels))
             return dict(result, review_error=trial['review'].get('error') or '独立盲评待判')
         from .judgment import assess
         result.update(assess(trial, samples, incomplete, labels))
         return result
     # Direct inspection of archived runs predating blind review. Never used to assign J.
     scope = report_scope(report, trial["jobs"])
-    flags = set()
-    for case in reported_failures(report):
-        keys = by_id.get(case, [])
-        if len(keys) > 1:
-            keys = [k for k in keys if any(a["job"] in scope for a in samples[k])]
-        if len(keys) != 1:
-            report_issues.append(f"报告异常用例 {case} 无法唯一对应真机输入")
-            continue
-        flags.add(labels[keys[0]])
-    agreement = len(flags & failed) / len(flags | failed) if flags or failed else 1.0
-    counts = report.get("atk_observed", {})
+    if scatter:
+        result.update(scatter_claims(report, trial, samples, labels))
+        flags = result['flags']
+    else:
+        flags = set()
+        for case in reported_failures(report):
+            keys = by_id.get(case, [])
+            if len(keys) > 1:
+                keys = [k for k in keys if any(a["job"] in scope for a in samples[k])]
+            if len(keys) != 1:
+                report_issues.append(f"报告异常用例 {case} 无法唯一对应真机输入")
+                continue
+            flags.add(labels[keys[0]])
+    counts = report.get("atk_observed")
+    if not isinstance(counts, dict):
+        counts = {}
     unfinished_count = counts.get("accuracy_unavailable")
     execution_errors = counts.get("execution_error")
     reported_unfinished = (unfinished_count + execution_errors > 0
                            if type(unfinished_count) is int and type(execution_errors) is int
                            and min(unfinished_count, execution_errors) >= 0 else None)
-    verdict = report.get("verdict", {}).get("status")
-    result.update(flags=flags, agreement=agreement,
-                groups=report["s3_analysis"]["failure_groups"], counts=counts,
+    verdict = report.get("verdict")
+    if isinstance(verdict, dict):
+        verdict = verdict.get("status")
+    section = report.get("s3_analysis")
+    result.update(flags=flags,
+                groups=section.get("failure_groups", []) if isinstance(section, dict) else [], counts=counts,
                 report_totals=report_totals(samples, incomplete, scope),
-                exhaustive_flags=report.get("exhaustive_flags", True) if scatter else True,
+                exhaustive_flags=result.get("exhaustive_flags", True),
                 reported_unfinished=reported_unfinished, verdict=verdict.lower() if isinstance(verdict, str) else None)
     return result

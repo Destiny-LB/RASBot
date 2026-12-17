@@ -1,5 +1,4 @@
 """PrecisionTesting domain adapter."""
-from .evaluation_policy import QUALITY_POLICY
 from .package import SCOPE, CORE, AUXILIARY, WORKSPACE_DEFAULTS
 from .promotion import POLICY as BENCHMARK_POLICY
 import json
@@ -39,7 +38,7 @@ class PrecisionAgent:
         with runtime.store.connect() as c:
             first = c.execute("""SELECT id FROM versions WHERE parent IS NULL
                                  AND json_extract(body,'$.agent_id')='precision'
-                                 AND json_type(body,'$.execution_files')='object'
+                                 AND json_type(body,'$.file_hashes')='object'
                                  ORDER BY created,id LIMIT 1""").fetchone()
         if first:
             return first[0]
@@ -112,5 +111,5 @@ class PrecisionAgent:
 
     def policy(self):
         return {'version': self.evaluator_id,
-                'diagnostic_policy': QUALITY_POLICY, 'promotion_policy':BENCHMARK_POLICY,
+                'promotion_policy': BENCHMARK_POLICY,
                 'scope': 'generation, ATK hardware results and analysis report'}

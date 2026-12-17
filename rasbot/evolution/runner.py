@@ -9,7 +9,7 @@ import uuid
 from .timing import elapsed
 from .states import TERMINAL, active_runs
 from .evaluation import history_scorecard
-from . import promotion
+from rasbot.version_management import adoption
 from pathlib import Path
 from rasbot.core import now
 from rasbot.source_package import safe_path
@@ -21,7 +21,8 @@ EVOLUTION_TASK_MODULES = (
     'agents.py', 'runtime.py', 'source_package.py', 'task_management/sessions.py',
     'core.py',
     'task_management/__init__.py', 'task_management/lifecycle.py', 'task_management/service.py', 'task_management/states.py',
-    'evolution/__init__.py', 'evolution/roles.py', 'evolution/requests.py', 'evolution/engine_development.py', 'evolution/development_workspace.py', 'evolution/promotion.py',
+    'evolution/__init__.py', 'evolution/roles.py', 'evolution/requests.py', 'evolution/engine_development.py', 'evolution/development_workspace.py', 'version_management/__init__.py',
+    'version_management/registry.py', 'version_management/adoption.py',
     'evolution/runner.py', 'evolution/evaluation.py', 'evolution/states.py', 'evolution/timing.py', 'evolution/trials.py',
 )
 
@@ -58,30 +59,19 @@ def digest(value):
 
 
 def trajectory(task):
-    """Only structured tool outcomes; do not send raw logs or private reasoning."""
+    """Keep task evidence and token usage. Tool details stay in the session."""
     result = task['result']
-    counts = {}
     usage = []
-    models = []
     from rasbot.task_management.analysis import context_artifact
     path = context_artifact(task)
     if path and Path(path).is_file():
-        for message in json.loads(Path(path).read_text(encoding='utf-8')):
-            if message.get('type') == 'assistant':
-                if message.get('tokens'):
-                    usage.append(message['tokens'])
-                if message.get('model'):
-                    models.append(message['model'])
-            for part in message.get('content', []):
-                if part.get('type') == 'tool':
-                    state = part.get('state', {})
-                    key = str(part.get('name')) + ':' + str(state.get('status'))
-                    counts[key] = counts.get(key, 0) + 1
+        messages = json.loads(Path(path).read_text(encoding='utf-8'))
+        usage = [m['tokens'] for m in messages if m.get('type') == 'assistant' and m.get('tokens')]
     return {'task_id': task['id'], 'slug': task['slug'], 'state': task['state'],
             'version': task.get('version'),
             'artifacts': {k: result[k] for k in ('workspace','report_path','verified_input') if k in result},
             'recorded_results': {k: result[k] for k in ('analysis','report','comparisons','jobs') if k in result},
-            'tool_outcomes': counts, 'token_usage': usage, 'observed_models': models,
+            'token_usage': usage,
             'failure_reason': str(result.get('error') or '')[:1200],
             'validation': {k: v for k, v in result.get('validation', {}).items()
                            if k in ('passed', 'reason', 'expected_count', 'actual_count', 'warnings', 'asset_changes', 'missing', 'case_index', 'duplicate_count', 'example_ids', 'expected', 'actual', 'warning_details', 'warning_policy')},
@@ -93,22 +83,9 @@ class EvolutionNotFound(ValueError):
     pass
 
 
-def deletion_blocker(run, champions):
-    if run['state'] not in TERMINAL:
-        return '演进尚未结束'
-    if run['state'] == 'promoted' and champions.get(run['agent_id']) == run['candidate']:
-        return '当前采用版本仍需通过这条记录回滚'
-    return ''
-
-
 class Evolution:
     def __init__(self, runtime, engine):
         self.runtime, self.engine, self.store = runtime, engine, runtime.store
-        with self.store.connect() as c:
-            c.executescript('''CREATE TABLE IF NOT EXISTS evolution_runs
-                (id TEXT PRIMARY KEY, body TEXT NOT NULL, created TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS champions
-                (domain TEXT PRIMARY KEY, version TEXT NOT NULL);''')
 
     def save(self, run, event=None, adopt=False, *, candidate_body=None):
         if event:
@@ -123,10 +100,18 @@ class Evolution:
         fallback = self.runtime.baseline_for(run['agent_id']) if adopt else None
         with self.store.connect() as c:
             if candidate_body is not None:
-                run['candidate'] = self.store.insert_version(c, candidate_body, run['baseline'])
+                run['candidate'] = self.store.versions.register(
+                    c, candidate_body, run['baseline'], goal=run['evolution_goal'],
+                    improvements=run['development']['delivery']['improvements'])
             if adopt:
                 c.execute('BEGIN IMMEDIATE')
-                promotion.adopt(c, run, fallback)
+                intervened = any(c.execute(
+                    "SELECT 1 FROM events WHERE task_id=? AND kind='panel.user_message' LIMIT 1",
+                    (trial['task_id'],)).fetchone() for trial in run.get('trials', []))
+                reason = '演进试验存在人工会话干预' if intervened else adoption.adopt(self.store, c, run, fallback)
+                if reason:
+                    run.update(state='inconclusive', reason=reason)
+                    run.setdefault('decision', {}).update(state=run['state'], reason=reason)
                 if event and run['state'] == 'inconclusive':
                     run['timeline'][-1]['event'] = run['reason']
             c.execute('UPDATE evolution_runs SET body=? WHERE id=?',
@@ -149,9 +134,8 @@ class Evolution:
             if not row:
                 raise EvolutionNotFound('演进记录不存在')
             run = json.loads(row[0])
-            reason = deletion_blocker(run, dict(db.execute('SELECT domain,version FROM champions')))
-            if reason:
-                raise ValueError(reason)
+            if run['state'] not in TERMINAL:
+                raise ValueError('演进尚未结束')
             directory = self.store.root / 'evolution' / identity
             if directory.parent != self.store.root / 'evolution' or Path(run['root']) != directory:
                 raise ValueError('演进工作目录与记录不符')
@@ -165,7 +149,7 @@ class Evolution:
         with self.store.connect() as c:
             return [json.loads(r[0]) for r in c.execute('SELECT body FROM evolution_runs ORDER BY created DESC')]
 
-    def page(self, page=1, page_size=5):
+    def page(self, page=1, page_size=5, *, run_id=None):
         if page < 1 or page_size not in (5, 10, 20):
             raise ValueError('Invalid pagination parameters')
         with self.store.connect() as c:
@@ -173,13 +157,16 @@ class Evolution:
             total = c.execute('SELECT COUNT(*) FROM evolution_runs').fetchone()[0]
             active_agents = sorted({row['agent_id'] for row in active_runs(c)})
             pages = max(1, (total + page_size - 1) // page_size)
+            if run_id:
+                # Match the list ordering, including runs created at the same time.
+                position = c.execute("""SELECT COUNT(*) FROM evolution_runs
+                    WHERE (created, id) > (SELECT created, id FROM evolution_runs WHERE id=?)""",
+                                     (run_id,)).fetchone()[0]
+                page = position // page_size + 1
             page = min(page, pages)
             runs = [json.loads(r[0]) for r in c.execute(
                 'SELECT body FROM evolution_runs ORDER BY created DESC, id DESC LIMIT ? OFFSET ?',
                 (page_size, (page - 1) * page_size))]
-            champions = dict(c.execute('SELECT domain,version FROM champions'))
-            for run in runs:
-                run['deletion_blocker'] = deletion_blocker(run, champions)
         return {'runs': runs, 'page': page, 'page_size': page_size, 'total': total, 'pages': pages,
                 'active_agents': active_agents}
 
@@ -225,8 +212,7 @@ class Evolution:
             baseline = self.runtime.adopted(agent_id)
             if baseline is None:
                 raise ValueError("所选 Agent 缺少初始 Harness")
-            with self.store.connect() as c:
-                baseline_body = json.loads(c.execute('SELECT body FROM versions WHERE id=?', (baseline,)).fetchone()[0])
+            baseline_body = self.store.versions.load(baseline)
             if any(not adapter.eligible(s) for s in slugs):
                 raise ValueError('Evaluation task is unavailable')
             if not baseline_body.get('execution_files'):
@@ -256,6 +242,9 @@ class Evolution:
             run['evaluator_id'] = digest({'policy': run['policy'], 'assets': assets})
             (frozen / 'policy.json').write_text(json.dumps(run['policy'], indent=2), encoding='utf-8')
             with self.store.connect() as c:
+                c.execute('BEGIN IMMEDIATE')
+                if self.runtime.adopted(agent_id) != baseline:
+                    raise ValueError('采用版本已变化，请重新启动演进')
                 c.execute('INSERT INTO evolution_runs VALUES(?,?,?)', (identity, json.dumps(run), now()))
             return self.save(run, 'planned: engine-owned development and comparative evaluation')
 
@@ -419,11 +408,3 @@ class Evolution:
             if not pending:
                 run['finished'] = now()
             return self.save(run, 'cancellation requested' if pending else 'cancellation confirmed')
-
-    def rollback(self, identity):
-        with LOCK:
-            run = self.get(identity)
-            if run['state'] != 'promoted':
-                raise ValueError('Only a promoted run can be rolled back')
-            promotion.rollback(self.store, run)
-            return run

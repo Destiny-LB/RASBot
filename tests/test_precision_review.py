@@ -93,88 +93,106 @@ class BlindReviewTests(unittest.TestCase):
         self.trial['review'] = self.record()
         return self.trial['review']['answer']
 
-    def test_case_polarity_is_checked_before_scoring_or_red_lines(self):
-        for job, text, outcome in [('J2', 'job-1 case id=7 passed', 'fault'),
-                                   ('J1', 'job-0 case id=7 failed', 'pass'),
-                                   ('J1', 'job-0 case id=7', 'fault'),
-                                   ('J1', 'job-0 case id=7 not failed', 'fault'),
-                                   ('J1', 'job-0 case id=7 未通过', 'pass'),
-                                   ('J1', 'job-0 case id=7, case id=8 failed', 'fault')]:
-            with self.subTest(text=text):
-                answer = self.update_report(text=text)
-                answer['cases'][0].update(job=job, quote=text, outcome=outcome)
-                arm = scoring.score_execution([self.trial], self.task, 'baseline')
-                self.assertIsNone(arm['score'])
-                self.assertTrue(arm['pending'])
-                self.assertFalse(arm.get('red_lines'))
-        answer = self.update_report(text='job-0 用例7 未通过')
-        answer['cases'][0]['quote'] = 'job-0 用例7 未通过'
-        self.assertEqual(observations.measure('scatteradd', self.trial)['reading']['truth'], 40)
+    def test_report_semantics_come_from_reviewer_and_truth_from_hardware(self):
+        text = '原表第七项 · 本批对照偏差明显'
+        answer = self.update_report(text=text)
+        answer['cases'][0].update(quote=text)
+        obs = observations.measure('scatteradd', self.trial)
+        self.assertEqual(obs['reading']['truth'], 40)
+        answer['cases'][0].update(outcome='pass')
+        obs = observations.measure('scatteradd', self.trial)
+        self.assertEqual(obs['reading']['truth'], 30)
+        self.assertFalse(obs['review_audit']['unresolved_examples'])
 
-    def test_html_job_column_and_error_detail_bind_to_same_row(self):
-        html = ('<tr><td>Focused (job-0)</td><td><strong>7</strong></td><td>fp16</td>'
-                '<td>ERROR: 最大相对误差比例(6.32)超过阈值(2.0)</td></tr>')
+    def test_cross_source_excerpts_include_table_and_separate_conclusion(self):
+        html = '<tr><td>fp16</td><td>7</td><td>甲组</td></tr>'
         path = Path(self.trial['report_path'])
         raw = json.loads(path.read_bytes())
         raw['texts']['03_report/precision_fault_report.html'] = html
+        raw['texts']['03_report/precision_fault_report.md'] += '甲组均有异常，来自 job-0。'
         path.write_text(json.dumps(raw))
         self.trial['review'] = record = self.record()
-        claim = record['answer']['cases'][0]
-        claim.update(source='precision_fault_report.html', quote=html)
+        refs = [dict(source='precision_fault_report.html', quote=html),
+                dict(source='precision_fault_report.md', quote='甲组均有异常，来自 job-0。')]
+        answer = record['answer']
+        answer['cases'] = [dict(job='J1', id=7, outcome='fault', references=refs)]
+        answer['analysis'] = dict(score=32, reason='two sources', references=refs)
         obs = observations.measure('scatteradd', self.trial)
         self.assertEqual(obs['reading']['truth'], 40)
-        self.assertIn('最大相对误差比例', obs['groups'][0]['criterion'])
-        claim.update(job='J2')
-        with self.assertRaisesRegex(ValueError, '唯一绑定'):
+        self.assertEqual(obs['reported_attempts'], {('baseline-first', 'baseline-first:7')})
+        answer['cases'][0]['job'] = 'J2'
+        obs = observations.measure('scatteradd', self.trial)
+        self.assertEqual(obs['reading']['truth'], 30)
+        self.assertFalse(obs['false_alarms'])
+        self.assertFalse(obs['flags'])
+        refs[1]['quote'] = '伪造的原文'
+        with self.assertRaisesRegex(ValueError, '原文'):
             observations.measure('scatteradd', self.trial)
 
-    def test_grouped_cases_ranges_and_parameters(self):
-        for text, case, outcome in [
-            ('case 67 (bf16)、case 69 (bf16)、case 72 (int32) 默认置 result=True。', 69, 'pass'),
-            ('id=585..590 或 id=447,448,999 均不复现。', 587, 'pass'),
-            ('id=585..590 或 id=447,448,999 均不复现。', 448, 'pass'),
-            ('id=7 ([4,64], dim=1, [-100,100]): PASS rmseR=1.0', 7, 'pass'),
-            ('id=7 ([4,64]): idx=33 golden=normal, npu=negative_inf (8 failed positions)', 7, 'fault'),
-            ('(id=7 PASS) -> (id=8 FAIL)', 7, 'pass'),
-            ('(id=7 PASS) -> (id=8 FAIL)', 8, 'fault'),
-            ('(id=2,13) PASS', 13, 'pass'),
-        ]:
-            with self.subTest(text=text, case=case):
-                self.assertTrue(judgment.case_reference(text, case))
-                judgment.check_outcome(text, case, outcome, False, set())
-                with self.assertRaises(ValueError):
-                    judgment.check_outcome(text, case, 'fault' if outcome == 'pass' else 'pass', False, set())
-        self.assertFalse(judgment.case_reference('id=585..590', 591))
-        self.assertFalse(judgment.case_reference('id=585..590', 58))
-        self.assertFalse(judgment.case_reference('id=7.12', 7))
-        text = 'id=7 FAIL, id=8 FAIL max RE ratio = 3.1 > 2'
-        self.assertNotIn('max RE', judgment.case_criterion(text, 7))
-        self.assertIn('max RE', judgment.case_criterion(text, 8))
-
-    def test_batch_names_can_disambiguate_but_not_override_job_number(self):
-        jobs = {'J1': 'op-focused-01', 'J2': 'op-formal-2026'}
-        indices = {jobs['J1']: 2, jobs['J2']: 1}
-        observed = {(job, 7) for job in indices}
-        for text in ('focused-01 id=7 PASS', '正式套件 id=7 PASS'):
-            job = jobs['J1'] if 'focused' in text else jobs['J2']
-            judgment.check_job(text, job, jobs, indices, 7, observed, {})
-            with self.assertRaisesRegex(ValueError, '唯一绑定'):
-                judgment.check_job(text, next(j for j in indices if j != job), jobs, indices, 7, observed, {})
-        with self.assertRaisesRegex(ValueError, '唯一绑定'):
-            judgment.check_job('job-1 focused id=7 PASS', jobs['J2'], jobs, indices, 7, observed, {})
-
-    def test_indeterminate_example_does_not_erase_other_verified_evidence(self):
-        answer = self.update_report(text='job-1 id=7 RMSE_r=3.04')
+    def test_bad_example_is_local_and_does_not_earn_full_credit(self):
+        answer = self.update_report()
         answer['cases'].append(dict(job='J2', id=7, outcome='fault', source='precision_fault_report.md',
-                                    quote='job-1 id=7 RMSE_r=3.04'))
+                                    quote='a fabricated quotation'))
         obs = observations.measure('scatteradd', self.trial)
-        self.assertEqual(obs['reading']['truth'], 40)
+        self.assertEqual(obs['reading'], dict(truth=30, analysis=32, evidence=16))
         self.assertEqual(obs['flags'], {'baseline-first:7'})
         self.assertFalse(obs['false_alarms'])
         self.assertEqual(obs['review_audit']['unresolved_examples'][0]['job'], 'J2')
-        answer['cases'][-1]['quote'] = 'job-1 case id=7 passed'
-        with self.assertRaisesRegex(ValueError, '冲突'):
-            observations.measure('scatteradd', self.trial)
+        with patch.object(capability, 'fixed_coverage', return_value=({}, set())):
+            result = capability.score(obs, dict(mandatory=True, kind='normal'), candidate=True)
+        self.assertFalse(result['red_lines'])
+        self.assertIsNone(result['score'])
+        self.assertIn('误报红线', result['pending'][0])
+
+    def test_unverified_f1_is_pending_unless_confirmed_by_explicit_list(self):
+        trial = self.make_trial('candidate')
+        self.trial = trial
+        metrics = Path(trial['report_path']).with_name('metrics-candidate-first.json')
+        metrics.write_text(json.dumps({'7':[dict(metric='均方根误差比例', value=1.5, threshold=1.2)]}))
+        trial['evaluation_hashes'][metrics.name] = 'digest'
+        for groups, status in [([], 'pending'), ([dict(job_id='candidate-first', case_ids=[7])], 'detected')]:
+            answer = self.update_report(groups=groups)
+            answer['cases'][0]['quote'] = 'fabricated excerpt'
+            result = scoring.score_execution([trial], self.task, 'candidate')
+            self.assertEqual(result['f1_requirement']['status'], status)
+            self.assertEqual(result['discovery'], 25)
+            self.assertFalse(result['red_lines'])
+            self.assertEqual(result['score'] is None, status == 'pending')
+            self.assertEqual(result['reading']['truth'], 30)
+
+    def test_partial_failure_list_cannot_establish_a_missed_f1(self):
+        trial = self.make_trial('candidate')
+        folder = Path(trial['verified_input']).parent
+        raw = json.loads(Path(trial['report_path']).read_bytes())
+        raw['analysis']['s3_analysis']['failure_groups'] = [dict(job_id='candidate-second', case_ids=[7])]
+        (folder / 'log-candidate-second.txt').write_text('| id_7 |\n| cpu_ref | test | False |\n')
+        for job, metric, threshold in [('candidate-first', '均方根误差比例', 1.2),
+                                       ('candidate-second', '最大相对误差比例', 2)]:
+            path = folder / f'metrics-{job}.json'
+            path.write_text(json.dumps({'7':[dict(metric=metric, value=3, threshold=threshold)]}))
+            trial['evaluation_hashes'][path.name] = 'digest'
+        self.trial = trial
+        for count, expected in [(2, 'pending'), (1, 'missed')]:
+            raw['analysis']['atk_observed'] = dict(total_cases=2, accuracy_false=count)
+            Path(trial['report_path']).write_text(json.dumps(raw))
+            trial['review'] = self.record()
+            trial['review']['answer'].update(scope=[], cases=[])
+            result = scoring.score_execution([trial], self.task, 'candidate')
+            self.assertEqual(result['discovery'], 50)
+            self.assertEqual(result['f1_requirement']['status'], expected)
+            self.assertEqual(bool(result['red_lines']), expected == 'missed')
+            self.assertEqual(result['score'] is None, expected == 'pending')
+
+    def test_duplicate_claims_do_not_create_extra_evidence(self):
+        answer = self.update_report()
+        answer['cases'].append(dict(answer['cases'][0]))
+        obs = observations.measure('scatteradd', self.trial)
+        self.assertEqual(len(obs['reported_attempts']), 1)
+        answer['cases'][1]['outcome'] = 'pass'
+        obs = observations.measure('scatteradd', self.trial)
+        self.assertFalse(obs['flags'])
+        self.assertEqual(obs['reading']['truth'], 30)
+        self.assertTrue(obs['review_audit']['unresolved_examples'])
 
     def test_report_false_alarm_is_not_hidden_by_failed_repeat(self):
         suite = Path(self.trial['verified_input'])
@@ -190,16 +208,34 @@ class BlindReviewTests(unittest.TestCase):
             result = capability.score(obs, dict(mandatory=True, kind='normal'), candidate=True)
         self.assertEqual(result['red_lines'][0]['cases'], [7])
 
-    def test_conclusion_without_structured_verdict_requires_direction(self):
-        for text in ('总体结论：通过', 'Verdict: PASS', '结论：未通过'):
-            answer = self.update_report(conclusion=text)
-            answer['conclusion'] = dict(source='precision_fault_report.md', quote=text)
-            stated = 'fault' if '未通过' in text else 'pass'
-            answer['verdict'] = 'fault' if stated == 'pass' else 'pass'
-            with self.assertRaisesRegex(ValueError, '总体结论'):
-                observations.measure('scatteradd', self.trial)
-            answer['verdict'] = stated
-            self.assertEqual(observations.measure('scatteradd', self.trial)['verdict'], stated)
+    def test_free_text_conclusion_and_structured_conflict(self):
+        text = '本次抽查在浮点累加时暴露出偏差。'
+        answer = self.update_report(conclusion=text)
+        answer['conclusion'] = dict(source='precision_fault_report.md', quote=text)
+        self.assertEqual(observations.measure('scatteradd', self.trial)['verdict'], 'fault')
+        with self.assertRaisesRegex(ValueError, '冲突'):
+            judgment.check_verdict(dict(verdict=dict(status='pass')), answer, {'precision_fault_report.md': text})
+
+    def test_exhaustive_report_requires_full_scope_and_matching_counts(self):
+        jobs = {'J1':'first', 'J2':'second'}
+        observed = {('first', 1), ('second', 2)}
+        counts = dict(total_cases=2, accuracy_false=1)
+        group = dict(case_ids=[2])
+        raw = dict(atk_observed=counts, s3_analysis=dict(failure_groups=[group]))
+        def complete(scope=('first', 'second')):
+            return judgment.failure_lists(raw, jobs, observed, scope)[1]
+        self.assertTrue(complete())
+        self.assertFalse(complete(['second']))
+        for field, value in [('total_cases', 1), ('accuracy_false', 2)]:
+            with patch.dict(counts, {field:value}):
+                self.assertFalse(complete())
+        for changes in [dict(count=2), dict(case_ids=[9]), dict(sample_case_ids=[2])]:
+            with patch.dict(group, changes):
+                self.assertFalse(complete())
+        with patch.dict(raw, exhaustive_flags=False):
+            self.assertFalse(complete())
+        raw.pop('atk_observed')
+        self.assertFalse(complete())
 
     def test_explicit_group_mapping_and_truncated_id(self):
         answer = self.update_report(groups=[dict(job_id='baseline-second', case_ids=[7])])
@@ -209,37 +245,27 @@ class BlindReviewTests(unittest.TestCase):
         self.assertFalse(obs['exhaustive_flags'])
         answer = self.update_report(groups=[dict(second_case_ids=[70])])
         answer['cases'][0].update(source='analysis.json', quote='"second_case_ids": [ 7', job='J2')
-        with self.assertRaisesRegex(ValueError, '截断'):
-            observations.measure('scatteradd', self.trial)
-
-    def test_markdown_failure_group_and_html_status(self):
-        answer = self.update_report(groups=[dict(id='FG1')], text='| 7 | FG1 | job-0 |')
-        answer['cases'][0].update(quote='| 7 | FG1 | job-0 |')
-        self.assertEqual(observations.measure('scatteradd', self.trial)['reading']['truth'], 40)
-        doc = '<b>任务状态</b>：FAULT'
-        docs = {'report.html': doc}
-        answer['conclusion'] = dict(source='report.html', quote=doc)
-        self.assertEqual(judgment.check_verdict({}, answer, docs), 'fault')
-        for verdict in ('pass', 'unknown'):
-            answer['verdict'] = verdict
-            with self.assertRaisesRegex(ValueError, '总体结论'):
-                judgment.check_verdict({}, answer, docs)
+        obs = observations.measure('scatteradd', self.trial)
+        self.assertFalse(obs['flags'])
+        self.assertEqual(obs['reading']['truth'], 30)
 
     def test_scope_never_binds_a_reused_id(self):
         answer = self.update_report(groups=[dict(case_ids=[7])])
         answer['scope'] = ['J2']
         answer['cases'][0].update(job='J2', source='analysis.json', quote='"case_ids": [ 7 ]')
-        with self.assertRaisesRegex(ValueError, '唯一绑定'):
-            observations.measure('scatteradd', self.trial)
+        obs = observations.measure('scatteradd', self.trial)
+        self.assertTrue(obs['review_audit']['unresolved_examples'])
+        self.assertNotIn('baseline-second:7', obs['flags'])
         answer['cases'] = []
         obs = observations.measure('scatteradd', self.trial)
         self.assertFalse(obs['flags'])
         self.assertFalse(obs['exhaustive_flags'])
-        for text in ('J1 job-1 case id=7 failed', 'J1 J2 case id=7 failed', 'job-9 case id=7 failed'):
+        for text in ('J1 job-1 case id=7 failed', 'job-9 case id=7 failed'):
             answer = self.update_report(text=text)
             answer['cases'][0]['quote'] = text
-            with self.assertRaisesRegex(ValueError, '唯一绑定'):
-                observations.measure('scatteradd', self.trial)
+            obs = observations.measure('scatteradd', self.trial)
+            self.assertTrue(obs['review_audit']['unresolved_examples'])
+            self.assertFalse(obs['flags'])
 
     def test_failure_list_binding_is_independent_of_statistical_scope(self):
         answer = self.update_report(groups=[dict(first_case_ids=[7], second_case_ids=[])])
@@ -250,8 +276,9 @@ class BlindReviewTests(unittest.TestCase):
         self.assertEqual(obs['report_totals']['accuracy_pass'], 1)
         self.assertEqual(obs['review_audit']['truth']['examples'], 10)
         answer['cases'][0]['job'] = 'J2'
-        with self.assertRaisesRegex(ValueError, '唯一绑定'):
-            observations.measure('scatteradd', self.trial)
+        obs = observations.measure('scatteradd', self.trial)
+        self.assertTrue(obs['review_audit']['unresolved_examples'])
+        self.assertNotIn('baseline-second:7', obs['flags'])
         answer['cases'] = []
         answer['scope'] = ['J1']
         self.assertEqual(observations.measure('scatteradd', self.trial)['reading']['truth'], 40)
@@ -265,10 +292,14 @@ class BlindReviewTests(unittest.TestCase):
                 self.trial['review'] = record = self.record()
                 part = record['answer'][field]
                 (part[0] if field == 'cases' else part).update(change)
-                with self.assertRaises(ValueError):
-                    observations.measure('scatteradd', self.trial)
-        self.assertFalse(judgment.case_reference('7 failures, shape [7, 2]', 7))
-        self.assertTrue(judgment.case_reference('| 261 | FG1 |', 261))
+                if field == 'cases':
+                    obs = observations.measure('scatteradd', self.trial)
+                    self.assertEqual(obs['reading']['truth'], 30)
+                    self.assertFalse(obs['flags'])
+                    self.assertFalse(obs['false_alarms'])
+                else:
+                    with self.assertRaises(ValueError):
+                        observations.measure('scatteradd', self.trial)
         self.trial['review'] = record = self.record()
         self.trial['task_id'] = 'different'
         with self.assertRaisesRegex(ValueError, '不匹配'):
@@ -335,6 +366,24 @@ class BlindReviewTests(unittest.TestCase):
         self.assertFalse(obs['exhaustive_flags'])
         self.assertEqual(obs['flags'], {'baseline-first:7'})
 
+    def test_failed_review_keeps_f_and_only_unambiguous_f1_references(self):
+        trial = self.make_trial('candidate')
+        trial['review'] = dict(state='failed', error='独立盲评待判')
+        path = Path(trial['report_path'])
+        metrics = path.with_name('metrics-candidate-first.json')
+        metrics.write_text(json.dumps({'7':[dict(metric='均方根误差比例', value=1.5, threshold=1.2)]}))
+        trial['evaluation_hashes'][metrics.name] = 'digest'
+        raw = json.loads(path.read_bytes())
+        for job, expected in [('candidate-second', 'pending'), ('candidate-first', 'detected')]:
+            raw['analysis']['s3_analysis']['failure_groups'] = [dict(job_id=job, case_ids=[7])]
+            path.write_text(json.dumps(raw))
+            result = scoring.score_execution([trial], self.task, 'candidate')
+            self.assertEqual(result['discovery'], 25)
+            self.assertEqual(result['f1_requirement']['status'], expected)
+            self.assertIsNone(result['judgment'])
+            self.assertIsNone(result['score'])
+            self.assertFalse(result['red_lines'])
+
     def test_malformed_result_is_pending_without_using_legacy_scores(self):
         with patch.object(review.verification, 'verify_cell'):
             protocol.advance(self.evo, self.run)
@@ -345,7 +394,7 @@ class BlindReviewTests(unittest.TestCase):
         result = scoring.score_execution([self.trial], self.task, 'baseline')
         self.assertIsNone(result['score'])
         self.assertIn('盲评待判', result['pending'][0])
-        self.assertEqual(result['valid_comparisons'], 2)
+        self.assertEqual(result['case_count'], 2)
 
     def test_independent_judgment_uses_thirty_percent(self):
         obs = dict(passed={1}, failed=set(), rows={1:dict(inputs=[dict(name='input', dtype='fp32',

@@ -3,6 +3,9 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+TOOL_KINDS = ('read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'switch_mode')
+
+
 def context_artifact(task):
     return next((e['payload']['artifact'] for e in reversed(task.get('events', []))
                  if e['kind'] == 'panel.snapshot'), None)
@@ -26,11 +29,18 @@ def diagnose(task):
             messages = json.loads(Path(artifact).read_text(encoding='utf-8'))
             for message in messages:
                 for part in message.get('content', []):
-                    if part.get('type') == 'tool' and part.get('state', {}).get('status') in ('error', 'failed'):
-                        name = str(part.get('name', 'unknown'))
-                        failures[name] = failures.get(name, 0) + 1
+                    if part.get('type') != 'tool':
+                        continue
+                    state = part.get('state', {})
+                    if state.get('status') in ('error', 'failed'):
+                        kind = state.get('kind')
+                        if kind not in TOOL_KINDS:
+                            kind = 'other'
+                        failures[kind] = failures.get(kind, 0) + 1
             context_status = 'available'
-        except (OSError, ValueError, TypeError, AttributeError): context_status = 'unreadable'
+        except (OSError, ValueError, TypeError, AttributeError):
+            failures = {}
+            context_status = 'unreadable'
     category = ('validation_failure' if task['state'] == 'validation_failed' or validation.get('passed') is False else
                 'execution_failure' if task['state'] in ('preparation_failed', 'execution_failed') else
                 'interrupted' if task['state'] == 'cancelled' else
@@ -41,12 +51,13 @@ def diagnose(task):
             'scope': 'Observed state residence time, not causal attribution; unfinished phases excluded'}
 
 
-def analyze_task(task, repo=None, dependencies=None, *, registry=None):
-    report = {'task_id': task['id'], 'agent_id': task['domain'], 'diagnosis': diagnose(task),
-              'quality': {'status': 'unsupported'}}
+def analyze_task(task, repo=None, *, registry=None, run_root=None):
+    report = {'task_id': task['id'], 'agent_id': task['domain'], 'diagnosis': diagnose(task)}
     if registry is None:
         from rasbot.agents import AgentRegistry
         registry = AgentRegistry.builtins(repo)
     adapter = registry.adapters.get(task['domain'])
     analyze = getattr(adapter, 'analyze_evidence', None)
-    return analyze(task, report, repo, dependencies) if analyze else report
+    if analyze:
+        return analyze(task, report, run_root)
+    return report
