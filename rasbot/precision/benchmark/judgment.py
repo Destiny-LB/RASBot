@@ -22,15 +22,11 @@ def blind(text, trial):
 
 
 def sources(trial):
-    path = Path(trial['report_path'])
-    raw = json.loads(path.read_bytes())
-    bundle = reports.archive_name(trial['slug'], trial.get('evaluation_hashes', {}))
-    if bundle:
-        if path != Path(trial['verified_input']).with_name(bundle) or bundle not in trial['evaluation_hashes']:
-            raise ValueError('缺少已归档的报告取证')
-        analysis, texts = raw['analysis'], raw['texts']
-    else:
-        analysis, texts = raw, {}
+    return report_sources(trial, reports.read_archive(trial))
+
+
+def report_sources(trial, raw):
+    analysis, texts = raw['analysis'], raw['texts']
     docs = {'analysis.json': json.dumps(analysis, ensure_ascii=False, indent=2)}
     for key, text in texts.items():
         if key in reports.PRIMARY_REPORT_PATHS:
@@ -168,12 +164,12 @@ def case_claim(claim, docs, jobs, indices, observed, entries):
     return (job, case), outcome
 
 
-def assess(trial, samples, incomplete, labels):
+def assess(trial, samples, incomplete, labels, report):
     review = trial['review']
     if review.get('state') != 'completed':
         raise ValueError(review.get('error') or '缺少已完成的独立盲评')
     answer = review['answer']
-    raw, docs = sources(trial)
+    raw, docs = report_sources(trial, report)
     jobs = aliases(trial)
     if review['binding'] != binding(trial, docs):
         raise ValueError('盲评与当前任务的报告或真机证据不匹配')

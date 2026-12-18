@@ -95,7 +95,7 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             for name, ws in (("arbitrary-name", assigned), ("rasbot-test-extra", root / ".runs/rasbot-test-extra")):
                 (jobs / (name + ".json")).write_text(json.dumps({
                     "job_id": name, "workspace": str(ws), "terminal_intent": "cancel"}))
-            output = subprocess.check_output([sys.executable, "-c", _CANCEL_ACTIVE, str(assigned), ""], cwd=root)
+            output = subprocess.check_output([sys.executable, "-c", _CANCEL_ACTIVE, str(assigned)], cwd=root)
             self.assertEqual(json.loads(output), ["arbitrary-name"])
 
     def test_failed_attempt_is_recorded_without_assigning_a_role(self):
@@ -336,7 +336,8 @@ class OrdinaryPrecisionTests(unittest.TestCase):
             (receipts / "job-id.txt").write_text("sample-job\n")
             trial = {"session_id": "original"}
             run = dict(root=str(root), workspace=str(ws), state="session_running",
-                       id="task", trials=[trial], engine_url="engine", engine_id="opencode", queue_route=configure_queue(root))
+                       id="task", trials=[trial], engine_url="engine", engine_id="opencode",
+                       queue_route=configure_queue(root), remote_workspace_suffix=".runs/rasbot-task")
             driver = Mock()
             client = driver.engine.client = mock_client()
             client.url = "engine"
@@ -388,7 +389,8 @@ class OrdinaryPrecisionTests(unittest.TestCase):
                     "atk_observed": {"accuracy_pass": 0, "accuracy_false": compared,
                         "total_cases": total, "execution_success": compared,
                         "execution_error": total-compared, "accuracy_unavailable": 0}}))
-                run.update(state="session_running", workspace=str(ws), engine_url="local", engine_id="opencode", queue_route={})
+                run.update(state="session_running", workspace=str(ws), engine_url="local", engine_id="opencode",
+                           queue_route={"root": "/remote"})
                 run["trials"][0]["session_id"] = "session"
                 driver.save(run)
                 store.transition(tid, "queued", "engine_running", {})

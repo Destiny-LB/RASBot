@@ -121,8 +121,6 @@ class Store:
                     staged = parent / name
                     if pattern.fullmatch(name) and staged.resolve() == staged:
                         pending.append(staged)
-                if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
-                    continue
                 for staged in parent.glob(prefix + '*'):
                     match = pattern.fullmatch(staged.name)
                     if not match or staged.name in committed or staged.resolve() != staged:
@@ -224,9 +222,8 @@ class Store:
                 raise ValueError("任务仍在执行，请在任务结束后删除")
             if flow and json.loads(flow["body"]).get("evolution_trial"):
                 raise ValueError("该任务是演进试验记录，仍属于对应的演进任务")
-            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evolution_runs'").fetchone():
-                if c.execute("SELECT 1 FROM evolution_runs WHERE instr(body, ?) LIMIT 1", (json.dumps(identity),)).fetchone():
-                    raise ValueError("有演进记录引用此任务")
+            if c.execute("SELECT 1 FROM evolution_runs WHERE instr(body, ?) LIMIT 1", (json.dumps(identity),)).fetchone():
+                raise ValueError("有演进记录引用此任务")
             directory = self.root / "runs" / identity
             if directory.resolve() != directory:
                 raise ValueError("任务目录指向了其他位置")

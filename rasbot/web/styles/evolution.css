@@ -1,0 +1,912 @@
+#evo-goal {
+  display: block;
+  min-height: 64px;
+  height: 64px;
+  margin-bottom: 0;
+}
+.evolution-task-pair > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  min-width: 0;
+}
+.evolution-task-pair > div > button {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding: 12px 16px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.evolution-task-pair > div > div {
+  grid-column: 1/-1;
+}
+.evolution-task-pair > div > div:empty {
+  display: none;
+}
+#evo-runs {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+#evo-runs > article.linked-run {
+  border-color: var(--green);
+  scroll-margin-top: 16px;
+}
+
+.evolution-task-pairs {
+  display: grid;
+  gap: 12px;
+  margin: 18px 0 22px;
+}
+.evolution-task-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.evolution-task-pair > button {
+  width: 100%;
+  min-width: 0;
+  padding: 12px 16px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.evo-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
+}
+.evo-controls > div {
+  min-width: 0;
+}
+.evo-controls label {
+  margin-top: 0;
+}
+@media (max-width: 700px) {
+  .evo-controls {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+}
+.evo-pagination {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 24px;
+}
+.evo-pagination label,
+.evo-pagination select {
+  margin: 0;
+  width: auto;
+}
+.evo-pagination span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.evolution-task-pair > .analysis-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+.evolution-task-pair > .analysis-cell > button {
+  height: auto;
+  text-align: left;
+}
+.analysis-output {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+  max-height: 420px;
+  overflow: auto;
+}
+.analysis-output p {
+  margin: 0 0 10px;
+}
+.analysis-output p:last-child {
+  margin-bottom: 0;
+}
+@media (max-width: 900px) {
+  .evolution-task-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.evolution-task-pair {
+  align-items: start;
+}
+.evolution-task-pair > .analysis-cell {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 16px;
+  gap: 10px;
+  background: var(--card-bg, transparent);
+}
+.evolution-task-pair > .analysis-cell > .trial-header {
+  display: block;
+}
+.trial-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.trial-role {
+  font-size: 11px;
+  color: var(--muted);
+}
+.trial-header h4 {
+  font-size: 15px;
+  line-height: 1.5;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+.trial-header .trial-session {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--green);
+  font-size: 12px;
+}
+.evolution-task-pair > .analysis-cell > button {
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 10px 0 0;
+  background: transparent;
+  font-size: 12px;
+  color: var(--muted);
+  width: 100%;
+}
+.analysis-output[hidden] {
+  display: none;
+}
+.analysis-output {
+  background: transparent;
+  font-size: 12px;
+} /* Evolution workspace: separate setup, goals and evidence. */
+:is(#evaluation-panel, #version-detail) {
+  --evo-text: #526875;
+  --evo-tint: color-mix(in srgb, var(--evo-text) 6%, transparent);
+  --evo-loss: #b04c35;
+}
+html[data-theme="dark"] :is(#evaluation-panel, #version-detail) {
+  --evo-text: #b5c6d0;
+  --evo-loss: #ffa38f;
+}
+
+#evaluation-panel section p,
+#evaluation-panel section summary {
+  font-size: 13px;
+  color: var(--evo-text);
+  line-height: 1.8;
+}
+
+#evaluation-panel h3 {
+  font-size: 16px;
+  line-height: 1.6;
+}
+.evo-record-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px 12px;
+}
+.evo-record-header > div {
+  min-width: 0;
+}
+.evo-record-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: none;
+  max-width: 100%;
+}
+.evo-record-actions > button {
+  flex: none;
+  margin: 0;
+  white-space: nowrap;
+  padding: 7px 12px;
+}
+.evo-record-heading {
+  container-type: inline-size;
+}
+#evo-runs .evo-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0;
+  font-size: 17px;
+}
+.evo-title .evo-run-id {
+  user-select: all;
+}
+@container (max-width:560px) {
+  .evo-title .evo-title-separator {
+    display: none;
+  }
+  .evo-title .evo-run-id {
+    order: 1;
+    flex-basis: 100%;
+  }
+}
+.evo-meta {
+  grid-column: 1/-1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 24px;
+  overflow: hidden;
+  color: var(--evo-text);
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.evo-meta > * {
+  position: relative;
+  white-space: nowrap;
+}
+.evo-meta > * + *:before {
+  content: "";
+  position: absolute;
+  left: -12px;
+  top: 0.25em;
+  height: 1em;
+  border-left: 1px solid var(--line);
+}
+#evo-runs {
+  grid-template-columns: minmax(0, 1fr);
+}
+:is(#evo-runs, #version-detail) .evo-positive {
+  color: var(--green);
+}
+:is(#evo-runs, #version-detail) .evo-negative {
+  color: var(--evo-loss);
+}
+:is(#evo-runs, #version-detail) .evo-warning {
+  color: var(--evo-loss);
+  margin: 10px 0;
+}
+.evo-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--evo-tint);
+  border-radius: 8px;
+  margin: 18px 0 14px;
+  padding: 15px 0;
+  font-variant-numeric: tabular-nums;
+}
+.evo-metrics > div {
+  padding: 0 20px;
+  min-width: 0;
+}
+.evo-metrics > div + div {
+  border-left: 1px solid var(--line);
+}
+.evo-metrics dt {
+  font-size: 12px;
+  color: var(--evo-text);
+}
+.evo-metrics dd {
+  font-size: 22px;
+  font-weight: 600;
+  margin: 2px 0 0;
+  line-height: 1.45;
+}
+.evo-metrics .evo-gain-range {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.evo-score-details {
+  container: scorecard / inline-size;
+  overflow-wrap: anywhere;
+}
+:is(#evo-runs details, .evo-score-details, .evo-score-details details) {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+:is(#evo-runs, .evo-score-details) summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  list-style: none;
+  cursor: pointer;
+  padding: 12px 2px;
+  color: inherit;
+  font-weight: 500;
+  line-height: 1.8;
+}
+:is(#evo-runs, .evo-score-details) summary::-webkit-details-marker {
+  display: none;
+}
+:is(#evo-runs, .evo-score-details) summary:before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--evo-text);
+  border-bottom: 1.5px solid var(--evo-text);
+  transform: rotate(-45deg);
+  margin: 0 4px 0 1px;
+}
+:is(#evo-runs details, .evo-score-details, .evo-score-details details)[open] > summary:before {
+  transform: rotate(45deg) translate(-1px, -1px);
+}
+:is(#evo-runs, .evo-score-details) summary:hover {
+  color: var(--green);
+}
+:is(#evo-runs > article > details, .evo-score-details) > summary {
+  font-size: 14px;
+  font-weight: 600;
+  padding-block: 10px;
+  margin: 0;
+}
+#evo-runs > article > details:last-child:not([open]) > summary {
+  padding-bottom: 0;
+}
+#evo-runs details > pre {
+  background: var(--evo-tint);
+  padding: 12px;
+  border-radius: 6px;
+}
+.evo-detail-body {
+  margin: 0 0 14px 20px;
+  min-width: 0;
+}
+.evo-detail-body p {
+  margin: 6px 0;
+}
+.evo-detail-body > details:first-child {
+  border: 0;
+}
+.evo-notes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.evo-notes > div {
+  padding: 14px;
+  background: var(--evo-tint);
+  border-radius: 7px;
+}
+.evo-notes small {
+  display: block;
+  color: var(--evo-text);
+  white-space: pre-wrap;
+}
+:is(#evo-runs, #version-detail) .evo-notes p {
+  color: inherit;
+}
+.evo-fields {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 18px;
+  font-size: 13px;
+  margin: 0 0 14px;
+}
+.evo-fields dt {
+  color: var(--evo-text);
+}
+.evo-fields dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+#evo-runs .evo-log {
+  max-height: 320px;
+  overflow: auto;
+  padding: 0 6px;
+}
+#evo-runs .evo-log > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 7px 0;
+  font-size: 13px;
+}
+#evo-runs .evo-log small {
+  white-space: nowrap;
+  color: var(--evo-text);
+}
+#evaluation-panel .evo-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+}
+#evaluation-panel .evo-controls label {
+  margin-top: 0;
+}
+#evaluation-panel .evo-controls select {
+  margin-bottom: 8px;
+}
+#evaluation-panel .evo-intro {
+  margin: 8px 0 12px;
+}
+#evaluation-panel .evo-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+#evo-message {
+  margin: 8px 0 0;
+}
+#evo-message:empty {
+  display: none;
+}
+#evaluation-panel .evo-actions button {
+  font-size: 13px;
+  padding: 10px 18px;
+}
+#evaluation-panel .evo-caption {
+  font-size: 12px;
+  color: var(--evo-text);
+}
+#evaluation-panel article {
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-top: 14px;
+  overflow-wrap: anywhere;
+}
+.evo-reports {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 12px 0 16px;
+  table-layout: fixed;
+  font-size: 13px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.evo-reports th,
+.evo-reports td {
+  padding: 10px 8px;
+  text-align: center;
+  vertical-align: middle;
+}
+.evo-reports th:first-child {
+  text-align: left;
+  width: 34%;
+  overflow-wrap: anywhere;
+}
+.evo-reports thead th {
+  font-size: 12px;
+  color: var(--evo-text);
+  font-weight: 500;
+}
+.evo-reports tbody tr {
+  border-top: 1px solid var(--line);
+}
+.evo-reports tbody th {
+  font-weight: 500;
+}
+.evo-reports tbody tr:hover {
+  background: var(--evo-tint);
+}
+.evo-reports.evo-breakdown {
+  margin: 0 0 12px;
+}
+.evo-reports.evo-breakdown thead {
+  background: var(--evo-tint);
+}
+.evo-breakdown tfoot tr {
+  border-top: 2px solid var(--line);
+}
+.evo-breakdown tfoot :is(th, td) {
+  font-weight: 700;
+}
+.evo-breakdown tfoot tr + tr {
+  border-top: 1px solid var(--line);
+}
+.evo-breakdown tfoot td[colspan] {
+  font-weight: 400;
+  color: var(--evo-text);
+}
+.evo-comparison tbody :is(th, td) {
+  padding-block: 7px;
+  overflow-wrap: anywhere;
+}
+.evo-comparison tbody :is(.evo-group, .evo-total) :is(th, td) {
+  font-weight: 650;
+  padding-block: 10px;
+}
+.evo-comparison tbody .evo-total {
+  background: var(--evo-tint);
+}
+.evo-comparison tbody .evo-subitem th {
+  padding-left: 1.45em;
+  color: var(--evo-text);
+}
+.evo-comparison tbody .evo-level th {
+  padding-left: 2.45em;
+  color: var(--evo-text);
+}
+.evo-comparison tbody .evo-level {
+  font-size: 12px;
+}
+.evo-gains > span {
+  display: inline-block;
+}
+@media (max-width: 950px) {
+  .evo-metrics > div {
+    padding: 0 12px;
+  }
+  .evo-metrics dd {
+    font-size: 18px;
+  }
+  .evo-reports th,
+  .evo-reports td {
+    padding: 8px 3px;
+  }
+}
+@container scorecard (max-width:640px) {
+  .evo-notes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .evo-detail-body {
+    margin-left: 0;
+  }
+  .evo-reports.evo-breakdown {
+    font-size: 12px;
+  }
+  .evo-reports th,
+  .evo-reports td {
+    padding: 8px 3px;
+  }
+  .evo-operator > summary {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 850px) {
+  .evo-reports:not(.evo-breakdown) :is(thead, tbody) {
+    display: block;
+  }
+  .evo-reports:not(.evo-breakdown) tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 12px;
+    padding: 10px 0;
+  }
+  .evo-reports:not(.evo-breakdown) thead {
+    display: none;
+  }
+  .evo-reports:not(.evo-breakdown) th:first-child {
+    width: 100%;
+    grid-column: 1/-1;
+    padding: 0;
+  }
+  .evo-reports:not(.evo-breakdown) td {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0;
+    font-size: 12px;
+  }
+  .evo-reports:not(.evo-breakdown) td:nth-child(n + 4) {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-start;
+  }
+  .evo-reports:not(.evo-breakdown) td:before {
+    content: attr(data-label);
+    font-size: 11px;
+    color: var(--evo-text);
+  }
+  .version-runs:not(.evo-breakdown) td:last-child {
+    grid-column: 1/-1;
+    flex-direction: row;
+    justify-content: flex-end;
+  }
+  .evo-record-header {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .evo-record-actions {
+    order: 1;
+    margin-top: 4px;
+  }
+}
+@media (max-width: 600px) {
+  #evo-runs .evo-title {
+    font-size: 15px;
+  }
+  .evo-metrics {
+    padding: 12px 0;
+  }
+  .evo-metrics > div {
+    padding: 0 6px;
+    text-align: center;
+  }
+  .evo-metrics dd {
+    font-size: 16px;
+  }
+  #evo-runs .evo-detail-body {
+    margin-left: 0;
+  }
+  #evo-runs .evo-log > div {
+    display: block;
+  }
+  #evo-runs .evo-log small {
+    display: block;
+  }
+}
+#evaluation-panel .evolution-task-pairs {
+  margin: 16px 0;
+  gap: 10px;
+}
+#evaluation-panel .evo-pagination {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 18px;
+}
+#evaluation-panel .evo-pagination select {
+  width: auto;
+  margin: 0;
+}
+@media (max-width: 700px) {
+  #evaluation-panel .evo-controls {
+    gap: 12px;
+  }
+  #evaluation-panel article {
+    padding: 14px;
+  }
+  #evaluation-panel .section-head {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+}
+
+#explore-create {
+  width: 100%;
+  max-height: none;
+  overflow: visible;
+}
+#explore-create section {
+  margin: 0;
+}
+#explore-create .evo-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 20px;
+}
+@media (max-width: 700px) {
+  #explore-create .evo-controls {
+    grid-template-columns: 1fr;
+  }
+}
+.evo-selection-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
+}
+.evo-selection-grid > div {
+  min-width: 0;
+}
+@media (max-width: 700px) {
+  .evo-selection-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+}
+
+#evaluation-panel .evo-selection-hint {
+  font-size: 11px;
+  line-height: 1.6;
+  margin: 8px 0 0;
+  color: var(--muted);
+}
+
+.evo-selection-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  gap: 8px 12px;
+  margin: 12px 0 4px;
+}
+.evo-selection-summary > #evo-final-selection {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 12px;
+}
+/* Use shared section padding and heading spacing, as on other pages. */
+#evaluation-panel #evo-runs > article {
+  margin: 0;
+}
+/* Typography hierarchy within the evolution configuration card. */
+#evaluation-panel #explore-create > .section-head > h2 {
+  font-size: 16px;
+  font-weight: 700;
+}
+#evaluation-panel #explore-create label {
+  font-size: 12px;
+  font-weight: 400;
+}
+#evaluation-panel #explore-create select,
+#evaluation-panel #explore-create input,
+#evaluation-panel #explore-create textarea {
+  font-size: 13px;
+}
+#evaluation-panel #explore-create button {
+  font-size: 13px;
+}
+#evaluation-panel #explore-create #evo-final-selection {
+  font-size: 12px;
+}
+
+#evaluation-panel #explore-create .evo-controls > div {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 12px;
+}
+#evo-baseline:disabled {
+  cursor: not-allowed;
+  background-color: color-mix(in srgb, var(--muted) 10%, transparent);
+  color: color-mix(in srgb, currentColor 75%, var(--muted));
+  opacity: 1;
+  text-overflow: ellipsis;
+}
+#evaluation-panel #explore-create .evo-controls label {
+  flex: none;
+  margin: 0;
+  white-space: nowrap;
+}
+#evaluation-panel #explore-create .evo-controls select {
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+}
+:is(#version-detail, #evo-runs) .version-goal {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  white-space: pre-wrap;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.7;
+  margin: 0 0 16px;
+  padding: 2px 0 2px 10px;
+  border-left: 3px solid var(--green);
+  color: inherit;
+}
+#evo-runs .version-goal {
+  margin: 10px 0 0;
+  overflow-wrap: anywhere;
+}
+.evo-choice-list {
+  --edge: #cedbda;
+  --strip: #f5f9f8;
+  --paper: #fff;
+  --ink: #253c3b;
+  --hint: #627774;
+  --picked: #dcefe8;
+  --accent: #167d69;
+  display: flex;
+  flex-direction: column;
+  height: 180px;
+  box-sizing: border-box;
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--paper);
+  color: var(--ink);
+}
+html[data-theme="dark"] .evo-choice-list {
+  --edge: #415358;
+  --strip: #253438;
+  --paper: #1d2b35;
+  --ink: #deebe8;
+  --hint: #acbfba;
+  --picked: #294c43;
+  --accent: #72cbb2;
+}
+.evo-choice-list:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.evo-selection-grid .evo-choice-list > input {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  color: var(--ink);
+  font: inherit;
+}
+.evo-selection-grid .evo-choice-list > input {
+  flex: none;
+  height: 34px;
+  padding: 0 10px 0 33px;
+  background: var(--strip)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='15' height='15' viewBox='0 0 20 20' fill='none' stroke='%237a928d' stroke-width='1.7' stroke-linecap='round'%3E%3Ccircle cx='8.3' cy='8.3' r='5.4'/%3E%3Cpath d='m12.4 12.4 4 4'/%3E%3C/svg%3E")
+    11px center no-repeat;
+  border-bottom: 1px solid var(--edge);
+  font-size: 13px;
+}
+.evo-choice-list input::placeholder {
+  color: var(--hint);
+}
+.evo-checks {
+  container-type: inline-size;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  padding: 4px;
+}
+.evo-checks label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 2px 8px;
+  cursor: pointer;
+  margin: 0;
+  padding: 5px 7px;
+  min-height: 33px;
+  box-sizing: border-box;
+  border-radius: 5px;
+  color: var(--ink);
+}
+.evo-checks label:hover {
+  background: var(--strip);
+}
+.evo-checks label:has(input:checked) {
+  background: var(--picked);
+}
+.evo-checks label:has(input:disabled) {
+  cursor: not-allowed;
+  color: var(--hint);
+}
+.evo-checks input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+  padding: 0;
+  margin: 0;
+}
+.evo-checks .source-name {
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+#evo-sources label {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+#evo-sources small {
+  font: 11px/1.5 monospace;
+  color: var(--hint);
+  overflow-wrap: anywhere;
+}
+@container (max-width:430px) {
+  #evo-sources label {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  #evo-sources small {
+    grid-column: 2/-1;
+    grid-row: 2;
+  }
+}
+.evo-choice-list > small {
+  padding: 4px 12px;
+  color: var(--hint);
+}

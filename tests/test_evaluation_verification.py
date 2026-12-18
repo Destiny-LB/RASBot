@@ -25,17 +25,20 @@ class PairedResultsTests(unittest.TestCase):
             submitted = workspace / '01_generate/submission/test_suite.json'
             submitted.parent.mkdir(parents=True)
             submitted.write_text('[{"id": 1}]')
-            report = workspace / 'report.json'
+            report = artifacts / 'review-reports.json'
+            config = workspace / 'config.json'
+            config.write_text('{}')
             shared.write_text('shared inputs')
             suite.write_text('{"job": [{"id": 1}]}')
             report.write_text('{"verdict": {"status": "pass"}}')
             result = dict(workspace=str(workspace), native_report=str(report), verified_input=str(suite),
-                          validation=dict(passed=True, suite_sha256=verification.digest(submitted),
+                          validation=dict(passed=True,
                                           atk_input_sha256=verification.digest(suite)), agent_manifest={'protected': {}})
             trial = dict(task_id='task', role='baseline', jobs=[], suite_jobs={}, report_path=str(report),
-                         verified_input=str(suite), evidence_hashes={report.name: verification.digest(report)},
+                         verified_input=str(suite), report_sha256=verification.digest(report),
+                         evidence_hashes={config.name: verification.digest(config)},
                          shared_inputs_sha256=verification.digest(shared), evaluation_result=result,
-                         evaluation_hashes={p.name: verification.digest(p) for p in (shared, suite)})
+                         evaluation_hashes={p.name: verification.digest(p) for p in (shared, suite, report)})
             evo = Mock()
             evo.store.root = root
             evo.store.get.return_value = dict(version='v', result=dict(result))
@@ -144,11 +147,11 @@ class PairedResultsTests(unittest.TestCase):
             shared = root / "runs" / "task" / "evidence" / "shared-inputs.sha256"
             shared.parent.mkdir(parents=True)
             shared.write_bytes(b"original")
-            report = root / "report.json"
+            report = shared.parent / "review-reports.json"
             report.write_text("{}")
             trial = dict(role="baseline", task_id="task", slug="sample", report_path=str(report),
                          shared_inputs_sha256=verification.digest(shared),
-                         evidence_hashes={report.name:verification.digest(report)})
+                         evidence_hashes={report.relative_to(root).as_posix():verification.digest(report)})
             shared.write_bytes(b"changed")
             evo = Mock()
             evo.store.root = root

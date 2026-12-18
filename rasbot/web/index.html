@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>RASBot · 可靠性控制台</title>
+    <script>
+      try {
+        const theme = localStorage.getItem('rasbot.theme') || 'system';
+        document.documentElement.dataset.theme =
+          theme === 'system'
+            ? matchMedia('(prefers-color-scheme: dark)').matches
+              ? 'dark'
+              : 'light'
+            : theme;
+      } catch {}
+    </script>
+    <meta name="rasbot-token" content="__TOKEN__" />
+    <link rel="stylesheet" href="/web/styles/base.css" />
+    <link rel="stylesheet" href="/web/styles/components.css" />
+    <link rel="stylesheet" href="/web/styles/dashboard.css" />
+    <link rel="stylesheet" href="/web/styles/evolution.css" />
+    <link rel="stylesheet" href="/web/styles/versions.css" />
+    <link rel="stylesheet" href="/web/styles/engines.css" />
+    <link rel="stylesheet" href="/web/styles/settings.css" />
+    <script type="module" src="/web/app.js"></script>
+  </head>
+  <body>
+    <aside>
+      <div class="brand">
+        <svg
+          class="brand-mark"
+          viewBox="0 0 40 40"
+          width="38"
+          height="38"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <rect x="1" y="1" width="38" height="38" rx="11" fill="#b4e6d3" />
+          <path
+            d="M29 14a11 11 0 1 0 1.4 10"
+            fill="none"
+            stroke="#24584b"
+            stroke-width="2.3"
+            stroke-linecap="round"
+          />
+          <path
+            d="m25 14 4.8.3-.2-4.8"
+            fill="none"
+            stroke="#24584b"
+            stroke-width="2.3"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+          <path
+            d="m15 20 3.5 3.5 6.5-7"
+            fill="none"
+            stroke="#24584b"
+            stroke-width="2.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+          <circle cx="30.4" cy="24" r="2.6" fill="#167d69" /></svg
+        ><span>RASBot</span>
+      </div>
+      <div class="brand-sub">RELIABILITY WORKSPACE</div>
+      <nav>
+        <button type="button" class="active" data-route="#dashboard"
+          ><span class="nav-icon" aria-hidden="true"
+            ><svg
+              viewBox="0 0 24 24"
+              width="20"
+              height="20"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              focusable="false"
+            >
+              <rect x="3" y="3" width="7" height="7" rx="1.5" />
+              <rect x="14" y="3" width="7" height="7" rx="1.5" />
+              <rect x="3" y="14" width="7" height="7" rx="1.5" />
+              <rect x="14" y="14" width="7" height="7" rx="1.5" /></svg></span
+          ><span class="nav-text">任务控制台</span></button>
+        <button type="button" data-route="#evaluation-panel"
+          ><span class="nav-icon" aria-hidden="true"
+            ><svg
+              viewBox="0 0 24 24"
+              width="20"
+              height="20"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              focusable="false"
+            >
+              <path
+                d="M20 8a8.5 8.5 0 0 0-14-3L3 8m0-5v5h5M4 16a8.5 8.5 0 0 0 14 3l3-3m0 5v-5h-5"
+              /></svg></span
+          ><span class="nav-text">自主演进</span></button>
+        <button type="button" data-route="#version-panel"
+          ><span class="nav-icon" aria-hidden="true"
+            ><svg
+              viewBox="0 0 24 24"
+              width="20"
+              height="20"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              focusable="false"
+            >
+              <circle cx="6" cy="5" r="2" />
+              <circle cx="6" cy="19" r="2" />
+              <circle cx="18" cy="5" r="2" />
+              <path d="M6 7v10m12-10v2a6 6 0 0 1-6 6H6" /></svg></span
+          ><span class="nav-text">版本管理</span></button>
+        <button type="button" data-route="#execution-engine"
+          ><span class="nav-icon" aria-hidden="true"
+            ><svg
+              viewBox="0 0 24 24"
+              width="20"
+              height="20"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              focusable="false"
+            >
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <path d="m7 8 4 4-4 4m7 0h3" /></svg></span
+          ><span class="nav-text">执行引擎</span></button>
+        <button type="button" data-route="#settings"
+          ><span class="nav-icon" aria-hidden="true"
+            ><svg
+              viewBox="0 0 24 24"
+              width="20"
+              height="20"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              focusable="false"
+            >
+              <circle cx="12" cy="12" r="3" />
+              <path
+                d="m10 3-.6 2.1-2 .9-2-.6-2 3.4 1.5 1.5v2.4L3.4 14l2 3.4 2-.6 2 .9L10 20h4l.6-2.3 2-.9 2 .6 2-3.4-1.5-1.3v-2.4l1.5-1.5-2-3.4-2 .6-2-.9L14 3Z"
+              /></svg></span
+          ><span class="nav-text">平台设置</span></button>
+      </nav>
+      <div class="aside-bottom">● 本地工作空间</div>
+    </aside>
+    <p id="message" role="status"></p>
+    <div id="settings-toast" role="status" aria-live="polite"></div>
+    <div id="task-alerts" aria-live="polite"></div>
+    <dialog
+      class="confirm-dialog"
+      id="version-rollback-dialog"
+      aria-labelledby="version-rollback-title"
+      aria-describedby="version-rollback-agent version-rollback-current version-rollback-target version-rollback-warning"
+    >
+      <h2 id="version-rollback-title">回滚到父版本？</h2>
+      <p id="version-rollback-agent"></p>
+      <p>当前版本<br /><strong id="version-rollback-current"></strong></p>
+      <p>回滚目标<br /><strong id="version-rollback-target"></strong></p>
+      <p id="version-rollback-warning">回滚后，新任务将使用目标版本。</p>
+      <form method="dialog">
+        <button value="rollback" class="primary confirm-delete">确认回滚</button
+        ><button value="cancel" autofocus>取消回滚</button>
+      </form>
+    </dialog>
+    <dialog
+      class="confirm-dialog"
+      id="evolution-delete-dialog"
+      aria-labelledby="evolution-delete-title"
+      aria-describedby="evolution-delete-warning"
+    >
+      <h2 id="evolution-delete-title">删除这条演进记录？</h2>
+      <p id="evolution-delete-id"></p>
+      <p id="evolution-delete-warning">
+        将删除本轮演进记录和本地工作目录。版本、采用历史、晋升成绩单及对照子任务的运行产物都会保留。
+      </p>
+      <form method="dialog">
+        <button value="delete" class="primary confirm-delete">确认删除</button
+        ><button value="cancel" autofocus>取消删除</button>
+      </form>
+    </dialog>
+    <main id="dashboard">
+      <div class="topline">
+        工作空间 / <strong>任务控制台</strong
+        ><span class="execution-engine-status" role="status">执行引擎未连接</span>
+      </div>
+      <div class="hero page-heading">
+        <div>
+          <h1>任务控制台</h1>
+          <p>创建测试任务，跟踪执行过程，查看验证结果。</p>
+        </div>
+        <button class="primary" id="create-task">＋ 新建任务</button>
+      </div>
+      <div class="domains" id="agent-cards" role="group" aria-label="按 Agent 筛选任务"></div>
+      <div class="stats">
+        <div><small>任务总数</small><strong id="stat-total">—</strong></div>
+        <div><small>进行中</small><strong id="stat-active">—</strong></div>
+        <div><small>执行成功</small><strong id="stat-success">—</strong></div>
+        <div><small>执行失败</small><strong id="stat-failed">—</strong></div>
+      </div>
+      <dialog id="report-dialog" aria-labelledby="report-title">
+        <header>
+          <h2 id="report-title">精度测试报告</h2>
+          <form method="dialog">
+            <button class="setup-close" title="关闭" aria-label="关闭精度报告"></button>
+          </form>
+        </header>
+        <section><iframe id="report-content" title="精度报告正文" sandbox></iframe></section>
+      </dialog>
+
+      <dialog
+        class="confirm-dialog"
+        id="delete-dialog"
+        aria-labelledby="delete-title"
+        aria-describedby="delete-warning"
+      >
+        <h2 id="delete-title">删除这个任务？</h2>
+        <p id="delete-name"></p>
+        <p id="delete-id"></p>
+        <p id="delete-warning">将关闭该任务关联的执行引擎会话，并清除任务记录、工作区、报告和轨迹。</p>
+        <form method="dialog">
+          <button value="delete" class="primary confirm-delete">确认删除</button
+          ><button value="cancel" autofocus>取消删除</button>
+        </form>
+      </dialog>
+      <dialog id="create-dialog" aria-labelledby="create-title">
+        <div id="create-toast" popover="manual" class="dialog-toast" role="status" aria-live="polite"></div>
+        <section>
+          <div class="section-head"><h2 id="create-title">新建 Agent 任务</h2></div>
+          <select id="task-agent" aria-label="Agent"></select>
+          <div id="task-domain-config">
+            <label id="task-kind-label" for="operator-toggle">测试算子</label>
+            <div id="operator-picker">
+              <select id="slug" hidden></select
+              ><button
+                type="button"
+                id="operator-toggle"
+                aria-expanded="false"
+                aria-controls="operator-menu"
+                disabled
+              >
+                选择算子
+              </button>
+              <div id="operator-menu" hidden>
+                <input
+                  id="operator-search"
+                  type="search"
+                  aria-label="搜索算子"
+                  placeholder="搜索算子名称或标识"
+                />
+                <div id="operator-results"></div>
+              </div>
+            </div>
+          </div>
+          <div class="create-actions">
+            <button id="create" class="primary" disabled>创建精度测试任务</button>
+            <form method="dialog"><button id="cancel-create" type="submit">取消任务创建</button></form>
+          </div>
+        </section>
+      </dialog>
+      <div class="grid task-grid">
+        <section class="task-list">
+          <div class="section-head">
+            <h2>实验任务</h2>
+            <button id="refresh">↻ 刷新</button>
+          </div>
+          <div id="task-types" role="group" aria-label="按任务类型筛选">
+            <button data-type="all" aria-pressed="true">全部任务</button>
+            <button data-type="ordinary" aria-pressed="false">普通任务</button>
+            <button data-type="evolution" aria-pressed="false">演进任务</button>
+          </div>
+          <input id="search" aria-label="搜索任务" placeholder="搜索任务、Agent、任务 ID…" />
+          <div class="table-heading"><span>任务 / Agent</span><span>状态</span></div>
+          <div class="task-list-body" tabindex="0" aria-label="实验任务列表"><ul id="tasks"></ul></div>
+        </section>
+        <section class="task-detail">
+          <div class="section-head">
+            <h2>任务详情</h2>
+            <span id="detail-status"></span>
+          </div>
+          <div class="task-detail-body" tabindex="0" aria-label="任务详情内容">
+            <div id="summary"><p class="empty">选择左侧任务，查看执行轨迹。</p></div>
+            <div id="timeline"></div>
+            <details>
+              <summary>原始运行记录 JSON</summary>
+              <pre id="detail"></pre>
+            </details>
+          </div>
+        </section>
+      </div>
+    </main>
+    <main id="version-panel" hidden>
+      <div class="topline">
+        工作空间 / <strong>版本管理</strong
+        ><span class="execution-engine-status" role="status">执行引擎未连接</span>
+      </div>
+      <div class="block-heading page-heading">
+        <h1>版本管理</h1>
+        <p>查看改进摘要、源码差异与采用历史，管理当前采用的版本。</p>
+      </div>
+      <div class="grid">
+        <section>
+          <h2>版本谱系</h2>
+          <div class="version-filter-row">
+            <select id="version-agent" aria-label="所属 Agent">
+              <option value="">全部 Agents</option></select
+            ><button id="versions-refresh">刷新版本</button>
+          </div>
+          <ul id="versions" aria-label="版本谱系"></ul>
+        </section>
+        <section class="version-audit">
+          <h2>版本审计</h2>
+          <div id="version-detail"><p>选择版本查看源码差异与评测证据。</p></div>
+        </section>
+      </div>
+    </main>
+    <main id="evaluation-panel" hidden>
+      <div class="topline">
+        工作空间 / <strong>自主演进</strong
+        ><span class="execution-engine-status" role="status">执行引擎未连接</span>
+      </div>
+      <div class="block-heading page-heading">
+        <h1>自主演进</h1>
+        <p>设定改进目标，结合历史任务与演进经验，让 Agent 持续演进。</p>
+      </div>
+      <section id="explore-create" class="explore-inline">
+        <div class="section-head"><h2>创建演进</h2></div>
+        <div class="evo-controls">
+          <div>
+            <label for="evo-agent">演进对象</label
+            ><select id="evo-agent"></select>
+          </div>
+          <div>
+            <label for="evo-baseline">基线版本</label>
+            <select id="evo-baseline" disabled>
+              <option value="">正在读取基线版本…</option>
+            </select>
+          </div>
+        </div>
+        <div class="evo-task-selection">
+          <div class="evo-selection-grid">
+            <div>
+              <label id="evo-sources-label" for="evo-sources-search">要诊断的历史任务（可多选）</label>
+              <div class="evo-choice-list">
+                <input
+                  type="search"
+                  id="evo-sources-search"
+                  aria-label="搜索历史任务"
+                  aria-controls="evo-sources"
+                  placeholder="搜索算子名称、版本 ID 或任务 ID"
+                />
+                <div
+                  id="evo-sources"
+                  class="evo-checks"
+                  role="group"
+                  aria-labelledby="evo-sources-label"
+                ></div>
+                <small id="evo-sources-empty" role="status" hidden>没有匹配项</small>
+              </div>
+            </div>
+            <div>
+              <label id="evo-slugs-label" for="evo-slugs-search">独立验证算子（需选 1～2 个）</label>
+              <div class="evo-choice-list">
+                <input
+                  type="search"
+                  id="evo-slugs-search"
+                  aria-label="搜索独立验证算子"
+                  aria-controls="evo-slugs"
+                  placeholder="搜索名称或标识"
+                />
+                <div id="evo-slugs" class="evo-checks" role="group" aria-labelledby="evo-slugs-label"></div>
+                <small id="evo-slugs-empty" role="status" hidden>没有匹配项</small>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="evo-selection-summary">
+          <p id="evo-final-selection" class="notice" role="status">正在加载任务选择…</p>
+        </div>
+        <label for="evo-goal">改进目标（必填）</label
+        ><textarea
+          id="evo-goal"
+          required
+          maxlength="4000"
+          placeholder="描述当前任务希望解决的问题或改善的能力，也可说明需要保持的行为。"
+        ></textarea>
+        <div class="evo-actions"><button class="primary" id="evo-start">启动演进</button></div>
+        <p id="evo-message" role="status"></p>
+      </section>
+      <section class="evo-history-section">
+        <div class="section-head"><h2>演进记录</h2></div>
+        <div id="evo-runs"></div>
+        <div class="evo-pagination">
+          <button id="evo-prev">上一页</button><span id="evo-page-info" role="status"></span
+          ><button id="evo-next">下一页</button><label for="evo-page-size">每页</label
+          ><select id="evo-page-size">
+            <option value="5">5 条</option>
+            <option value="10">10 条</option>
+            <option value="20">20 条</option>
+          </select>
+        </div>
+      </section>
+    </main>
+    <main id="execution-engine-page" class="engine-page" hidden>
+      <div class="topline">
+        工作空间 / <strong>执行引擎</strong
+        ><span class="execution-engine-status" role="status">执行引擎未连接</span>
+      </div>
+      <div class="hero page-heading">
+        <div>
+          <h1>执行引擎</h1>
+          <p>任务上下文自动关联，对话与工具反馈留在平台中。</p>
+        </div>
+        <button id="panel-refresh">↻ 刷新会话</button>
+      </div>
+      <div class="agent-layout">
+        <section class="agent-context">
+          <div class="section-head"><h2>实验任务</h2></div>
+          <select id="panel-agent" aria-label="筛选 Agent">
+            <option value="">全部 Agents</option></select
+          ><input id="panel-search" aria-label="搜索实验任务" placeholder="搜索任务、Agent、任务 ID…" />
+          <div class="panel-task-scroll">
+            <ul id="panel-tasks"></ul>
+            <p id="panel-task-empty" class="empty" hidden>没有匹配的任务</p>
+          </div>
+          <p id="panel-context" class="notice"></p>
+          <button id="panel-stop" disabled>停止当前执行</button>
+        </section>
+        <section class="agent-chat">
+          <div class="section-head"><h2 id="panel-engine-title">执行引擎</h2></div>
+          <div id="panel-messages" aria-live="polite">
+            <div class="chat-empty">
+              <h2>从当前任务开始</h2>
+              <p>连接会话后，你可以要求生成用例、解释错误或调整实验。执行引擎由平台连接，无需再次登录。</p>
+            </div>
+          </div>
+          <div class="composer">
+            <textarea
+              aria-label="消息"
+              id="panel-input"
+              placeholder="例如：按当前 Agent 的任务契约执行，并解释验证结果。"
+              disabled
+            ></textarea>
+            <div class="section-head">
+              <small>Ctrl + Enter 发送 · 首条消息自动携带任务契约</small
+              ><button id="panel-send" class="primary" disabled>发送 ↑</button>
+            </div>
+            <p id="panel-feedback" role="status"></p>
+          </div>
+        </section>
+      </div>
+    </main>
+    <main id="settings-page" hidden>
+      <div class="topline">
+        工作空间 / <strong>平台设置</strong
+        ><span class="execution-engine-status" role="status">执行引擎未连接</span>
+      </div>
+      <div class="hero page-heading">
+        <div>
+          <h1 id="settings-title">平台设置</h1>
+          <p>管理平台配置，定制使用体验。</p>
+        </div>
+      </div>
+      <section class="settings-options">
+        <div class="settings-row">
+          <label for="execution-engine-select">执行引擎</label
+          ><select id="execution-engine-select" disabled></select>
+        </div>
+        <div class="settings-row">
+          <label for="model-toggle" id="model-label">模型选择</label>
+          <div id="model-picker">
+            <select id="model-selection" inert aria-hidden="true" disabled>
+              <option value="">跟随当前执行引擎</option></select
+            ><button
+              type="button"
+              id="model-toggle"
+              aria-haspopup="dialog"
+              aria-expanded="false"
+              aria-controls="model-menu"
+              aria-labelledby="model-label model-toggle"
+              disabled
+            >
+              跟随当前执行引擎
+            </button>
+            <div id="model-menu" role="dialog" aria-label="选择模型" hidden>
+              <input
+                id="model-search"
+                type="search"
+                role="combobox"
+                aria-label="搜索模型"
+                placeholder="搜索模型名称、ID 或提供方"
+                autocomplete="off"
+                aria-controls="model-results"
+                aria-autocomplete="list"
+                aria-expanded="true"
+              />
+              <div id="model-results" role="listbox" aria-labelledby="model-label"></div>
+              <div id="model-empty" role="status" hidden>没有匹配的模型</div>
+            </div>
+          </div>
+        </div>
+        <div class="settings-row">
+          <label for="reasoning-effort">推理强度</label
+          ><select id="reasoning-effort" disabled>
+            <option value="">跟随执行引擎</option>
+          </select>
+        </div>
+        <div class="settings-row hw-environment">
+          <span>精度测试环境</span>
+          <div class="settings-buttons">
+            <button id="hw-edit" disabled>连接</button
+            ><button id="hw-off" title="断开全部环境连接" disabled>断开</button
+            ><button id="hw-open-setup">配置</button>
+          </div>
+        </div>
+        <div class="settings-row">
+          <label for="display-theme">外观主题</label
+          ><select id="display-theme">
+            <option value="system">跟随系统</option>
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+          </select>
+        </div>
+        <div class="settings-row">
+          <label for="task-notifications">任务通知</label
+          ><select id="task-notifications">
+            <option value="off">关闭通知</option>
+            <option value="page">页面内</option>
+            <option value="desktop">桌面</option>
+          </select>
+        </div>
+        <p id="execution-engine-selection-state" class="sr-only" role="status"></p>
+      </section>
+      <dialog
+        class="confirm-dialog"
+        id="hw-disconnect-dialog"
+        aria-labelledby="hw-disconnect-title"
+        aria-describedby="hw-disconnect-warning"
+      >
+        <h2 id="hw-disconnect-title">断开精度测试环境？</h2>
+        <p id="hw-disconnect-warning">将断开当前所有设备的 SSH 连接。已提交的远端作业可能继续运行。</p>
+        <form method="dialog">
+          <button value="disconnect" class="primary confirm-delete">确认断开</button
+          ><button value="cancel" autofocus>取消断开</button>
+        </form>
+      </dialog>
+      <dialog id="hw-setup-dialog" aria-labelledby="hw-setup-title">
+        <header>
+          <h2 id="hw-setup-title">精度测试环境配置</h2>
+          <form method="dialog">
+            <button class="setup-close" title="关闭" aria-label="关闭配置弹窗"></button>
+          </form>
+        </header>
+        <div class="setup-stages">
+          <div class="setup-stage">
+            <span class="setup-marker" aria-hidden="true"></span>
+            <div>
+              <div class="setup-row">
+                <h3>环境配置</h3>
+                <span class="setup-state" id="hw-configuration-state" role="status"></span>
+              </div>
+            </div>
+          </div>
+          <div class="setup-stage">
+            <span class="setup-marker" aria-hidden="true"></span>
+            <div>
+              <div class="setup-row">
+                <h3>用例冒烟 <small>ops-math-v910-aclnnExpm1</small></h3>
+                <span class="setup-state" id="hw-smoke-state" role="status"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <footer>
+          <button id="hw-run" disabled>开始配置</button><button id="hw-smoke" disabled>启动冒烟</button>
+        </footer>
+      </dialog>
+      <dialog id="hw-dialog">
+        <div id="hw-saved-toast" class="dialog-toast" role="status" aria-live="polite"></div>
+        <form id="hw-form">
+          <h2>精度测试环境连接</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>节点</th>
+                <th>IP 地址</th>
+                <th>端口</th>
+                <th>用户名</th>
+                <th>密码</th>
+              </tr>
+            </thead>
+            <tbody id="hw-rows"></tbody>
+          </table>
+          <p id="hw-error" role="status"></p>
+          <footer>
+            <small>凭据由 Windows DPAPI 加密保存</small><button id="hw-connect" type="submit">连接环境</button
+            ><button id="hw-save" type="submit">保存配置</button
+            ><button id="hw-cancel" type="button">取消连接</button>
+          </footer>
+        </form>
+      </dialog>
+    </main>
+  </body>
+</html>

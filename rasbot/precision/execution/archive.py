@@ -111,7 +111,7 @@ def collect_files(store, run, record, artifacts):
     bundle = reports.collect(workspace)
     analysis = bundle['analysis']
     raw_report = json.dumps(bundle, ensure_ascii=False).encode()
-    (artifacts / (reports.ARCHIVE if scatter else reports.BUNDLE)).write_bytes(raw_report)
+    (artifacts / reports.ARCHIVE).write_bytes(raw_report)
     # The runner and configuration belong to the workspace, not to one batch.
     inputs = {name: value for name, value in protected.items() if name.startswith("02_atk_run/")}
     inputs[config_name] = hashlib.sha256(config_bytes).hexdigest()
@@ -159,8 +159,6 @@ def collect_files(store, run, record, artifacts):
         # Blind review needs the same device-side violation evidence for every operator.
         raw = queue.execute(evidence_command(output), Path(native_metrics.__file__).read_bytes())
         (artifacts / f'metrics-{job}.json').write_bytes(raw)
-        if scatter:
-            record['suite_jobs'][job]['overflow_checked'] = True
     (artifacts / "executed-suite.json").write_text(json.dumps(suites_by_job, ensure_ascii=False), encoding="utf8")
     if not bundle["source_sha256"]:
         raise ValueError("缺少原始报告 03_report/analysis.json 或 Markdown、HTML 主报告")

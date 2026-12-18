@@ -79,6 +79,11 @@ def _write_remote_job(remote_ws, suite_rel, output_index, ids, log_text, *, inva
     return _after_file(suite_path)
 
 
+def _snapshot(ws, suite, job):
+    (ws / "02_atk_run/atk_run_config.json").write_text("{}")
+    return submit_snapshot.freeze_suite(ws, suite, job).relative_to(ws).as_posix()
+
+
 class AtkLogDeliveryTests(unittest.TestCase):
     def setUp(self):
         mock_queue_probe(self)
@@ -163,7 +168,7 @@ class AtkLogDeliveryTests(unittest.TestCase):
         job = dict(job_id="job", server="npu", status="completed", result_exit_code=0)
         with tempfile.TemporaryDirectory() as tmp, patch.object(Path, "glob", return_value=[Path(tmp) / "job.json"]):
             for suite, expected in ((prefix + "test_suite.atk.json", True),
-                                    ("02_atk_run/atk_input/test_suite.atk.json", True),
+                                    ("02_atk_run/atk_input/test_suite.atk.json", False),
                                     (prefix + "probe.atk.json", True),
                                     (prefix.replace("/job/", "/other/") + "test_suite.atk.json", False),
                                     (["malformed"], False)):
@@ -178,9 +183,9 @@ class AtkLogDeliveryTests(unittest.TestCase):
             sub_a = _write_remote_job(ws, suite_a, 0, [1, 2], _atk_row(1, True) + _atk_row(2, False))
             sub_b = _write_remote_job(ws, suite_b, 1, [3], _atk_row(3, True))
             summary = summarize_jobs([
-                dict(job_id="job-a", workspace=str(ws), test_suite_json=suite_a, output_index=0,
+                dict(job_id="job-a", workspace=str(ws), test_suite_json=_snapshot(ws, suite_a, "job-a"), output_index=0,
                      result_exit_code=0, submitted_at=sub_a),
-                dict(job_id="job-b", workspace=str(ws), test_suite_json=suite_b, output_index=1,
+                dict(job_id="job-b", workspace=str(ws), test_suite_json=_snapshot(ws, suite_b, "job-b"), output_index=1,
                      result_exit_code=0, submitted_at=sub_b),
             ], expected_workspace=str(ws))
             self.assertTrue(summary["all_cases_compared"])
@@ -196,7 +201,7 @@ class AtkLogDeliveryTests(unittest.TestCase):
             sub_err = _write_remote_job(ws, suite_err, 2, [10, 11, 12],
                                         _atk_row(10, True) + "case id_11: execution_error\n", invalid_ids=None)
             err_summary = summarize_jobs([
-                dict(job_id="job-err", workspace=str(ws), test_suite_json=suite_err, output_index=2,
+                dict(job_id="job-err", workspace=str(ws), test_suite_json=_snapshot(ws, suite_err, "job-err"), output_index=2,
                      result_exit_code=0, submitted_at=sub_err),
             ], expected_workspace=str(ws))
             self.assertFalse(err_summary["all_cases_compared"])
@@ -208,9 +213,9 @@ class AtkLogDeliveryTests(unittest.TestCase):
             suite_retry = "02_atk_run/atk_input/retry.atk.json"
             sub_retry = _write_remote_job(ws, suite_retry, 3, [11, 12], _atk_row(11, True) + _atk_row(12, True))
             retried = summarize_jobs([
-                dict(job_id="job-err", workspace=str(ws), test_suite_json=suite_err, output_index=2,
+                dict(job_id="job-err", workspace=str(ws), test_suite_json=_snapshot(ws, suite_err, "job-err"), output_index=2,
                      submitted_at=sub_err, finished_at="2026-12-11T01:00:00+00:00"),
-                dict(job_id="job-retry", workspace=str(ws), test_suite_json=suite_retry, output_index=3,
+                dict(job_id="job-retry", workspace=str(ws), test_suite_json=_snapshot(ws, suite_retry, "job-retry"), output_index=3,
                      submitted_at=sub_retry, finished_at="2026-12-11T01:05:00+00:00"),
             ], expected_workspace=str(ws))
             self.assertTrue(retried["all_cases_compared"])
@@ -225,8 +230,8 @@ class AtkLogDeliveryTests(unittest.TestCase):
             pilot_log.parent.mkdir(parents=True, exist_ok=True)
             pilot_log.write_text(_atk_row(1, False), encoding="utf-8")
             pilot_and_formal = summarize_jobs([
-                dict(job_id="job-pilot", workspace=str(ws), test_suite_json=suite_pilot, output_index=4, submitted_at=sub_pilot),
-                dict(job_id="job-a", workspace=str(ws), test_suite_json=suite_a, output_index=0, submitted_at=sub_a),
+                dict(job_id="job-pilot", workspace=str(ws), test_suite_json=_snapshot(ws, suite_pilot, "job-pilot"), output_index=4, submitted_at=sub_pilot),
+                dict(job_id="job-a", workspace=str(ws), test_suite_json=_snapshot(ws, suite_a, "job-a"), output_index=0, submitted_at=sub_a),
             ], expected_workspace=str(ws))
             self.assertTrue(pilot_and_formal["all_cases_compared"])
             self.assertEqual(pilot_and_formal["total_cases"], 3)
@@ -236,8 +241,8 @@ class AtkLogDeliveryTests(unittest.TestCase):
             suite_repeat = "02_atk_run/atk_input/repeat.atk.json"
             sub_repeat = _write_remote_job(ws, suite_repeat, 5, [1], _atk_row(1, False))
             flaky = summarize_jobs([
-                dict(job_id="job-a", workspace=str(ws), test_suite_json=suite_a, output_index=0, submitted_at=sub_a),
-                dict(job_id="job-repeat", workspace=str(ws), test_suite_json=suite_repeat, output_index=5, submitted_at=sub_repeat),
+                dict(job_id="job-a", workspace=str(ws), test_suite_json=_snapshot(ws, suite_a, "job-a"), output_index=0, submitted_at=sub_a),
+                dict(job_id="job-repeat", workspace=str(ws), test_suite_json=_snapshot(ws, suite_repeat, "job-repeat"), output_index=5, submitted_at=sub_repeat),
             ], expected_workspace=str(ws))
             self.assertTrue(flaky["all_cases_compared"])
             self.assertEqual(flaky["non_deterministic"], 1)
@@ -245,7 +250,7 @@ class AtkLogDeliveryTests(unittest.TestCase):
 
             # Non-zero exit code and path traversal are rejected.
             bad = summarize_jobs([
-                dict(job_id="bad-exit", workspace=str(ws), test_suite_json=suite_a, output_index=0,
+                dict(job_id="bad-exit", workspace=str(ws), test_suite_json=_snapshot(ws, suite_a, "job-a"), output_index=0,
                      result_exit_code=1, submitted_at=sub_a),
                 dict(job_id="bad-path", workspace=str(ws), test_suite_json="../escape.json", output_index=0,
                      submitted_at=sub_a),
@@ -285,29 +290,17 @@ class AtkLogDeliveryTests(unittest.TestCase):
             self.assertEqual(obs["ambiguous"], 0)
             self.assertEqual(res["comparison_count"], 1)
 
-    def test_overwritten_suite_after_submission_is_rejected(self):
+    def test_unbound_suite_is_rejected_even_when_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp).resolve()
             suite_rel = "02_atk_run/atk_input/test_suite.atk.json"
-            # Original batch had 2 cases, log only ran case 1.
-            submitted_at = _write_remote_job(ws, suite_rel, 0, [1, 2], _atk_row(1, True), invalid_ids=None)
-            first = summarize_jobs([
-                dict(job_id="job-old", workspace=str(ws), test_suite_json=suite_rel, output_index=0,
+            submitted_at = _write_remote_job(ws, suite_rel, 0, [1], _atk_row(1, True))
+            result = summarize_jobs([
+                dict(job_id="job", workspace=str(ws), test_suite_json=suite_rel, output_index=0,
                      result_exit_code=0, submitted_at=submitted_at),
             ], expected_workspace=str(ws))
-            self.assertFalse(first["all_cases_compared"])
-
-            # Overwrite same filename with only case 1 AFTER submission timestamp.
-            suite_path = ws / suite_rel
-            suite_path.write_text(json.dumps([{"id": 1, "inputs": []}]), encoding="utf-8")
-            after_ts = datetime.fromisoformat(submitted_at).timestamp() + 120
-            os.utime(suite_path, (after_ts, after_ts))
-            tampered = summarize_jobs([
-                dict(job_id="job-old", workspace=str(ws), test_suite_json=suite_rel, output_index=0,
-                     result_exit_code=0, submitted_at=submitted_at),
-            ], expected_workspace=str(ws))
-            self.assertFalse(tampered["all_cases_compared"])
-            self.assertTrue(any("提交后已被修改" in err for err in tampered["job_errors"]))
+            self.assertFalse(result["all_cases_compared"])
+            self.assertIn("快照", result["job_errors"][0])
 
             # Missing submitted_at is also rejected.
             no_ts = summarize_jobs([
@@ -332,16 +325,8 @@ class AtkLogDeliveryTests(unittest.TestCase):
             self.assertFalse(rejected["all_cases_compared"])
             self.assertTrue(any("不属于当前任务" in err for err in rejected["job_errors"]))
 
-            # Legacy mode (no expected_workspace) requires matching .workspace_origin.json.
-            no_origin = summarize_jobs([spec], local_workspace=str(root / "local-own"))
-            self.assertFalse(no_origin["all_cases_compared"])
-            (other_ws / ".workspace_origin.json").write_text(
-                json.dumps({"workspace_root": str(root / "local-other")}), encoding="utf-8"
-            )
-            wrong_origin = summarize_jobs([spec], local_workspace=str(root / "local-own"))
-            self.assertFalse(wrong_origin["all_cases_compared"])
-            right_origin = summarize_jobs([spec], local_workspace=str(root / "local-other"))
-            self.assertTrue(right_origin["all_cases_compared"])
+            spec["test_suite_json"] = _snapshot(other_ws, suite_rel, spec["job_id"])
+            self.assertTrue(summarize_jobs([spec], expected_workspace=str(other_ws))["all_cases_compared"])
 
     def test_report_job_references_do_not_override_task_evidence(self):
         for status in ("running", "queued", "failed", "completed"):
@@ -391,7 +376,7 @@ class AtkLogDeliveryTests(unittest.TestCase):
             "job_id": job_id,
             "status": "completed",
             "workspace": str(remote_ws),
-            "test_suite_json": suite_rel,
+            "test_suite_json": _snapshot(remote_ws, suite_rel, job_id),
             "output_index": 0,
             "result_exit_code": exit_code,
             "submitted_at": submitted_at,
@@ -421,7 +406,6 @@ class AtkLogDeliveryTests(unittest.TestCase):
         """Reproduces 66040f7e: 100% executed cleanly, 2 valid pass + 1 ATK-invalid (NaN/Inf)."""
         with tempfile.TemporaryDirectory() as tmp:
             analysis = json.dumps({
-                "schema_version": "precision_analysis.v2",
                 "verdict": {"status": "pass", "comparison_trustworthy": True},
                 "evidence": {"job_ids": ["job-1000"]},
                 "atk_observed": {
@@ -523,7 +507,7 @@ class AtkLogDeliveryTests(unittest.TestCase):
             path = "02_atk_run/atk_input/partial.json"
             stamp = _write_remote_job(ws, path, 0, [1, 2], _atk_row(1, False))
             receipt = dict(job_id="partial", status="failed", result_exit_code=1, workspace=str(ws),
-                           test_suite_json=path, output_index=0, submitted_at=stamp)
+                           test_suite_json=_snapshot(ws, path, "partial"), output_index=0, submitted_at=stamp)
             summary = summarize_jobs([receipt], expected_workspace=str(ws))
             result = dict(queue_receipts=[receipt], atk_log_observed=summary)
             assess_delivery(dict(trials=[dict(report_path="report.md")]), result)
@@ -544,7 +528,7 @@ class AtkLogDeliveryTests(unittest.TestCase):
                 path = f"02_atk_run/atk_input/{job}.json"
                 stamp = _write_remote_job(ws, path, index, ids, log)
                 receipt = dict(job_id=job, status="completed", workspace=str(ws), output_index=index,
-                               submitted_at=stamp, test_suite_json=path, result_exit_code=0)
+                               submitted_at=stamp, test_suite_json=_snapshot(ws, path, job), result_exit_code=0)
                 (queue / "completed" / (job + ".json")).write_text(json.dumps(receipt))
             summary = atk_log_summary.inspect_workspace(queue, expected_workspace=str(ws))["summary"]
             self.assertEqual(set(summary["jobs"]), {"focused", "probe01", "old"})

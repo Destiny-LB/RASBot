@@ -1,6 +1,21 @@
 """Adopt a candidate with positive net gain and no confirmed promotion red line."""
+import math
+import os
+
 POLICY = "precision-qeg"
 BASIS = "native-dfj-redlines"
+DEFAULT_MAX_Q_DROP = 5.0
+
+
+def configured_max_q_drop():
+    value = os.environ.get("RASBOT_PRECISION_MAX_Q_DROP", str(DEFAULT_MAX_Q_DROP))
+    try:
+        limit = float(value)
+    except ValueError:
+        limit = math.nan
+    if not 0 <= limit <= 100:
+        raise ValueError("RASBOT_PRECISION_MAX_Q_DROP 必须是 0 到 100 之间的数值")
+    return limit
 
 
 def canonical_gain(value):
@@ -19,14 +34,22 @@ def gain_limits(scorecard):
     return None, None
 
 
-def decide(scorecard):
-    decision = dict(scorecard, promotion_policy=POLICY, basis=BASIS)
+def decide(scorecard, *, max_drop=DEFAULT_MAX_Q_DROP):
+    decision = dict(scorecard, promotion_policy=POLICY, basis=BASIS,
+                    max_q_drop=max_drop, red_lines=list(scorecard['red_lines']))
+    q = scorecard.get('q') or {}
+    baseline, candidate = q.get('baseline'), q.get('candidate')
+    if baseline is not None and candidate is not None:
+        drop = baseline - candidate
+        if canonical_gain(drop - max_drop) > 0:
+            decision['red_lines'].append(dict(rule='baseline_q_drop', reference_q=baseline,
+                                              candidate_q=candidate, drop=drop, limit=max_drop))
     lower, upper = gain_limits(scorecard)
     if scorecard.get('g') is not None:
         decision['g'] = lower
     elif lower is not None:
         decision['g_bounds'] = dict(lower=lower, upper=upper)
-    if scorecard['red_lines']:
+    if decision['red_lines']:
         state, reason = 'rejected', '候选命中晋升红线'
     elif lower is not None and lower > 0:
         state = 'promoted'

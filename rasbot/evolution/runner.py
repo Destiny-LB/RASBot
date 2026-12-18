@@ -170,7 +170,8 @@ class Evolution:
         return {'runs': runs, 'page': page, 'page_size': page_size, 'total': total, 'pages': pages,
                 'active_agents': active_agents}
 
-    def create(self, source_ids, slugs, model=None, agent_id='precision', evolution_goal=''):
+    def create(self, source_ids, slugs, model=None, agent_id='precision', evolution_goal='',
+               *, baseline_version=None):
         if not isinstance(evolution_goal, str) or len(evolution_goal) > 4000:
             raise ValueError('改进目标必须是最多 4000 字的文本')
         evolution_goal = evolution_goal.strip()
@@ -212,6 +213,8 @@ class Evolution:
             baseline = self.runtime.adopted(agent_id)
             if baseline is None:
                 raise ValueError("所选 Agent 缺少初始 Harness")
+            if baseline_version is not None and baseline_version != baseline:
+                raise ValueError('演进基线仅支持当前采用版本，请刷新后重试')
             baseline_body = self.store.versions.load(baseline)
             if any(not adapter.eligible(s) for s in slugs):
                 raise ValueError('Evaluation task is unavailable')

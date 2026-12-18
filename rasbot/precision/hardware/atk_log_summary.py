@@ -43,20 +43,20 @@ def _safe_relative(suite):
     return relative
 
 
-def read_suite_at_submission(workspace, relative, submitted, job_id=None):
-    """Verify the digest in the receipt path. Legacy jobs only have timestamps."""
+def read_suite_at_submission(workspace, relative, submitted, job_id):
+    """Require a job-bound submission snapshot and verify its content digest."""
     if not isinstance(submitted, str) or not submitted.strip():
         return None, "回执缺少提交时间 submitted_at"
     try:
-        cutoff = datetime.fromisoformat(submitted.replace("Z", "+00:00")).timestamp()
+        datetime.fromisoformat(submitted.replace("Z", "+00:00"))
     except (ValueError, OverflowError):
         return None, "回执提交时间格式无效"
     relative = _safe_relative(str(relative))
     if relative is None:
         return None, "提交的用例路径无效"
     parts = relative.parts
-    snapshot = parts[:3] == ("02_atk_run", "atk_input", ".rasbot-submissions")
-    if snapshot and (len(parts) != 6 or parts[3] != job_id or not re.fullmatch("[0-9a-f]{64}", parts[4])):
+    if (len(parts) != 6 or parts[:3] != ("02_atk_run", "atk_input", ".rasbot-submissions")
+            or parts[3] != job_id or not re.fullmatch("[0-9a-f]{64}", parts[4]) or relative.suffix.lower() != ".json"):
         return None, "提交的用例快照与作业回执不符"
     workspace = Path(workspace).resolve()
     path = workspace / relative
@@ -66,8 +66,6 @@ def read_suite_at_submission(workspace, relative, submitted, job_id=None):
         io_target = _io_path(path)
         with io_target.open("rb") as stream:
             before = os.fstat(stream.fileno())
-            if not snapshot and max(before.st_ctime, before.st_mtime) >= cutoff:
-                return None, "用例文件在作业提交后已被修改，无法核实提交时的用例"
             raw = stream.read()
             after = os.fstat(stream.fileno())
             if (not os.path.samestat(after, io_target.stat())
@@ -75,37 +73,27 @@ def read_suite_at_submission(workspace, relative, submitted, job_id=None):
                     or before.st_mtime_ns != after.st_mtime_ns
                     or before.st_size != after.st_size):
                 return None, "用例文件在读取期间发生变化"
-            if snapshot and hashlib.sha256(raw).hexdigest() != parts[4]:
+            if hashlib.sha256(raw).hexdigest() != parts[4]:
                 return None, "提交的用例快照 SHA-256 校验失败"
             return raw, None
     except (FileNotFoundError, NotADirectoryError, OSError, ValueError, OverflowError) as exc:
         return None, f"提交的用例无法读取：{exc}"
 
 
-def read_at_submission(workspace, relative, submitted, job_id=None):
+def read_at_submission(workspace, relative, submitted, job_id):
     """Return the verified bytes or an empty result for unverifiable submissions."""
     raw, _ = read_suite_at_submission(workspace, relative, submitted, job_id)
     return raw or b""
 
 
-def _workspace_owned(ws, expected_workspace, local_workspace):
-    if expected_workspace:
-        try:
-            return ws == Path(expected_workspace).resolve()
-        except OSError:
-            return False
-    if local_workspace:
-        origin_path = ws / ".workspace_origin.json"
-        try:
-            if origin_path.resolve(strict=True) == origin_path and origin_path.is_relative_to(ws):
-                origin = json.loads(_io_path(origin_path).read_bytes())
-                return isinstance(origin, dict) and origin.get("workspace_root") == local_workspace
-        except (OSError, ValueError, UnicodeError):
-            return False
-    return False
+def _workspace_owned(ws, expected_workspace):
+    try:
+        return bool(expected_workspace) and ws == Path(expected_workspace).resolve()
+    except OSError:
+        return False
 
 
-def discover_workspace_receipts(queue_dir, *, expected_workspace="", local_workspace=""):
+def discover_workspace_receipts(queue_dir, *, expected_workspace):
     """Scan .atk_queue for every receipt belonging to this task's remote workspace."""
     root = Path(queue_dir)
     jobs = {}
@@ -129,7 +117,7 @@ def discover_workspace_receipts(queue_dir, *, expected_workspace="", local_works
                 ws = Path(raw_ws).resolve(strict=True)
             except OSError:
                 continue
-            if not _workspace_owned(ws, expected_workspace, local_workspace):
+            if not _workspace_owned(ws, expected_workspace):
                 continue
             job = receipt.get("job_id")
             if not isinstance(job, str) or job != path.stem:
@@ -234,7 +222,7 @@ def _parse_xlsx_case_statuses(output_dir, ws):
     return invalid, failed
 
 
-def _job_rows(spec, *, expected_workspace="", local_workspace=""):
+def _job_rows(spec, *, expected_workspace):
     job_id = spec.get("job_id") or ""
     exit_code = spec.get("result_exit_code")
     if spec.get("status") != "failed" and exit_code is not None and exit_code != 0:
@@ -250,7 +238,7 @@ def _job_rows(spec, *, expected_workspace="", local_workspace=""):
             return None, f"作业 {job_id} 远端工作区不存在"
     except OSError as exc:
         return None, f"作业 {job_id} 远端工作区无法访问：{exc}"
-    if not _workspace_owned(ws, expected_workspace, local_workspace):
+    if not _workspace_owned(ws, expected_workspace):
         return None, f"作业 {job_id} 的远端工作区不属于当前任务"
     raw_suite, err = read_suite_at_submission(ws, relative, spec.get("submitted_at"), job_id)
     if err:
@@ -271,8 +259,8 @@ def _job_rows(spec, *, expected_workspace="", local_workspace=""):
     return rows, None
 
 
-def _read_job(spec, *, expected_workspace="", local_workspace=""):
-    rows, error = _job_rows(spec, expected_workspace=expected_workspace, local_workspace=local_workspace)
+def _read_job(spec, *, expected_workspace):
+    rows, error = _job_rows(spec, expected_workspace=expected_workspace)
     if error:
         return None, error
     job_id = spec["job_id"]
@@ -309,7 +297,7 @@ def comparisons(content, ids, invalid_ids=(), failed_ids=()):
     return parsed
 
 
-def summarize_jobs(specs, *, expected_workspace="", local_workspace=""):
+def summarize_jobs(specs, *, expected_workspace):
     """Keep valid comparisons even if another attempt failed or disagreed."""
     ordered = sorted(
         specs,
@@ -328,7 +316,6 @@ def summarize_jobs(specs, *, expected_workspace="", local_workspace=""):
         observed, error = _read_job(
             spec,
             expected_workspace=expected_workspace,
-            local_workspace=local_workspace,
         )
         if error:
             job_errors.append(error)
@@ -384,12 +371,11 @@ def summarize_jobs(specs, *, expected_workspace="", local_workspace=""):
     }
 
 
-def inspect_workspace(queue_dir, *, expected_workspace="", local_workspace=""):
-    binding = dict(expected_workspace=expected_workspace, local_workspace=local_workspace)
-    receipts = discover_workspace_receipts(queue_dir, **binding)
+def inspect_workspace(queue_dir, *, expected_workspace):
+    receipts = discover_workspace_receipts(queue_dir, expected_workspace=expected_workspace)
     finished = [r for r in receipts if r.get("status") in ("completed", "failed")]
     return dict(status="verified", discovery="workspace", receipts=receipts,
-                summary=summarize_jobs(finished, **binding) if finished else None)
+                summary=summarize_jobs(finished, expected_workspace=expected_workspace) if finished else None)
 
 
 if __name__ == "__main__" and len(sys.argv) > 1:
@@ -399,24 +385,7 @@ if __name__ == "__main__" and len(sys.argv) > 1:
         content, invalid, failed = read_output(output, ws)
         header = json.dumps(dict(invalid=sorted(invalid), failed=sorted(failed)))
         sys.stdout.buffer.write(header.encode() + b"\n" + content)
-    elif len(sys.argv) in (4, 5):
-        raw = read_at_submission(*sys.argv[1:])
-        if raw:
-            sys.stdout.buffer.write(raw)
+    elif len(sys.argv) == 5:
+        sys.stdout.buffer.write(read_at_submission(*sys.argv[1:]))
     else:
-        payload = json.loads(sys.argv[1])
-        if isinstance(payload, dict) and payload.get("mode") == "workspace":
-            result = inspect_workspace(
-                Path(".atk_queue"),
-                expected_workspace=payload.get("expected_workspace") or "",
-                local_workspace=payload.get("local_workspace") or "",
-            )
-        elif isinstance(payload, dict):
-            result = summarize_jobs(
-                payload.get("specs") or [],
-                expected_workspace=payload.get("expected_workspace") or "",
-                local_workspace=payload.get("local_workspace") or "",
-            )
-        else:
-            result = summarize_jobs(payload)
-        print(json.dumps(result, ensure_ascii=False))
+        raise ValueError("无效的 ATK 取证参数")

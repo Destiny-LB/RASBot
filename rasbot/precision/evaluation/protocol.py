@@ -104,7 +104,12 @@ def finish(evo, run, trial=None, error=None):
         trial['verification_error'] = str(error)
         if trial.get("evaluation", {}).get("state") == "running":
             trial["evaluation"].update(state="failed", finished=now())
-    return evaluation.finish(evo, run, verify=verification.verify_cell, score=score, decide=promotion.decide)
+
+    def decide(card):
+        limit = run.get('policy', {}).get('max_q_drop', promotion.DEFAULT_MAX_Q_DROP)
+        return promotion.decide(card, max_drop=limit)
+
+    return evaluation.finish(evo, run, verify=verification.verify_cell, score=score, decide=decide)
 
 
 def collect_cell(trial, task):
@@ -124,8 +129,8 @@ states = {'native_cell', 'native_evaluation', 'native_review'}
 evaluator_modules = ('task_management/analysis.py',) + tuple(
     f'precision/{name}.py' for name in (
         '__init__', 'agent', 'analysis', 'package', 'promotion',
-        'benchmark/__init__', 'benchmark/catalog', 'benchmark/capability', 'benchmark/scatter_defects', 'benchmark/legacy_metrics',
-        'benchmark/efficiency', 'benchmark/rubric', 'benchmark/structural', 'benchmark/design', 'benchmark/independent', 'benchmark/judgment', 'benchmark/report_claims', 'benchmark/scoring',
+        'benchmark/__init__', 'benchmark/catalog', 'benchmark/capability', 'benchmark/scatter_defects',
+        'benchmark/efficiency', 'benchmark/rubric', 'benchmark/structural', 'benchmark/design', 'benchmark/independent', 'benchmark/judgment', 'benchmark/scoring',
         'evaluation/__init__', 'evaluation/protocol', 'evaluation/verification', 'evaluation/review',
         'execution/native_metrics', 'execution/tensor_outputs', 'execution/reports',
         'execution/provenance', 'execution/archive', 'benchmark/observations',
@@ -150,6 +155,7 @@ def promotion_valid(run):
             and run.get('decision', {}).get('basis') == BASIS)
 
 def initialize(evo, run):
+    run['policy']['max_q_drop'] = promotion.configured_max_q_drop()
     root = Path(run['root'])
     paths = [freeze_trial_inputs(evo.runtime.repo, root, slug) for slug in run['slugs']]
     from ..benchmark.catalog import independent_rubric

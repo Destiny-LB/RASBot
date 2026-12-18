@@ -53,6 +53,26 @@ class EvolutionTests(unittest.TestCase):
         self.evo = Evolution(self.runtime, Service(self.runtime, self.client))
         self.model = {'id': 'fixed', 'providerID': 'test'}
 
+    def test_optional_baseline_defaults_to_adopted_version(self):
+        current = self.runtime.adopted('precision')
+        self.assertEqual(self.create()['baseline'], current)
+
+    def test_explicit_baseline_only_accepts_current_adoption(self):
+        store = self.runtime.store
+        original = self.runtime.baseline_for('precision')
+        current = store.version(store.versions.load(original), original)
+        with store.connect() as db:
+            db.execute('INSERT INTO champions(domain, version) VALUES(?, ?)', ('precision', current))
+        for version in (original, current[:8], 'unknown', ''):
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, '当前采用版本'):
+                self.evo.create([self.task], ['holdout'], self.model, evolution_goal='coverage',
+                                baseline_version=version)
+        self.assertEqual(self.evo.list(), [])
+        run = self.evo.create([self.task], ['holdout'], self.model, evolution_goal='coverage',
+                              baseline_version=current)
+        self.assertEqual(run['baseline'], current)
+        self.assertFalse(run['evidence'][0]['matches_development_baseline'])
+
     def test_tick_and_cancel_reject_another_engine_at_same_address(self):
         run = self.evo.create([self.task], ['holdout'], self.model, evolution_goal='Improve diagnostic coverage')
         self.client.engine_id = 'dsh'

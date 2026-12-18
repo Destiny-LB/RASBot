@@ -57,12 +57,11 @@ def has_completed_suite(server):
         if not isinstance(job, dict):
             continue
         suite = job.get("test_suite_json")
-        if not isinstance(suite, str) or not suite.startswith("02_atk_run/atk_input/") or not suite.lower().endswith(".json"):
+        if not isinstance(suite, str) or not suite.lower().endswith(".json"):
             continue
-        if suite.startswith("02_atk_run/atk_input/.rasbot-submissions/"):
-            match = re.fullmatch(r"02_atk_run/atk_input/\.rasbot-submissions/([^/]+)/[0-9a-f]{64}/[^/]+", suite)
-            if not match or match[1] != job.get("job_id"):
-                continue
+        match = re.fullmatch(r"02_atk_run/atk_input/\.rasbot-submissions/([^/]+)/[0-9a-f]{64}/[^/]+", suite)
+        if not match or match[1] != job.get("job_id"):
+            continue
         if job.get("server") == server and job.get("status") == "completed" and job.get("result_exit_code") == 0:
             return True
     return False

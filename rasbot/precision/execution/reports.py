@@ -1,17 +1,18 @@
 """Freeze report text for offline assessment without re-reading live files."""
 import hashlib
 import json
+from pathlib import Path
 from .evidence import PRIMARY_REPORT_PATHS
 
 SLUG = 'ops-nn-v910-aclnnScatterAdd'
-ARCHIVE = 'scatter-reports.json'
-BUNDLE = 'review-reports.json'
+ARCHIVE = 'review-reports.json'
 
 
-def archive_name(slug, files):
-    if slug == SLUG:
-        return ARCHIVE
-    return BUNDLE if BUNDLE in files else None
+def read_archive(trial):
+    path = Path(trial['report_path'])
+    if path != Path(trial['verified_input']).with_name(ARCHIVE) or ARCHIVE not in trial['evaluation_hashes']:
+        raise ValueError('缺少已归档的报告取证')
+    return json.loads(path.read_bytes())
 
 
 def collect(workspace):

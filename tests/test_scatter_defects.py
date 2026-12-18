@@ -1,11 +1,7 @@
 """ScatterAdd discovery uses native comparisons. Only the F1 gate needs a report."""
-import hashlib
-from pathlib import Path
-import tempfile
 import unittest
-import zipfile
 
-from rasbot.precision.benchmark import capability, legacy_metrics
+from rasbot.precision.benchmark import capability
 from rasbot.precision.execution.native_metrics import violations
 
 
@@ -189,55 +185,3 @@ class ScatterDefects(unittest.TestCase):
         self.assertEqual(result['discovery'], 25)
         self.assertEqual(result['f1_requirement']['status'], 'pending')
         self.assertFalse(result['red_lines'])
-
-
-class LegacyOverflow(unittest.TestCase):
-    def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name).resolve()
-        relative = '02_atk_run/atk_output/job-2/atk_output/run/report/stat.xlsx'
-        self.book = self.root / relative
-        self.book.parent.mkdir(parents=True)
-        self.log = f'save result excel file: /cw/task/{relative}\n'.encode()
-        self.trial = dict(evaluation_result=dict(workspace=str(self.root)),
-                          evaluation_hashes={'log-job.txt':hashlib.sha256(self.log).hexdigest()})
-        self.receipt = dict(job_id='job', workspace='/task', output_index=2)
-        self.rows = [(0, True, ''), (1, False, '均方根误差比例(1.4)超过阈值(1.2)'),
-                     (2, False, 'idx=0:golden=normal,benchmark=normal,npu=negative_inf.')]
-        self.write_book(self.rows)
-
-    def write_book(self, rows):
-        xml = '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row><c r="A1"><v>编号</v></c><c r="B1"><v>精度详情</v></c></row>'
-        for n, (case, result, error) in enumerate(rows, 2):
-            detail = str({'gpu':[dict(result=result, error_info=error)]})
-            xml += f'<row><c r="A{n}"><v>{case}</v></c><c r="B{n}"><v>{detail}</v></c></row>'
-        with zipfile.ZipFile(self.book, 'w') as book:
-            book.writestr('xl/workbook.xml', '<workbook xmlns:r="test"><sheets><sheet name="statistic" r:id="r1"/></sheets></workbook>')
-            book.writestr('xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="r1" Target="sheet.xml"/></Relationships>')
-            book.writestr('xl/sheet.xml', xml + '</sheetData></worksheet>')
-
-    def recover(self):
-        return legacy_metrics.recover_overflow(self.trial, 'job', self.receipt, self.log,
-                                               {0:True, 1:False, 2:False}, {'1':[RMS]})
-
-    def test_only_restore_overflow_from_the_same_job(self):
-        extra, digest = self.recover()
-        self.assertEqual(extra, {'2':[dict(metric='finite_reference_overflow')]})
-        self.assertEqual(digest, hashlib.sha256(self.book.read_bytes()).hexdigest())
-        self.receipt['output_index'] = 3
-        self.assertEqual(self.recover(), ({}, None))
-        self.receipt['output_index'] = 2
-        self.log += b'changed'
-        self.assertEqual(self.recover(), ({}, None))
-
-    def test_reject_conflicting_partial_or_unreadable_workbook(self):
-        for rows in (self.rows[1:], self.rows + self.rows[:1],
-                     [(0, False, '')] + self.rows[1:],
-                     [self.rows[0], (1, False, '均方根误差比例(1.9)超过阈值(1.2)'), self.rows[2]]):
-            self.write_book(rows)
-            self.assertEqual(self.recover(), ({}, None))
-        self.book.write_bytes(b'bad workbook')
-        self.assertEqual(self.recover(), ({}, None))
-        self.book.unlink()
-        self.assertEqual(self.recover(), ({}, None))

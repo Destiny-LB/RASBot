@@ -26,7 +26,7 @@ def submit(task_directory, suite, job_id, retries=None):
         raise ValueError("精度任务未在执行，无法提交作业")
     run = json.loads(row[0])
     workspace = remote_workspace(run)
-    if directory != Path(run["root"]).resolve() or not workspace:
+    if directory != Path(run["root"]).resolve():
         raise ValueError("找不到本任务绑定的工作区")
     route = run["queue_route"]
     args = [workspace, suite, job_id, route["server"]]

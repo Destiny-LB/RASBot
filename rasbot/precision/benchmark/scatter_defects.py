@@ -94,11 +94,8 @@ def evaluate(failures, obs, candidate, pending):
     uncertain = set()
     reported = set()
     unclear_report = False
-    workbooks = {}
     for case, row, sample in failures:
         key, missing = classify(row, sample)
-        if key == 'F4' and sample.get('workbook_sha256'):
-            workbooks[sample['job']] = sample['workbook_sha256']
         uncertain.update(missing)
         if key:
             hits[key].add(case)
@@ -121,8 +118,6 @@ def evaluate(failures, obs, candidate, pending):
             pending.append(f'ScatterAdd {name}证据不足')
     result = dict(known_defects=defects, discoveries=discoveries,
                   discovery=None if uncertain else 100 * len(discoveries) / len(NAMES))
-    if workbooks:
-        result['legacy_workbook_sha256'] = workbooks
     if candidate:
         status = defects['F1']['status']
         if not (obs['passed'] or obs['failed']):

@@ -18,7 +18,7 @@ class ExecutionDiagnostics(unittest.TestCase):
         self.workspace = self.root / 'workspace' / 'op'
         self.workspace.mkdir(parents=True)
         self.task = dict(id='task', domain='precision', state='task_succeeded', slug='op',
-                         workflow_state='task_succeeded', version='v1', events=[],
+                         workflow_state='task_succeeded', version='baseline', events=[],
                          result=dict(workspace=str(self.workspace), delivery_status='verified',
                                      jobs=['j'], task_timing={'elapsed': 10}))
 
@@ -44,7 +44,7 @@ class ExecutionDiagnostics(unittest.TestCase):
         suite = folder / 'executed-suite.json'
         suite.write_bytes(b'{"j": []}')
         manifest = folder / 'manifest.json'
-        manifest.write_text(json.dumps(dict(task_id='task', slug='op', version='v1', status='complete',
+        manifest.write_text(json.dumps(dict(task_id='task', slug='op', version='baseline', status='complete',
                                   files={suite.name: hashlib.sha256(suite.read_bytes()).hexdigest()})))
         self.task['result']['evidence_archive'] = dict(status='complete',
             sha256=hashlib.sha256(manifest.read_bytes()).hexdigest())

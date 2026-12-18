@@ -1,8 +1,10 @@
 """Score both versions against the same frozen Precision benchmark."""
+from statistics import geometric_mean
+
 from ..promotion import canonical_gain
 from .observations import HarnessExecutionFailure, measure, operator_name
 from .capability import score
-from .efficiency import (EFFICIENCY_DEADBAND, EFFICIENCY_GAIN_CAP, EFFICIENCY_LINEAR_LIMIT,
+from .efficiency import (EFFICIENCY_DEADBAND, EFFICIENCY_HALF_GAIN, GAIN_SCALE,
                          credited_gain, task_duration, task_efficiency)
 
 
@@ -108,8 +110,9 @@ def summarize(benchmark, pairs, issues):
             if pair['efficiency_reason']:
                 reasons.append(f"{pair['slug']}：{pair['efficiency_reason']}")
         reason = '；'.join(reasons) or None
-        e = mean([pair['e'] for pair in pairs])
-        if e is not None:
+        if all(pair['e'] is not None for pair in pairs):
+            # Equal weight for each speed ratio: a doubling and a halving cancel.
+            e = 100 * geometric_mean(pair['e'] / 100 for pair in pairs)
             efficiency_gain = credited_gain(e - 100)
         if None not in q.values():
             # Subtract paired components before weighting so an unchanged fixed
@@ -120,10 +123,11 @@ def summarize(benchmark, pairs, issues):
             if efficiency_gain is not None:
                 g = canonical_gain(quality_gain + EFFICIENCY_WEIGHT * efficiency_gain)
             elif not issues and all(p['efficiency_status'] in ('measured', 'missing_timing') for p in pairs):
-                margin = EFFICIENCY_WEIGHT * EFFICIENCY_GAIN_CAP
+                margin = EFFICIENCY_WEIGHT * GAIN_SCALE
                 g_bounds = dict(lower=canonical_gain(quality_gain - margin), upper=canonical_gain(quality_gain + margin))
     return dict(schema=benchmark['schema'], pairs=pairs, breakdown=breakdown, q=q, e=e, g=g, g_bounds=g_bounds,
+                quality_weight=QUALITY_WEIGHT, efficiency_weight=EFFICIENCY_WEIGHT,
                 efficiency_metric="effective_seconds", efficiency_scope="all_operators",
                 efficiency_deadband=EFFICIENCY_DEADBAND, efficiency_gain=efficiency_gain,
-                efficiency_linear_limit=EFFICIENCY_LINEAR_LIMIT, efficiency_gain_limit=EFFICIENCY_GAIN_CAP,
+                efficiency_half_gain=EFFICIENCY_HALF_GAIN,
                 efficiency_reason=reason, issues=issues, red_lines=red_lines)

@@ -13,6 +13,23 @@ from .runtime import Runtime
 from .task_management.states import public_run, public_task_record
 
 
+def web_assets():
+    """Map only packaged UI resources to URLs. Never open a client-supplied path."""
+    root = Path(__file__).resolve().with_name('web')
+    assets = {}
+    for directory in ('', 'pages', 'common', 'precision', 'styles'):
+        suffix, mime = ('.css', 'text/css') if directory == 'styles' else ('.js', 'text/javascript')
+        for file in (root / directory).glob('*' + suffix):
+            if file.is_file() and file.resolve() == file and not file.name.startswith('.'):
+                assets['/web/' + file.relative_to(root).as_posix()] = (mime, file.read_bytes())
+    return assets
+
+
+class WorkbenchServer(ThreadingHTTPServer):
+    # A cold page load requests styles and ES modules concurrently.
+    request_queue_size = 32
+
+
 class InstanceAlreadyRunning(RuntimeError):
     pass
 
@@ -43,7 +60,7 @@ def serve(runtime, port):
 
 
 def serve_locked(runtime, port):
-    with ThreadingHTTPServer(('127.0.0.1', port), BaseHTTPRequestHandler) as server:
+    with WorkbenchServer(('127.0.0.1', port), BaseHTTPRequestHandler) as server:
         _serve(runtime, server)
 
 
@@ -53,6 +70,9 @@ def _serve(runtime, server):
             if hasattr(adapter, 'initial_version'):
                 runtime.baseline_for(adapter.id)
     token = secrets.token_urlsafe(32)
+    assets = web_assets()
+    index = Path(__file__).with_name('web') / 'index.html'
+    assets['/'] = ('text/html', index.read_bytes().replace(b'__TOKEN__', token.encode()))
     from .task_management.sessions import Service
     from .settings import Settings
     engine = Service(runtime)
@@ -147,11 +167,13 @@ def _serve(runtime, server):
             path = urlparse(self.path).path
             if path.startswith('/api/settings/hardware') and hardware_env is None:
                 return self.reply({'error': 'Precision environment unavailable'}, 404)
-            if path == '/':
-                raw = Path(__file__).with_name('web.html').read_text(encoding='utf-8').replace('__TOKEN__', token).encode()
+            if path in assets:
+                mime, raw = assets[path]
                 self.send_response(200)
-                self.send_header('Content-Type', 'text/html; charset=utf-8')
+                self.send_header('Content-Type', mime + '; charset=utf-8')
+                self.send_header('X-Content-Type-Options', 'nosniff')
                 self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Length', str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
             elif path.startswith('/reports/'):
@@ -224,7 +246,9 @@ def _serve(runtime, server):
                     if issue:
                         run['paired_evidence_issue'] = issue
                     run.update(agent_id=adapter.id, agent_name=adapter.name, task_titles={k: adapter.title(k) for k in run['slugs']})
-                self.reply(dict(result, runs=[public_run(run) for run in runs]))
+                baselines = {a.id: runtime.adopted(a.id) for a in runtime.registry.adapters.values()
+                             if a.available and a.evolution}
+                self.reply(dict(result, runs=[public_run(run) for run in runs], baseline_versions=baselines))
             elif path == '/api/evolution/recommendation':
                 try:
                     agent_id = parse_qs(urlparse(self.path).query).get('agent_id', ['precision'])[0]
@@ -295,9 +319,11 @@ def _serve(runtime, server):
                     if not isinstance(data.get('task_key'), str) or not data['task_key'].strip():
                         raise ValueError('task_key is required')
                 if path == '/api/evolution/start':
-                    allowed = {'agent_id', 'model', 'source_ids', 'slugs', 'evolution_goal'}
+                    allowed = {'agent_id', 'model', 'source_ids', 'slugs', 'evolution_goal', 'baseline_version'}
                     if data.keys() - allowed:
                         raise ValueError('Unsupported evolution settings')
+                    if 'baseline_version' in data and not isinstance(data['baseline_version'], str):
+                        raise ValueError('baseline_version 必须是版本 ID 字符串')
                 if path in ('/api/evolution/start','/api/settings/hardware/configure','/api/settings/hardware/smoke') or (
                         path == '/api/tasks' and agent in workflows):
                     if settings.selected not in settings.catalogs:
@@ -322,7 +348,8 @@ def _serve(runtime, server):
                     agent_id = data.get('agent_id', 'precision')
                     sources, slugs = Selection(runtime, agent_id).start_inputs(data)
                     result = evolution.create(sources, slugs, data.get('model'), agent_id,
-                                              evolution_goal=data.get('evolution_goal', ''))
+                                              evolution_goal=data.get('evolution_goal', ''),
+                                              baseline_version=data.get('baseline_version'))
                 elif path == '/api/evolution/tick':
                     result = evolution.tick(data['id'])
                 elif path == '/api/evolution/delete':

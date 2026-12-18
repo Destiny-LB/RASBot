@@ -1,11 +1,49 @@
 # Agent 分层与扩展边界
 
-平台界面以 Agent、任务、执行 Harness、证据、评价器和版本为通用对象。PrecisionTesting 是第一个领域适配器，算子、Step 1、ATK 输入、正式用例数量等知识由该适配器提供。
+平台界面以 Agent、任务、执行 Harness、证据、评价器和版本为通用对象。`PrecisionAgent` 是首个领域适配器，负责接入 PrecisionTesting 的算子任务、工作区和 ATK 真机测试。各版本的 Harness 自行决定用例设计和数量。
+
+## 模块协作
+
+以算子精度测试为例，[工作台](../rasbot/web/index.html)有两个入口。普通任务直接交给任务服务。演进任务由 `evolution/` 编排，进入配对评测后，每个子任务也交给同一个任务服务。图中的路径均相对于 `rasbot/`。
+
+```mermaid
+flowchart TB
+    UI["自主演进<br/>web/pages/evolution.js"]
+    UI -->|启动演进| Evo["演进调度<br/>evolution/runner.py"]
+    Evo -->|登记与采用| Version["版本管理<br/>version_management/"]
+    Evo --> Dev["候选开发<br/>precision/development/"]
+    Evo --> Protocol["配对评测与证据核验<br/>precision/evaluation/"]
+    Protocol --> Score["评分与判定<br/>precision/benchmark/<br/>precision/promotion.py"]
+    Protocol -->|创建对照子任务| Runtime
+    Tasks["任务控制台<br/>web/pages/dashboard.js"] -->|创建普通任务| Runtime["任务入口<br/>runtime.py<br/>task_management/"]
+    Runtime -->|按 Agent 分派| Exec["精度任务执行<br/>precision/execution/"]
+    Dev -->|开发会话| Engine["执行引擎适配<br/>engines/"]
+    Exec -->|测试会话| Engine
+    Exec --> Hardware["真机作业与回执<br/>precision/hardware/"]
+    Exec -->|归档| Archive["任务证据<br/>precision/execution/<br/>archive.py"]
+
+    classDef core fill:#dbeafe,stroke:#5186cc,color:#173b68
+    classDef engine fill:#ede9fe,stroke:#9275d9,color:#422c77
+    classDef evolution fill:#ffe4e6,stroke:#df7181,color:#8c213e
+    classDef version fill:#ccfbf1,stroke:#2a9d8f,color:#10574e
+    classDef evidence fill:#edf2f7,stroke:#8397ad,color:#263e55
+    class UI,Tasks,Runtime,Exec,Hardware core
+    class Engine engine
+    class Evo,Dev,Protocol,Score evolution
+    class Version version
+    class Archive evidence
+```
+
+领域适配器在 [AgentRegistry](../rasbot/agents.py) 中注册。[PrecisionAgent](../rasbot/precision/agent.py) 将候选开发、任务执行和评测协议接入平台。[执行引擎注册表](../rasbot/engines/catalog.py) 则负责选择会话后端。要跟踪一轮任务从开发到采用的顺序，见[演进流程](evolution.md#演进流程)。
 
 ## 模块职责
 
 | 模块 | 负责的工作 |
 |---|---|
+| [web/](../rasbot/web/) | `index.html` 定义工作台布局，`app.js` 初始化页面、引擎状态和通知，`router.js` 按地址切换页面并管理轮询，`api.js` 统一发送请求。 |
+| [web/pages/](../rasbot/web/pages/) | 任务控制台、自主演进、版本管理、执行引擎、平台设置分别维护自己的交互和状态。 |
+| [web/common/](../rasbot/web/common/) 和 [web/styles/](../rasbot/web/styles/) | 复用界面组件、状态标签和本地偏好。基础样式、组件样式和五个页面的样式分文件管理。 |
+| [web/precision/](../rasbot/web/precision/) | 渲染精度任务证据、报告入口和硬件配置。演进记录与版本审计共用成绩单视图，评分与晋升仍由后端处理。 |
 | `task_management/` | 任务创建、版本归属、运行状态、后台推进与取消。用户任务和演进子任务使用同一个入口。 |
 | `evolution/` | 演进任务、证据选择、候选开发与评测验收的调度，根据评测决策请求采用候选。 |
 | `version_management/` | 注册版本、存取源码和改进摘要、归档晋升成绩单、维护采用历史、回滚与版本审计。 |
@@ -27,9 +65,9 @@
 - 候选开发从同一 Agent 已结束的演进记录生成历史索引，按需引用对应轮次的只读 Benchmark 成绩单。
 - `engines/models.py` 管理各引擎的模型选择，并为任务会话和演进任务解析模型。
 - `task_management/sessions.py` 读取任务绑定的会话、记录面板追加消息和会话证据。会话操作使用 `engines/contract.py` 中的 `SessionClient` 接口。新增执行引擎应在适配层为 RASBot 会话实现工具自动授权，普通任务和演进共用同一策略。
-- `engines/opencode.py`、`engines/dsh.py`、`engines/claude.py` 和 `engines/codex.py` 分别提供引擎启动方式和模型配置。`engines/acp_transport.py` 负责标准输入输出上的 JSON-RPC，`engines/acp_client.py` 复用会话、权限回调及轨迹记录。接入新执行引擎时，实现 `EngineBackend` 和 `SessionClient`，在 `engines/catalog.py` 登记显示名、发现函数、构造器、评测需冻结的模块、模型偏好文件和历史会话读取函数。
+- `engines/opencode.py`、`engines/dsh.py`、`engines/claude.py`、`engines/codex.py` 和 `engines/antigravity.py` 分别提供引擎启动方式和模型配置。`engines/acp_transport.py` 负责标准输入输出上的 JSON-RPC，`engines/acp_client.py` 复用会话、权限回调及轨迹记录。接入新执行引擎时，实现 `EngineBackend` 和 `SessionClient`，在 `engines/catalog.py` 登记显示名、发现函数、构造器、评测需冻结的模块、模型偏好文件和历史会话读取函数。
 - 平台记录创建会话的引擎标识 `engine_id` 和实例地址 `url`。读取活动会话、中断和关闭会话时，平台同时校验引擎 ID 和实例地址。
-- `session_context()` 按时间顺序返回消息。助手消息的 `content` 包含文本和工具调用，工具状态位于 `state.status`。末尾的 `idle` 标记当前会话请求结束，不代表整个演进任务结束，`outcome` 区分成功、失败、中断和无法确认。适配器可以保留额外事件。四个内置引擎共用 `tests/test_session_contract.py` 的断言。
+- `session_context()` 按时间顺序返回消息。助手消息的 `content` 包含文本和工具调用，工具状态位于 `state.status`。末尾的 `idle` 标记当前会话请求结束，不代表整个演进任务结束，`outcome` 区分成功、失败、中断和无法确认。适配器可以保留额外事件。共享会话行为的测试见 [test_session_contract.py](../tests/test_session_contract.py)。
 - `evolution/selection.py`：Precision 从本地算子目录读取可选任务，并核对两个固定验证算子是否可用。平台启动精度演进时另行检查硬件配置。使用通用选择器的 Agent 从各自持久化的评测池取题。
 - `evolution/engine_development.py` 负责开发交付。它调用领域适配器收集一次最终源码，核对检查器声明的版本，与基线比较，并请求登记候选。Precision 的源码收集与变更摘要位于 `precision/development/sources.py`。
 - `evolution/runner.py` 负责持久化阶段交接。它调用 `version_management/registry.py` 发布候选快照，在同一事务中登记版本、候选 ID 和评测状态。领域评测通过后，`version_management/adoption.py` 在提交采用变更时再次核对基线。版本管理页通过 `version_management/audit.py` 读取版本差异和采用历史。
@@ -60,7 +98,7 @@ Precision 通过 `precision/evaluation/protocol.py` 接入评测验收。`evolut
 
 可通过 `runtime.registry.register(adapter)` 或构建 Runtime 时注入 registry 注册适配器。当前为代码级扩展接口，不是动态安装插件系统。可信适配器必须固定自身验证实现与任务资产；权限和操作系统隔离仍需另行部署。
 
-任务参数以领域任务模板 key 为主，平台尚未实现任意参数表单与远程资源调度。执行引擎支持 DSH、OpenCode、Claude Code 和 Codex。SDC、弹性容错仅展示“未接入”，不包含实际检测或容错能力。
+任务参数以领域任务模板 key 为主，平台尚未实现任意参数表单与远程资源调度。当前支持的执行引擎及配置方式见[执行引擎配置](execution-engines.md)。SDC、弹性容错仅展示“未接入”，不包含实际检测或容错能力。
 
 ## Agent 隔离
 

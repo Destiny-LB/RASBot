@@ -15,5 +15,7 @@ class PrecisionExecutionInputs:
 
 
 def remote_workspace(run):
-    suffix = run.get("remote_workspace_suffix")
-    return run["queue_route"]["root"].rstrip("/") + "/" + suffix if suffix else ""
+    suffix = run["remote_workspace_suffix"]
+    if not safe_path(suffix):
+        raise ValueError("无效的远端工作区路径")
+    return run["queue_route"]["root"].rstrip("/") + "/" + suffix

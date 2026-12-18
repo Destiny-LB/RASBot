@@ -328,7 +328,11 @@ class NativeTests(unittest.TestCase):
                 artifact.write_text(json.dumps(value))
             receipt = dict(job_id="official", workspace="/remote/.runs/rasbot-trial", output_index=0, submitted_at="2099-01-01T12:00:00",
                            status="completed", result_exit_code=0, test_suite_json="02_atk_run/atk_input/test_suite.atk.json")
-            trial = dict(task_id="trial", slug="sample")
+            from rasbot.precision.hardware.submit_snapshot import freeze_suite
+            original = ws / receipt["test_suite_json"]
+            snapshot = freeze_suite(ws.resolve(), receipt["test_suite_json"], "official")
+            receipt["test_suite_json"] = snapshot.relative_to(ws.resolve()).as_posix()
+            trial = dict(task_id="trial", slug="sample", review=dict(state="failed"))
             def collect(responses):
                 import shutil
                 folder = archive.evidence_directory(store, "trial")
@@ -371,11 +375,7 @@ class NativeTests(unittest.TestCase):
                 self.assertEqual(trial["suite_jobs"]["official"]["sha256"],
                                  hashlib.sha256((ws / receipt["test_suite_json"]).read_bytes()).hexdigest())
                 # A receipt-bound snapshot remains verifiable after the workspace is synced again.
-                from rasbot.precision.hardware.submit_snapshot import freeze_suite
-                snapshot = freeze_suite(ws.resolve(), receipt["test_suite_json"], "official")
-                frozen = dict(receipt, test_suite_json=snapshot.relative_to(ws.resolve()).as_posix(),
-                              submitted_at="2000-01-01T12:00:00")
-                original = ws / receipt["test_suite_json"]
+                frozen = dict(receipt, submitted_at="2000-01-01T12:00:00")
                 original.write_bytes(b"[]")
                 self.assertTrue(collect([json.dumps(frozen).encode(), responses_for_task[1]])["validation"]["passed"])
                 self.assertEqual(trial["suite_jobs"]["official"]["sha256"], snapshot.parent.name)
@@ -390,9 +390,9 @@ class NativeTests(unittest.TestCase):
                 result = collect(responses_for_task)
                 self.assertTrue(result["validation"]["passed"])
                 observed = measure("sample", trial)
-                self.assertEqual(observed["failed"] - observed["flags"], {1})
+                self.assertEqual(observed["failed"], {1})
                 # A present-day file cannot establish the input for a past submission.
-                stale = dict(receipt, submitted_at="2000-01-01T12:00:00")
+                stale = dict(receipt, test_suite_json=original.relative_to(ws).as_posix())
                 responses_for_task = [json.dumps(stale).encode(), b"original log"]
                 collect(responses_for_task)
                 self.assertEqual((Path(trial["verified_input"]).parent / "log-official.txt").read_bytes(), b"original log")
@@ -434,7 +434,7 @@ class NativeTests(unittest.TestCase):
 
                 # Two batches without a canonical combined ATK input.
                 receipt["workspace"] = run["remote_workspace"]
-                (ws / receipt["test_suite_json"]).unlink()
+                original.unlink()
                 # Two cases run even though the source default is one and the workspace suggests nine.
                 (ws / "02_atk_run/atk_run_config.json").write_text('{"max_cases":9}')
                 template = ws / "01_generate/submission/test_suite.template.json"
@@ -449,6 +449,7 @@ class NativeTests(unittest.TestCase):
                 for name, row in zip(("one","two"),rules):
                     path="02_atk_run/atk_input/"+name+".json"
                     (ws/path).write_text(json.dumps([row]))
+                    path = freeze_suite(ws.resolve(), path, name).relative_to(ws.resolve()).as_posix()
                     evidence.extend([json.dumps(dict(receipt,job_id=name,test_suite_json=path)).encode(),
                                      f"| id_{row['id']} |\n| cpu_ref | test | True |\n".encode()])
                 responses_for_task=evidence
@@ -472,6 +473,7 @@ class NativeTests(unittest.TestCase):
                              focused=True)
                 probe_row = dict(rules[1], id=1, inputs=[{"dtype": "fp32", "shape": [2]}])
                 (ws / probe["test_suite_json"]).write_text(json.dumps([probe_row]))
+                probe["test_suite_json"] = freeze_suite(ws.resolve(), probe["test_suite_json"], "probe").relative_to(ws.resolve()).as_posix()
                 responses = evidence[:2] + [json.dumps(probe).encode(), b""]
                 for declared in (["one"], ["probe"], None):
                     if declared is None:
@@ -496,7 +498,8 @@ class NativeTests(unittest.TestCase):
         driver.engine.client.session_context.return_value = [{"type":"idle", "outcome":"succeeded"}]
         driver.store.get.return_value = {"state":"engine_running", "result":{}}
         run = dict(id="trial", trials=[dict(session_id="s", report_path="report.md")],
-                   state="session_running", engine_url="local", engine_id="opencode", evolution_trial=True, queue_route={})
+                   state="session_running", engine_url="local", engine_id="opencode", evolution_trial=True,
+                   queue_route={"root": "/remote"}, remote_workspace_suffix=".runs/rasbot-trial")
         run["preparation_started_at"] = "2026-12-04T01:00:00+00:00"
         observed = dict(queue_receipts=[dict(job_id="real",status="completed")])
         log_obs = dict(status="verified", jobs=["real"], job_errors=[], total_cases=1, execution_success=1,

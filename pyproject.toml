@@ -17,7 +17,7 @@ rasbot = "rasbot.__main__:main"
 include = ["rasbot*"]
 
 [tool.setuptools.package-data]
-rasbot = ["web.html"]
+rasbot = ["web/index.html", "web/*.js", "web/*/*.js", "web/styles/*.css"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

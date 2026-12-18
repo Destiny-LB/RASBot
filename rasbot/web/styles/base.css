@@ -1,0 +1,302 @@
+:root {
+  color-scheme: light;
+  --green: #167d69;
+  --muted: #85949e;
+  --line: #e6ecef;
+}
+* {
+  box-sizing: border-box;
+}
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 25px;
+}
+body {
+  margin: 0;
+  background: #f4f6f8;
+  color: #203641;
+  font:
+    14px/1.7 "Segoe UI",
+    "Microsoft YaHei",
+    sans-serif;
+}
+aside {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: 222px;
+  background: #152e34;
+  color: #bfd1d4;
+  padding: 32px 22px;
+  display: flex;
+  flex-direction: column;
+}
+.brand {
+  font-size: 26px;
+  font-weight: 750;
+  color: white;
+  letter-spacing: -1px;
+}
+.brand-sub {
+  font-size: 9px;
+  letter-spacing: 2px;
+  color: #7d9da2;
+  margin: 12px 0 44px;
+}
+nav {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+aside nav button[data-route] {
+  border: 0;
+  background: transparent;
+  padding: 12px;
+  border-radius: 7px;
+  color: #b5cbd0;
+  font-size: 13px;
+}
+aside nav button[data-route].active,
+aside nav button[data-route]:hover {
+  background: #2c4b50;
+  color: #c4f0dc;
+}
+.aside-bottom {
+  margin-top: auto;
+  border-top: 1px solid #355058;
+  padding-top: 20px;
+  font-size: 12px;
+  color: #96b5ba;
+}
+.aside-bottom small {
+  display: block;
+  font-size: 10px;
+  margin-top: 6px;
+}
+main {
+  margin-left: 222px;
+  padding: 0 36px 35px;
+  min-width: 0;
+}
+.topline {
+  height: 74px;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid #e2e8ec;
+  font-size: 12px;
+  color: #91a0a9;
+  gap: 12px;
+}
+.topline strong {
+  font-weight: 500;
+  color: #506771;
+}
+.topline .execution-engine-status {
+  margin-left: auto;
+  font-size: 11px;
+}
+.hero {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 16px 0;
+  gap: 20px;
+}
+h1 {
+  font-size: 29px;
+  margin: 5px 0;
+  letter-spacing: -1px;
+}
+h2 {
+  font-size: 16px;
+  margin: 0 0 18px;
+}
+h3 {
+  font-size: 13px;
+  margin: 0;
+}
+p {
+  margin: 5px 0 15px;
+  font-size: 12px;
+}
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 22px;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 380px;
+  overflow: auto;
+  font:
+    11px/1.8 Consolas,
+    monospace;
+}
+@media (max-width: 1100px) {
+  aside {
+    width: 185px;
+    padding: 25px 15px;
+  }
+  main {
+    margin-left: 185px;
+    padding: 0 23px 25px;
+  }
+}
+@media (max-width: 700px) {
+  aside {
+    position: static;
+    width: auto;
+    padding: 17px;
+  }
+  .brand {
+    font-size: 21px;
+  }
+  .brand-sub,
+  .aside-bottom {
+    display: none;
+  }
+  nav {
+    display: flex;
+    gap: 5px;
+    margin-top: 15px;
+  }
+  aside nav button[data-route] {
+    flex: 1;
+    text-align: center;
+    padding: 9px 3px;
+    font-size: 11px;
+  }
+  main {
+    margin: 0;
+    padding: 0 16px 25px;
+  }
+  .topline {
+    height: 52px;
+  }
+  .hero {
+    padding: 25px 0;
+    align-items: flex-start;
+  }
+  .hero p {
+    max-width: 210px;
+  }
+  h1 {
+    font-size: 25px;
+  }
+  .hero button {
+    white-space: nowrap;
+    padding: 9px;
+    font-size: 11px;
+  }
+  .topline .execution-engine-status {
+    max-width: 150px;
+    font-size: 10px;
+  }
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.brand-mark {
+  flex: none;
+}
+@media (max-width: 700px) {
+  nav {
+    flex-wrap: wrap;
+  }
+  aside nav button[data-route] {
+    flex: 1 0 40%;
+  }
+}
+main > .page-heading {
+  margin: 0;
+  padding: 16px 0;
+}
+main > .page-heading h1 {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -1px;
+  margin: 0;
+}
+main > .page-heading p {
+  margin: 6px 0 0;
+}
+@media (max-width: 700px) {
+  main > .page-heading {
+    padding: 14px 0;
+  }
+  main > .page-heading h1 {
+    font-size: 22px;
+  }
+}
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --muted: #a4b3bf;
+  --line: #34434d;
+  --green: #59bda4;
+}
+aside > .brand {
+  justify-content: center;
+  line-height: 1.3;
+  margin-top: 4px;
+}
+aside > .brand-sub {
+  text-align: center;
+  letter-spacing: 1.4px;
+  line-height: 1.5;
+  margin: 10px 0 28px;
+}
+aside > nav {
+  margin-top: 0;
+}
+@media (max-width: 700px) {
+  aside > .brand {
+    justify-content: flex-start;
+    margin-top: 0;
+  }
+  aside > nav {
+    margin-top: 15px;
+  }
+}
+aside > nav {
+  border-top: 1px solid #355058;
+  padding-top: 18px;
+}
+aside > .brand-sub {
+  margin-bottom: 36px;
+}
+@media (max-width: 700px) {
+  aside > nav {
+    padding-top: 12px;
+  }
+}
+aside > nav > button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 12px;
+}
+aside > nav > button > .nav-icon {
+  flex: 0 0 20px;
+  width: 20px;
+  text-align: center;
+}
+aside > nav > button > .nav-text {
+  min-width: 0;
+  text-align: left;
+}
+aside > nav > button > .nav-icon {
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+aside > nav .nav-icon svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  flex: none;
+}

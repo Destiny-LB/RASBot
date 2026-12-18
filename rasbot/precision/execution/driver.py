@@ -232,17 +232,16 @@ def queue_status(config, result, *, retry=False):
     result["queue_receipts"] = list(receipts.values())
 
 
-def observe_atk_logs(config, result, *, expected_workspace="", local_workspace="", retry=False):
+def observe_atk_logs(config, result, *, expected_workspace, retry=False):
     """Discover all ATK receipts belonging to this task's workspace and verify task logs/xlsx."""
     if not isinstance(config, dict) or not all(config.get(k) for k in ("root", "queue_role", "bridge")):
         raise ValueError("缺少队列连接配置，无法读取 ATK 队列和真机日志")
-    if not expected_workspace and not local_workspace:
+    if not expected_workspace:
         raise ValueError("缺少当前任务的远端工作区绑定，无法核验 ATK 作业归属")
     from ..hardware import atk_log_summary
     from ..hardware.atk_queue import Queue, evidence_command
     script = Path(atk_log_summary.__file__).read_bytes()
-    payload = dict(expected_workspace=expected_workspace, local_workspace=local_workspace)
-    script += f'\nprint(json.dumps(inspect_workspace(Path(".atk_queue"), **{ascii(payload)})))\n'.encode()
+    script += f'\nprint(json.dumps(inspect_workspace(Path(".atk_queue"), expected_workspace={ascii(expected_workspace)})))\n'.encode()
     command = evidence_command()
     queue = Queue(config)
     if retry:
@@ -329,7 +328,7 @@ def hardware_context(cfg):
 _CANCEL_ACTIVE = """
 import json, re, subprocess, sys
 from pathlib import Path
-assigned_workspace, local_workspace = sys.argv[1:]
+assigned_workspace = sys.argv[1]
 active = []
 for folder in ("jobs", "running"):
     for path in (Path(".atk_queue") / folder).glob("*.json"):
@@ -340,12 +339,6 @@ for folder in ("jobs", "running"):
         name = job.get("job_id", "")
         workspace = Path(job.get("workspace") or ".")
         owned = bool(assigned_workspace) and workspace.resolve() == Path(assigned_workspace).resolve()
-        if not owned and Path(".runs").resolve() in workspace.resolve().parents:
-            try:
-                origin = json.loads((workspace / ".workspace_origin.json").read_bytes())
-                owned = bool(local_workspace) and origin.get("workspace_root") == local_workspace
-            except (OSError, ValueError):
-                pass
         if owned and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name):
             active.append(name)
             if job.get("terminal_intent") != "cancel" and job.get("lifecycle_state") != "cancel_requested":
@@ -384,8 +377,7 @@ def cancel_active_jobs(run):
     from ..hardware.atk_queue import QUEUE_PATH, Queue
     config = run["queue_route"]
     assigned_workspace = remote_workspace(run)
-    command = QUEUE_PATH + " " + shlex.join(["python3", "-c", _CANCEL_ACTIVE, assigned_workspace,
-                          str(Path(run["workspace"]).parent)])
+    command = QUEUE_PATH + " " + shlex.join(["python3", "-c", _CANCEL_ACTIVE, assigned_workspace])
     return json.loads(Queue(config).execute(command))
 
 
@@ -432,17 +424,16 @@ def tick(driver, run):
         environment = hardware_context(run["queue_route"])
         context = [f"本次已创建的 WORKSPACE_DIR：{workspace}。复用该目录。", environment]
         assigned = remote_workspace(run)
-        if assigned:
-            from ..hardware import submit_job
-            def ps_arg(value):
-                return "'" + str(value).replace("'", "''") + "'"
-            submit_entry = " ".join(ps_arg(x) for x in (sys.executable, submit_job.__file__, run["root"]))
-            context.append(f"本任务分配的远端工作区：{assigned}\n"
-                           f"将本地 WORKSPACE_DIR 的内容直接同步到此目录，使配置位于 {assigned}/02_atk_run/atk_run_config.json。"
-                           "打包时以 WORKSPACE_DIR 为相对路径起点。再次同步时保留远端 02_atk_run/atk_input/.rasbot-submissions/ 下的用例快照。\n"
-                           "所有轮次均从本机 PowerShell 通过以下平台入口提交，取代 Harness 中的 atk-queue submit 示例。"
-                           "入口自动绑定工作区和 server。按本轮实际用例路径和唯一作业 ID 替换参数：\n"
-                           f"& {submit_entry} '02_atk_run/atk_input/test_suite.atk.json' --job-id 'JOB_ID'")
+        from ..hardware import submit_job
+        def ps_arg(value):
+            return "'" + str(value).replace("'", "''") + "'"
+        submit_entry = " ".join(ps_arg(x) for x in (sys.executable, submit_job.__file__, run["root"]))
+        context.append(f"本任务分配的远端工作区：{assigned}\n"
+                       f"将本地 WORKSPACE_DIR 的内容直接同步到此目录，使配置位于 {assigned}/02_atk_run/atk_run_config.json。"
+                       "打包时以 WORKSPACE_DIR 为相对路径起点。再次同步时保留远端 02_atk_run/atk_input/.rasbot-submissions/ 下的用例快照。\n"
+                       "所有轮次均从本机 PowerShell 通过以下平台入口提交，取代 Harness 中的 atk-queue submit 示例。"
+                       "入口自动绑定工作区和 server。按本轮实际用例路径和唯一作业 ID 替换参数：\n"
+                       f"& {submit_entry} '02_atk_run/atk_input/test_suite.atk.json' --job-id 'JOB_ID'")
         context_text = "\n\n".join(context)
         (Path(run["root"]) / "task-context.md").write_text(context_text, encoding="utf8")
         run["context_sha256"] = hashlib.sha256(context_text.encode()).hexdigest()
@@ -503,15 +494,7 @@ def tick(driver, run):
     except (ValueError, KeyError, OSError, RuntimeError, EOFError) as exc:
         result["queue_observation_error"] = str(exc)
     try:
-        expected_ws = remote_workspace(run) if run.get("queue_route") and run.get("remote_workspace_suffix") else ""
-        local_ws = str(Path(run["workspace"]).parent) if run.get("workspace") else ""
-        observe_atk_logs(
-            run.get("queue_route"),
-            result,
-            expected_workspace=expected_ws,
-            local_workspace=local_ws,
-            retry=True,
-        )
+        observe_atk_logs(run["queue_route"], result, expected_workspace=remote_workspace(run), retry=True)
     except (ValueError, KeyError, OSError, RuntimeError, EOFError) as exc:
         result["atk_log_observation_error"] = str(exc)
     assess_delivery(run, result)

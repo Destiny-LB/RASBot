@@ -5,19 +5,19 @@ from rasbot.source_package import hashes
 
 class DeliveryTests(unittest.TestCase):
     def setUp(self):
-        self.report = {'status':'completed', 'review':{'status':'passed','findings':'tested boundary','version':'v1'}}
+        self.report = {'status':'completed', 'review':{'status':'passed','findings':'tested boundary','version':'baseline'}}
     def test_accepts_review_and_matching_version(self):
-        self.assertEqual(validate_delivery(json.dumps(self.report), 'v1'), self.report)
+        self.assertEqual(validate_delivery(json.dumps(self.report), 'baseline'), self.report)
     def test_rejects_wrong_version(self):
         with self.assertRaisesRegex(ValueError,'版本'):
-            validate_delivery(json.dumps(self.report), 'v2')
+            validate_delivery(json.dumps(self.report), 'candidate')
     def test_requires_review_findings(self):
         del self.report['review']['findings']
         with self.assertRaisesRegex(ValueError, '依据'):
-            validate_delivery(json.dumps(self.report), 'v1')
+            validate_delivery(json.dumps(self.report), 'baseline')
     def test_blocked_does_not_require_delivery(self):
         with self.assertRaisesRegex(ValueError,'unavailable'):
-            validate_delivery(json.dumps({'status':'blocked','findings':'unavailable'}), 'v1')
+            validate_delivery(json.dumps({'status':'blocked','findings':'unavailable'}), 'baseline')
 
 class EngineFlowTests(unittest.TestCase):
     def setUp(self):
@@ -176,7 +176,7 @@ class EngineFlowTests(unittest.TestCase):
                       q={'baseline': 70, 'candidate': 80}, e=103, g=8.6)
         previous = [
             dict(id='adopted', agent_id='precision', state='promoted', timeline=[],
-                 evolution_goal='Track coverage', baseline='v1', candidate='v2', decision=scored,
+                 evolution_goal='Track coverage', baseline='baseline', candidate='candidate', decision=scored,
                  development={'root': 'prior-development', 'source_changes': {'paths': ['check.py']}}),
             dict(id='failed', agent_id='precision', state='failed', reason='engine unavailable',
                  decision={'schema': 'other-format'}),

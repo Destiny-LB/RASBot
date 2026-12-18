@@ -9,8 +9,9 @@ def bind_archive(folder, workspace, record, trial):
     """Build evaluation-only fields from task-owned evidence."""
     executed = folder / "executed-suite.json"
     files = record["files"]
-    bundle = reports.archive_name(trial["slug"], files)
-    report = folder / bundle if bundle else workspace / "03_report/analysis.json"
+    report = folder / reports.ARCHIVE
+    if files.get(reports.ARCHIVE) != record["report_sha256"] or not record["report_sha256"]:
+        raise ValueError("缺少报告归档或报告指纹不符")
     trial.update(report_path=str(report), report_status=record["report_status"],
                  report_sha256=record["report_sha256"], jobs=record["jobs"],
                  suite_jobs=record["suite_jobs"], verified_input=str(executed),
@@ -62,12 +63,8 @@ def verify_cell(evo, run, t):
         if digest(ws / name) != expected:
             raise ValueError(f"证据指纹不符：{name}")
     shared = evidence_directory(evo.store, t["task_id"]) / "shared-inputs.sha256"
-    bundle = reports.archive_name(t.get("slug"), t.get("evaluation_hashes") or {})
-    if bundle:
-        if Path(t["report_path"]) != shared.parent / bundle:
-            raise ValueError("报告取证路径不符")
-    elif Path(t["report_path"]).relative_to(ws).as_posix() not in hashes:
-        raise ValueError("缺少原始报告指纹")
+    if Path(t["report_path"]) != shared.parent / reports.ARCHIVE:
+        raise ValueError("报告取证路径不符")
     shared_digest = digest(shared)
     if shared_digest != t["shared_inputs_sha256"]:
         raise ValueError("证据指纹不符：shared-inputs.sha256")
@@ -92,14 +89,14 @@ def verify_cell(evo, run, t):
     fingerprints = t.get("evaluation_hashes")
     if not isinstance(fingerprints, dict):
         raise ValueError("缺少评价产物指纹 evaluation_hashes")
-    required = {"executed-suite.json", "shared-inputs.sha256"}
-    if bundle:
-        required.add(bundle)
+    required = {"executed-suite.json", "shared-inputs.sha256", reports.ARCHIVE}
     required.update(f"receipt-{job}.json" for job in t["jobs"])
     required.update(f"log-{job}.txt" for job, info in t["suite_jobs"].items() if not info.get("missing_log"))
     missing = required.difference(fingerprints)
     if missing:
         raise ValueError("evaluation_hashes 缺少指纹：" + ", ".join(sorted(missing)))
+    if t["report_sha256"] != fingerprints[reports.ARCHIVE]:
+        raise ValueError("报告归档指纹不符")
     for name, expected in fingerprints.items():
         if Path(name).name != name or (shared.parent / name).resolve() != shared.parent / name:
             raise ValueError(f"任务证据路径不符：{name}")

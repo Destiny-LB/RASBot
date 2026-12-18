@@ -64,7 +64,10 @@ class ScatterReportTests(unittest.TestCase):
         trial.update(shared_inputs_sha256=trial['evaluation_hashes']['shared-inputs.sha256'], role='candidate')
         store.get.return_value = dict(result=result, version='v')
         verify_cell(SimpleNamespace(store=store), dict(candidate='v'), trial)
+        trial['review'] = dict(state='failed', error='评审不可用')
         obs = measure('scatteradd',trial)
+        self.assertEqual(obs['review_error'], '评审不可用')
+        self.assertNotIn('reading', obs)
         self.assertEqual(capability.score(obs,dict(kind='known_defect',mandatory=True))['discovery'], 25)
         Path(trial['report_path']).write_text('{}')
         with self.assertRaisesRegex(ValueError, '指纹'):

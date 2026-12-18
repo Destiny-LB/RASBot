@@ -1,11 +1,11 @@
 """Effective task duration and credited efficiency gain."""
 from datetime import datetime, timedelta
-from math import copysign
+from math import copysign, expm1, log, nextafter
 
 
 EFFICIENCY_DEADBAND = 3
-EFFICIENCY_LINEAR_LIMIT = 10
-EFFICIENCY_GAIN_CAP = 2 * EFFICIENCY_LINEAR_LIMIT
+EFFICIENCY_HALF_GAIN = 20  # Effective change in E that earns half of the available gain.
+GAIN_SCALE = 100
 
 
 def timestamp(value):
@@ -97,12 +97,13 @@ def task_efficiency(pair):
 
 
 def credited_gain(delta):
-    """Apply the deadband once to the mean delta and taper both gains and losses."""
+    """Map the change outside the deadband to a signed percentage score."""
     # Remove roundoff at the inclusive boundary of the duration ratios.
     excess = round(abs(delta) - EFFICIENCY_DEADBAND, 12)
     if excess <= 0:
         return 0.0
-    if excess <= EFFICIENCY_LINEAR_LIMIT:
-        return copysign(excess, delta)
-    # At x = 10, 20 - 100/x joins the linear branch with the same slope.
-    return copysign(EFFICIENCY_GAIN_CAP - EFFICIENCY_LINEAR_LIMIT ** 2 / excess, delta)
+    # 1 - 2**(-x / half_gain), without cancellation just outside the deadband.
+    fraction = -expm1(-log(2) * excess / EFFICIENCY_HALF_GAIN)
+    # Even if the exponential underflows, keep finite gains below the asymptote.
+    gain = min(GAIN_SCALE * fraction, nextafter(GAIN_SCALE, 0))
+    return copysign(gain, delta)

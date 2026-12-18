@@ -51,10 +51,9 @@ class Settings:
             for row in c.execute('SELECT id,state FROM tasks'):
                 if TASK_STATES.get(row['state']) not in ('succeeded','failed','cancelled'):
                     return '任务 '+row['id']+' 尚未结束'
-            if c.execute("SELECT 1 FROM sqlite_master WHERE name='evolution_runs'").fetchone():
-                run = active_runs(c).fetchone()
-                if run:
-                    return '演进任务 '+run['id']+' 尚未结束'
+            run = active_runs(c).fetchone()
+            if run:
+                return '演进任务 '+run['id']+' 尚未结束'
         for check in self.environment_blockers:
             reason = check()
             if reason:

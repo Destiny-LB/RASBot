@@ -7,16 +7,22 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
 from unittest.mock import patch
+from urllib.parse import urljoin
 
 from agent_fixture import StubAgent
-from rasbot.__main__ import serve
+from rasbot.__main__ import WorkbenchServer, serve
 from rasbot.core import Store
 from rasbot.runtime import Runtime
 
 
 class WebAccessTests(unittest.TestCase):
+    def page_token(self, page):
+        match = re.search(rb'<meta name="rasbot-token" content="([^"]+)"', page)
+        self.assertIsNotNone(match)
+        self.assertNotEqual(match[1], b'__TOKEN__')
+        return match[1].decode()
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -26,7 +32,7 @@ class WebAccessTests(unittest.TestCase):
         servers = []
 
         def make_server(address, handler):
-            server = ThreadingHTTPServer(address, handler)
+            server = WorkbenchServer(address, handler)
             servers.append(server)
             serve_forever = server.serve_forever
             def run():
@@ -35,7 +41,7 @@ class WebAccessTests(unittest.TestCase):
             server.serve_forever = run
             return server
 
-        server_patch = patch('rasbot.__main__.ThreadingHTTPServer', side_effect=make_server)
+        server_patch = patch('rasbot.__main__.WorkbenchServer', side_effect=make_server)
         engine_patch = patch('rasbot.settings.Settings.start')
         server_patch.start()
         engine_patch.start()
@@ -95,6 +101,28 @@ class WebAccessTests(unittest.TestCase):
         self.assertEqual(detail['id'], version)
         self.assertEqual({p.name for p in self.runtime.store.versions.root.iterdir()}, {version, unknown})
         self.assertEqual(detail['file_diffs'][0]['content'], source)
+
+    def test_evolution_baseline_follows_adoption_and_rollback_without_audit(self):
+        from rasbot.version_management import adoption
+
+        store = self.runtime.store
+        original = store.version(dict(agent_id='precision', execution_files={'skill.md': 'original'}))
+        current = store.version(dict(agent_id='precision', execution_files={'skill.md': 'updated'}), original)
+
+        def baselines():
+            status, raw = self.request('GET', '/api/evolution', [('Host', f'localhost:{self.port}')])
+            self.assertEqual(status, 200)
+            return json.loads(raw)['baseline_versions']
+
+        with patch('rasbot.version_management.audit.version_history', side_effect=AssertionError):
+            self.assertEqual(baselines(), {'precision': original})
+            run = dict(id='test', agent_id='precision', baseline=original, candidate=current)
+            with store.connect() as db:
+                self.assertIsNone(adoption.adopt(store, db, run, original))
+                seq = adoption.latest_promotion(db, 'precision')['seq']
+            self.assertEqual(baselines(), {'precision': current})
+            adoption.rollback(store, 'precision', current, seq)
+            self.assertEqual(baselines(), {'precision': original})
 
     def test_dashboard_links_trials_to_existing_runs_only(self):
         store = self.runtime.store
@@ -170,7 +198,7 @@ class WebAccessTests(unittest.TestCase):
         import json
         host = f'localhost:{self.port}'
         _, page = self.request(headers=[('Host', host)])
-        token = re.search(rb"'X-RASBot-Token':'([^']+)'", page).group(1).decode()
+        token = self.page_token(page)
         task = create_workflow(self.runtime.store, 'precision', 'sample', self.runtime.store.version({}))
         with self.assertRaisesRegex(ValueError, '端到端工作流'):
             self.runtime.advance(task)
@@ -217,7 +245,7 @@ class WebAccessTests(unittest.TestCase):
     def test_advance_returns_public_event_kinds_as_well_as_public_state(self):
         headers = [('Host', f'localhost:{self.port}')]
         _, page = self.request(headers=headers)
-        token = re.search(rb"'X-RASBot-Token':'([^']+)'", page).group(1).decode()
+        token = self.page_token(page)
         self.runtime.registry.register(StubAgent())
         tid = self.runtime.create(StubAgent.id, 'test')
         status, body = self.request('POST', '/api/advance', headers + [('X-RASBot-Token', token)],
@@ -227,13 +255,43 @@ class WebAccessTests(unittest.TestCase):
         self.assertEqual(task['state'], 'succeeded')
         self.assertEqual([e['kind'] for e in task['events']], ['task.created', 'state.pending', 'state.succeeded'])
 
+    def test_workbench_assets_and_module_imports(self):
+        headers = [('Host', f'localhost:{self.port}')]
+        _, page = self.request(headers=headers)
+        token = self.page_token(page)
+        pending = set(re.findall(r'(?:src|href)="(/web/[^"]+)"', page.decode()))
+        self.assertIn('/web/app.js', pending)
+        self.assertIn('/web/styles/base.css', pending)
+        seen = set()
+        while pending:
+            path = pending.pop()
+            seen.add(path)
+            with self.subTest(path=path):
+                conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+                self.addCleanup(conn.close)
+                conn.request('GET', path)
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                expected = 'text/css' if path.endswith('.css') else 'text/javascript'
+                self.assertEqual(response.headers.get_content_type(), expected)
+                self.assertEqual(response.headers['X-Content-Type-Options'], 'nosniff')
+                text = response.read().decode()
+                self.assertNotIn(token, text)
+                for module in re.findall(r"""from ['"]([^'"]+\.js)['"]""", text):
+                    target = urljoin(path, module)
+                    if target not in seen:
+                        pending.add(target)
+        self.assertIn('/web/precision/benchmark.js', seen)
+        for path in ('/web/index.html', '/web/../__main__.py', '/web/%2e%2e/core.py', '/web/missing.js'):
+            self.assertEqual(self.request('GET', path, headers)[0], 404)
+
     def test_local_browser_and_token_post(self):
         for name in ('127.0.0.1', 'localhost', 'LOCALHOST'):
             host = f'{name}:{self.port}'
             with self.subTest(host=host):
                 status, page = self.request(headers=[('Host', host)])
                 self.assertEqual(status, 200)
-                token = re.search(rb"'X-RASBot-Token':'([^']+)'", page).group(1).decode()
+                token = self.page_token(page)
                 status, _ = self.request('POST', '/not-found', [('Host', host),
                     ('Origin', f'http://{host}'), ('X-RASBot-Token', token)], b'{}')
                 self.assertEqual(status, 404)
@@ -249,12 +307,13 @@ class WebAccessTests(unittest.TestCase):
                    [('Host', f'localhost:{self.port}'), ('Host', f'localhost:{self.port}')],
                    [('Host', f'localhost:{self.port}, evil.example')]]
         for headers in invalid:
-            for method, path in [('GET', '/'), ('GET', '/api/state'), ('POST', '/api/tasks'), ('OPTIONS', '/')]:
+            for method, path in [('GET', '/'), ('GET', '/web/app.js'), ('GET', '/api/state'),
+                                 ('POST', '/api/tasks'), ('OPTIONS', '/')]:
                 with self.subTest(headers=headers, method=method, path=path):
                     # Host validation must reject on headers before reading a body.
                     status, data = self.request(method, path, headers)
                     self.assertEqual(status, 403)
-                    self.assertNotIn(b'X-RASBot-Token', data)
+                    self.assertNotIn(b'rasbot-token', data)
 
     def test_rejects_cross_origin_and_malformed_origins(self):
         host = f'127.0.0.1:{self.port}'
@@ -270,7 +329,7 @@ class WebAccessTests(unittest.TestCase):
                                           ('Origin', 'http://' + host)])
         self.assertEqual(status, 403)
         _, page = self.request(headers=[('Host', host)])
-        token = re.search(rb"'X-RASBot-Token':'([^']+)'", page).group(1).decode()
+        token = self.page_token(page)
         status, _ = self.request('POST', '/not-found', [('Host', host),
             ('Origin', 'http://evil.example'), ('X-RASBot-Token', token)])
         self.assertEqual(status, 403)

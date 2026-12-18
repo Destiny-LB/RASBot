@@ -48,6 +48,7 @@ class BlindReviewTests(unittest.TestCase):
         texts = {'03_report/precision_fault_report.md': f'{role} {jobs[0]} job-0 case id=7 failed, job-1 case id=7 passed'}
         path.write_text(json.dumps(dict(analysis=raw, texts=texts, issues=[])))
         return dict(slug=reports.SLUG, role=role, jobs=jobs, task_id='id-' + role, report_path=str(path),
+                    suite_jobs={job: dict(submission_verified=True) for job in jobs},
                     verified_input=str(suite), evaluation_hashes={path.name:'digest'}, shared_inputs_sha256='same')
 
     @staticmethod
@@ -384,7 +385,7 @@ class BlindReviewTests(unittest.TestCase):
             self.assertIsNone(result['score'])
             self.assertFalse(result['red_lines'])
 
-    def test_malformed_result_is_pending_without_using_legacy_scores(self):
+    def test_malformed_result_is_pending_without_awarding_points(self):
         with patch.object(review.verification, 'verify_cell'):
             protocol.advance(self.evo, self.run)
             self.client.observe_turn.return_value = ('succeeded', [dict(type='user', text=review.PROMPT),

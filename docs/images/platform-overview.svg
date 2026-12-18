@@ -1,0 +1,222 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="710" viewBox="0 0 1600 710"
+     role="img" aria-labelledby="title description" lang="zh-CN">
+  <title id="title">RASBot 平台全景</title>
+  <desc id="description">中枢委派执行引擎，调度候选开发、任务工作流和评测验收。领域适配器提供任务契约与演进规则。演进版本库提供版本绑定，接收晋升的候选。任务和评测证据归档后可供候选开发分析。</desc>
+  <defs>
+    <style>
+      text { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+             font-size: 20px; text-anchor: middle; fill: #123865 }
+      rect { stroke-width: 1.7 }
+      .title { font-size: 26px; font-weight: 700 }
+      .detail { fill: #3b5675; font-size: 19px }
+      .engine { fill: #fff; stroke: #9c8bea }
+      .planned { fill: none; stroke: #8093ac; stroke-dasharray: 10 7 }
+      .entry { fill: #fff; stroke: #85cbd3; stroke-width: 1.3 }
+      .entry-label { fill: #11647a; font-size: 21px }
+      .evolution { fill: #ffe9ed; stroke: #fc98a9 }
+      .evolution-title { fill: #bd2644; font-weight: 700; font-size: 26px }
+      .icon { fill: none; stroke: currentColor; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round }
+      .links path { fill: none; stroke-width: 3 }
+      .links text { font-size: 18px; font-weight: 500 }
+      .normal path { stroke: #1556ac; marker-end: url(#blue) }
+      .change path { stroke: #d27b18; marker-end: url(#orange) }
+      .change text { fill: #b75407 }
+      .sequence path { stroke: #c82443; stroke-dasharray: 14 8; marker-end: url(#red) }
+      .rules path { stroke: #506079; stroke-dasharray: 13 8; marker-end: url(#slate) }
+    </style>
+    <!-- 箭头尖端与路径终点对齐，终点坐标取目标模块的边界。 -->
+    <marker id="blue" viewBox="0 0 14 14" refX="14" refY="7" markerWidth="14" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 L14 7 L0 14 Z" fill="#1556ac"/>
+    </marker>
+    <marker id="orange" viewBox="0 0 14 14" refX="14" refY="7" markerWidth="14" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 L14 7 L0 14 Z" fill="#d27b18"/>
+    </marker>
+    <marker id="red" viewBox="0 0 14 14" refX="14" refY="7" markerWidth="14" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 L14 7 L0 14 Z" fill="#c82443"/>
+    </marker>
+    <marker id="slate" viewBox="0 0 14 14" refX="14" refY="7" markerWidth="14" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 L14 7 L0 14 Z" fill="#506079"/>
+    </marker>
+    <radialGradient id="codex-cloud" cx="39%" cy="15%" r="88%">
+      <stop stop-color="#c3b6ff"/>
+      <stop offset=".38" stop-color="#938dff"/>
+      <stop offset=".66" stop-color="#719aff"/>
+      <stop offset="1" stop-color="#3b3dff"/>
+    </radialGradient>
+    <linearGradient id="antigravity-spectrum" x1="63%" y1="0%" x2="38%" y2="66%">
+      <stop stop-color="#ff5246"/>
+      <stop offset=".25" stop-color="#ffad39"/>
+      <stop offset=".49" stop-color="#75cf7e"/>
+      <stop offset=".78" stop-color="#38adff"/>
+      <stop offset="1" stop-color="#367efe"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1600" height="710" fill="#fff"/>
+
+  <g id="engines">
+    <rect x="348" y="20" width="904" height="114" rx="20" fill="#eeebff" stroke="#9c8bea"/>
+    <text x="800" y="56" class="title" style="fill:#49358e">执行引擎适配器</text>
+    <!-- 图标使用局部坐标，随对应引擎名称一起移动。 -->
+    <g id="engine-dsh" transform="translate(365 75)">
+      <rect class="engine" width="145" height="45" rx="13"/>
+      <g transform="translate(32 9)" fill="#222831">
+        <path d="M21 11 C18 10 16 7 14 6 L15 4 Q13 4 11 5
+                 C4 4 0 9 1 15 C2 22 10 26 18 22 Q21 23 23 21.5 L20.5 20
+                 Q24.5 16 24 11 Q28.5 10.5 29 5.5 Q27.5 7 24 7 Q22.5 5 20 4
+                 Q18.8 8 21 10 Z"/>
+        <path fill="#fff" d="M2.8 11 Q9 10 14 17 Q16 20 18.5 21.7 Q16.5 22 10 18.2 L10.7 21
+                              Q4 20.5 2.8 11 M15.4 11.2 Q18.4 11.5 19.5 15 Q17.5 16 15.4 11.2"/>
+      </g>
+      <text x="91" y="30">DSH</text>
+    </g>
+    <g id="engine-opencode" transform="translate(522 75)">
+      <rect class="engine" width="172" height="45" rx="13"/>
+      <g transform="translate(19 9)">
+        <path fill="#141110" fill-rule="evenodd" d="M0 0 H27 V27 H0 Z M7 5 V22 H20 V5 Z M10 8 H17 V18 H10 Z"/>
+        <path fill="#5b5857" d="M10 12 H17 V18 H10 Z"/>
+      </g>
+      <text x="104" y="30">OpenCode</text>
+    </g>
+    <g id="engine-claude" transform="translate(706 75)">
+      <rect class="engine" width="180" height="45" rx="13"/>
+      <g transform="translate(15 9)">
+        <path fill="#d97757" d="M0 0 H27 V27 H0 Z"/>
+        <path fill="#fff" d="M12.4 4 Q12.9 2.8 14.2 4 L14.1 10.6 L18.5 4.4 Q20.4 3.4 20.2 5.9 L15.8 11.6
+          L22.3 9.9 Q24.4 10.3 23 11.8 L16.3 13.5 L23 14.9 Q24.6 16.5 22.3 16.7 L16 15.1
+          L21.1 20.1 Q21.2 22 19.6 21.4 L14.9 16.1 L17.7 22.2 Q17.2 24.6 15.9 23 L13.7 16.6
+          L13.5 23 Q12.3 24.5 11.8 22.7 L12.1 16.1 L7.9 21.7 Q6.2 22.3 6.6 20.5 L10.7 15.3
+          L5.1 18.6 Q3.1 18.5 4.3 17 L10.2 13.9 L3.7 13.6 Q2.5 12.4 4 11.9 L10.4 12.2
+          L5.1 8.4 Q4.6 6.5 6.6 7.1 L11.6 11 L8.1 4.9 Q8.1 2.9 10.2 4.2 L12.7 10.1 Z"/>
+      </g>
+      <text x="108" y="30">Claude Code</text>
+    </g>
+    <g id="engine-codex" transform="translate(898 75)">
+      <rect class="engine" width="145" height="45" rx="13"/>
+      <g transform="translate(26 8)">
+        <path fill="url(#codex-cloud)" d="M15 1 Q17 1 19.6 2.8 C25.6 2.2 29 6.9 28 11.5
+          C32 16 29.8 21.7 25.1 23.5 C22.9 29.1 17 30.3 12.4 27 C6.7 28.5 2.5 24.2 2.9 18.9
+          C-1.4 14.8 0.7 8 6.7 6.4 Q9.3 1 15 1 Z"/>
+        <path d="M8.4 10.5 L11.2 15 L8.4 19.5 M16 19 H22" stroke="#e9f5ff" stroke-width="2.15" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text x="91" y="30">Codex</text>
+    </g>
+    <g id="engine-antigravity" transform="translate(1055 75)">
+      <rect class="engine" width="180" height="45" rx="13"/>
+      <path transform="translate(22 9)" fill="url(#antigravity-spectrum)" d="M1 24 C7 18 6.8 2 14 2 C21.2 2 21 18 27 24
+        Q27.4 26.8 24.5 25.4 C20.3 23.1 18 14.9 14 14.9 C10 14.9 7.7 23.1 3.5 25.4 Q0.6 26.8 1 24 Z"/>
+      <text x="108" y="30">Antigravity</text>
+    </g>
+  </g>
+
+  <g id="domain">
+    <rect x="20" y="196" width="228" height="324" rx="20" fill="#f3f8ff" stroke="#82b2ec"/>
+    <text x="134" y="258" class="title">领域适配器</text>
+    <rect x="39" y="298" width="190" height="49" rx="10" fill="#e3efff" stroke="#8fa4bf"/>
+    <text x="134" y="330" font-weight="700">算子精度测试</text>
+    <rect x="39" y="370" width="190" height="49" rx="10" class="planned"/>
+    <text x="134" y="402" class="detail">SDC 检测 · 待接入</text>
+    <rect x="39" y="442" width="190" height="49" rx="10" class="planned"/>
+    <text x="134" y="474" class="detail">弹性容错 · 待接入</text>
+  </g>
+
+  <g id="versions">
+    <rect x="1352" y="196" width="228" height="324" rx="20" fill="#e1f5f2" stroke="#54bdb2"/>
+    <text x="1466" y="258" class="title" style="fill:#04776c">演进版本库</text>
+    <rect x="1371" y="298" width="190" height="49" rx="10" class="entry"/>
+    <rect x="1371" y="370" width="190" height="49" rx="10" class="entry"/>
+    <rect x="1371" y="442" width="190" height="49" rx="10" class="entry"/>
+    <g class="icon" color="#11647a">
+      <circle cx="1402" cy="322" r="14"/>
+      <path d="M1395 322 l5 5 10 -11"/>
+      <circle cx="1394" cy="383" r="4"/>
+      <circle cx="1411" cy="385" r="4"/>
+      <circle cx="1394" cy="406" r="4"/>
+      <path d="M1394 387 V402 M1394 400 C1394 395 1411 399 1411 389"/>
+      <path d="M1389 452 h26 v29 h-26 Z M1394 460 h7 M1397.5 456.5 v7 M1406 460 h4 M1394 473 h7 M1406 473 h4"/>
+    </g>
+    <text x="1486" y="330" class="entry-label">采用状态</text>
+    <text x="1486" y="402" class="entry-label">版本谱系</text>
+    <text x="1486" y="474" class="entry-label">源码差异</text>
+  </g>
+
+  <g id="hub">
+    <rect x="348" y="196" width="904" height="110" rx="20" fill="#d0e5ff" stroke="#629fff"/>
+    <g class="icon" color="#1556a1" transform="translate(688 234)">
+      <path d="M-12 -12 L12 12 M12 -12 L-12 12"/>
+      <rect x="-6" y="-6" width="12" height="12" rx="2" fill="#057a7e"/>
+      <g fill="#fff">
+        <circle cx="-12" cy="-12" r="4"/><circle cx="12" cy="-12" r="4"/>
+        <circle cx="-12" cy="12" r="4"/><circle cx="12" cy="12" r="4"/>
+      </g>
+    </g>
+    <text x="824" y="244" style="font-size:30px;font-weight:700;fill:#084395">RASBot 中枢</text>
+    <text x="800" y="284" class="detail">任务调度　·　会话管理　·　权限　·　预算</text>
+  </g>
+
+  <g id="development">
+    <rect x="348" y="378" width="246" height="142" rx="20" class="evolution"/>
+    <g transform="translate(402 418)" class="icon" color="#c62c45">
+      <path d="M-2 14 H-13 V-14 H2 L9 -7 V-3 M-8 -6 H1 M-8 0 H-3"/>
+      <path d="M-2 14 l2 -7 12 -12 5 5 -12 12 Z M9 -2 l5 5"/>
+    </g>
+    <text x="493" y="428" class="evolution-title">候选开发</text>
+    <text x="471" y="467" class="detail">结合改进目标分析证据</text>
+    <text x="471" y="496" class="detail">开发并交付候选版本</text>
+  </g>
+
+  <g id="workflow">
+    <rect x="638" y="378" width="324" height="142" rx="20" fill="#deedff" stroke="#629fff"/>
+    <text x="800" y="442" class="title">任务工作流</text>
+    <text x="800" y="481" class="detail">生成用例 · 真机测试 · 输出报告</text>
+  </g>
+
+  <g id="evaluation">
+    <rect x="1006" y="378" width="246" height="142" rx="20" class="evolution"/>
+    <g transform="translate(1060 418)" class="icon" color="#c62c45">
+      <path d="M0 -14 V13 M-9 13 H9 M-13 -10 H13 M-12 -10 l-5 12 h10 Z M12 -10 l-5 12 h10 Z"/>
+      <path d="M-17 2 q5 8 10 0 M7 2 q5 8 10 0"/>
+    </g>
+    <text x="1151" y="428" class="evolution-title">评测验收</text>
+    <text x="1129" y="467" class="detail">基线与候选对照评测</text>
+    <text x="1129" y="496" class="detail">评估收益，判定是否晋升</text>
+  </g>
+
+  <g id="evidence">
+    <rect x="348" y="580" width="904" height="110" rx="20" fill="#eaf0f7" stroke="#adbed1"/>
+    <g transform="translate(750 615)" class="icon" color="#1556a1">
+      <path d="M-10 1 V-15 H10 V1 M-14 1 H14 V15 H-14 Z" fill="#fff"/>
+      <path d="M-5 -10 H5 M-5 -5 H2 M-4 8 H4" stroke="#067b78"/>
+    </g>
+    <text x="821" y="625" class="title">证据库</text>
+    <text x="800" y="668" class="detail">任务轨迹　·　作业产物　·　会话记录　·　演进历史　·　回执与指纹</text>
+  </g>
+
+  <g class="links">
+    <g class="normal">
+      <path d="M585 196 V134"/><text x="556" y="172">委派</text>
+      <path d="M1015 134 V196"/><text x="1044" y="172">反馈</text>
+      <path d="M248 251 H348"/><text x="298" y="241">任务契约</text>
+      <path d="M1352 225 H1252"/><text x="1302" y="215">版本绑定</text>
+      <path d="M735 306 V378"/><text x="706" y="349">提交</text>
+      <path d="M865 378 V306"/><text x="894" y="349">回传</text>
+      <path d="M800 520 V580"/><text x="829" y="557">归档</text>
+    </g>
+    <g class="change">
+      <path d="M1252 278 H1352"/><text x="1302" y="268">候选晋升</text>
+      <path d="M406 306 V378"/><text x="377" y="349">派发</text>
+      <path d="M536 378 V306"/><text x="565" y="349">候选</text>
+      <path d="M1064 306 V378"/><text x="1035" y="349">送评</text>
+      <path d="M1194 378 V306"/><text x="1223" y="349">判定</text>
+      <path d="M471 580 V520"/><text x="500" y="557">分析</text>
+      <path d="M1129 520 V580"/><text x="1158" y="557">归档</text>
+    </g>
+    <g class="rules">
+      <path d="M248 449 H348"/><text x="298" y="439">演进规则</text>
+    </g>
+    <g class="sequence">
+      <path d="M594 449 H638"/>
+      <path d="M962 449 H1006"/>
+    </g>
+  </g>
+</svg>
