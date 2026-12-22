@@ -306,6 +306,53 @@ class BlindReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '不匹配'):
             observations.measure('scatteradd', self.trial)
 
+    def test_windows_dsh_opens_and_completes_read_only_review(self):
+        from concurrent.futures import Future
+        from rasbot.engines.dsh import DshClient
+
+        root = self.root.resolve()
+        self.run['root'] = str(root / 'evolution' / ('a' * 32))
+        client = self.evo.engine.client = DshClient(root)
+        wire = client.transport = Mock()
+        wire.process.poll.return_value = None
+        wire.call.return_value = {'sessionId': 'blind'}
+        reply = wire.submit.return_value = Future()
+        with patch.object(review.verification, 'verify_cell'), patch.object(client, 'set_model'), \
+                patch('rasbot.engines.dsh.os', SimpleNamespace(name='nt')), \
+                patch('rasbot.engines.dsh_workspace.can_write_owner', return_value=True) as permission:
+            protocol.advance(self.evo, self.run)
+            record = self.trial['review']
+            self.assertEqual(record['state'], 'running', record.get('error'))
+            folder = Path(record['folder'])
+            permission.assert_called_once_with(folder)
+            wire.call.assert_called_once_with('session/new', dict(cwd=str(folder), mcpServers=[]))
+            read = dict(kind='read', locations=[dict(path=str(folder / 'index.json'))])
+            self.assertTrue(client.tool_permitted('blind', read))
+            self.assertFalse(client.tool_permitted('blind', dict(read, kind='edit')))
+            self.assertFalse(client.tool_permitted('blind', dict(read, locations=[dict(path=str(root))])))
+            client.journal('blind', 'update', dict(sessionUpdate='agent_message_chunk',
+                           content=dict(type='text', text=json.dumps(self.answer()))))
+            reply.set_result({'stopReason': 'end_turn'})
+            protocol.advance(self.evo, self.run)
+            self.assertEqual(record['state'], 'completed', record.get('error'))
+
+    def test_dsh_permission_preparation_is_limited_to_session_directories(self):
+        from rasbot.engines.dsh_workspace import prepare
+        root = self.root.resolve()
+        run = root / 'runs' / ('a' * 32)
+        execution = run / 'execution'
+        execution.mkdir(parents=True)
+        reviews = root / 'evolution' / ('b' * 32) / 'reviews'
+        reviews.mkdir(parents=True)
+        with patch('rasbot.engines.dsh_workspace.can_write_owner', return_value=True) as permission:
+            prepare(root, execution)
+            for path in (root, run, reviews, reviews / 'not-a-session', root / 'versions' / ('c' * 32),
+                         reviews / ('d' * 32) / 'child', root.parent):
+                path.mkdir(parents=True, exist_ok=True)
+                with self.subTest(path=path), self.assertRaises(ValueError):
+                    prepare(root, path)
+            permission.assert_called_once_with(execution)
+
     def test_both_roles_get_fresh_read_only_sessions_and_identical_instructions(self):
         self.run['trials'].append(self.make_trial('candidate'))
         with patch.object(review.verification, 'verify_cell'), patch.object(protocol, 'finish') as finish:

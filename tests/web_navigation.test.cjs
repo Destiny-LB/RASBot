@@ -139,6 +139,27 @@ test('evolution shows the entire multiline goal once and wraps long identifiers'
   assert.doesNotMatch(await page.locator('#evo-runs .evo-run-details').textContent(), /改进目标/);
 });
 
+test('version tree and audit use only current adoption for the badge', async (t) => {
+  const base = {
+    agent_id: 'precision', agent_name: 'Precision', created: '2026-12-18T00:00:00Z',
+    adopted: false, adoptions: [], evaluations: [],
+  };
+  const versions = [
+    { ...base, id: 'root' },
+    { ...base, id: 'old', parent: 'root', adoptions: [{ seq: 1, previous: 'root', version: 'old', created: base.created }] },
+    { ...base, id: 'current', parent: 'old', adopted: true },
+  ];
+  const page = await dashboard(t, (url) => {
+    if (url === '/api/versions') return { json: { versions } };
+  });
+  await page.click('nav button[data-route="#version-panel"]');
+  await page.waitForSelector('#versions .lineage-version');
+  assert.deepEqual(await page.locator('#versions .status').allTextContents(), ['未采用', '未采用', '当前采用']);
+  await page.click('#versions [data-version="old"]');
+  assert.equal(await page.locator('#version-detail > h3 .status').textContent(), '未采用');
+  assert.match(await page.locator('#version-detail .adoption-entry').textContent(), /晋升/);
+});
+
 test('evolution displays and submits the adopted baseline across rollback and promotion', async (t) => {
   const original = 'a'.repeat(20), promoted = 'b'.repeat(20);
   let adopted = promoted;

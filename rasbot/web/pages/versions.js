@@ -29,28 +29,8 @@ async function loadVersions() {
   renderVersions(target);
 }
 
-function adoptionLabel(v) {
-  return v.adopted ? '当前采用' : '未采用';
-}
-
-function lineageStatus(v, reverted) {
-  if (v.adopted) return ['当前采用', 'good'];
-  if (!v.parent) return ['初始版本', ''];
-  const promotion = v.adoptions.find((event) => !event.reverts);
-  if (promotion) return reverted.has(promotion.seq) ? ['已回滚', 'wait'] : ['曾采用', ''];
-  const run = v.evaluations.find((item) => item.role === 'candidate');
-  if (!run) return ['未采用', ''];
-  const styles = {
-    promoted: '',
-    rejected: '',
-    inconclusive: 'wait',
-    failed: 'bad',
-    cancelled: '',
-    cancelling: 'wait',
-  };
-  return Object.hasOwn(styles, run.state)
-    ? [evolutionLabels[run.state], styles[run.state]]
-    : ['评测中', 'active'];
+function adoptionBadge(v) {
+  return v.adopted ? node('span', '当前采用', 'status good') : node('span', '未采用', 'status');
 }
 
 function lineageGroup(versions) {
@@ -58,11 +38,9 @@ function lineageGroup(versions) {
     heading = node('div', '', 'lineage-heading');
   heading.append(node('span', versions[0].agent_name), node('small', versions.length + ' 个版本'));
   const roots = node('ul'),
-    branches = new Map(),
-    reverted = new Set();
+    branches = new Map();
   for (const v of versions) {
     branches.set(v.id, node('li', '', 'lineage-node'));
-    for (const event of v.adoptions) if (event.reverts) reverted.add(event.reverts);
   }
   for (const v of versions) {
     const item = branches.get(v.id),
@@ -88,8 +66,7 @@ function lineageGroup(versions) {
     );
     time.dateTime = v.created;
     time.title = '创建时间';
-    const [label, style] = lineageStatus(v, reverted);
-    body.append(node('code', v.id), time, node('span', label, 'status ' + style));
+    body.append(node('code', v.id), time, adoptionBadge(v));
     button.append(body);
     item.prepend(button);
     if (!parent || item.contains(parent)) {
@@ -270,7 +247,7 @@ function showVersion(id) {
   const v = auditVersions.find((x) => x.id === id),
     box = $('version-detail');
   const heading = node('h3', v.id);
-  heading.append(node('span', adoptionLabel(v), v.adopted ? 'status good' : 'status'));
+  heading.append(adoptionBadge(v));
   const meta = node('dl', '', 'version-meta');
   meta.append(
     node('dt', '父版本'),

@@ -81,6 +81,7 @@ class Environment:
         self.profile = self.root / "ssh-nodes.json"
         self.bridge = self.root / "ssh-session.json"
         self.bridge.unlink(missing_ok=True)
+        self.connection_id = None
         self.clients = {}
         self.nodes = {}
         self.listener = None
@@ -214,6 +215,7 @@ class Environment:
                 self.listener = listener
                 threading.Thread(target=self.listen, args=(listener, clients), daemon=True).start()
                 write_json(self.bridge, dict(address=listener.address, key=protect(key.hex())))
+                self.connection_id = uuid.uuid4().hex
                 if topology_changed or invalidate:
                     self.update(state="idle", configuration_passed=False, task=None, reason="", nodes={})
                 if invalidate:

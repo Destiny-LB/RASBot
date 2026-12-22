@@ -2,18 +2,19 @@
 import hashlib
 import json
 import re
-import shlex
 import shutil
 import sys
 import subprocess
 from pathlib import Path
 
-from ..hardware import SSH_COMMAND
+from ..hardware import SSH_COMMAND, workspace_receipts
+from ..hardware.atk_queue import hardware_ready, require_config
+from ..hardware.submit_job import submissions_finished
 from rasbot.engines.contract import PromptNotSent, owns_session, turn_receipt
 from rasbot.core import _io_path, now
 from rasbot.engines.models import apply_model
 from rasbot.task_management.sessions import save_session_snapshot
-from . import archive
+from . import archive, provenance
 from .inputs import remote_workspace
 from .evidence import (PRIMARY_REPORT_PATHS, receipt_can_advance,
                        workspace_job_hint, workspace_queue_evidence)
@@ -35,7 +36,7 @@ def adopted_execution_tree(repo, root, files, slug, fixed_root=None, *, source_p
     validate_files(files)
     # The complete snapshot is authoritative, including deletion of auxiliary files.
     destination = _io_path(root)
-    owned = set(source_paths) | set(files)
+    owned = set(map(Path, source_paths)) | set(map(Path, files))
     materialize(destination, files)
     if fixed_root is None:
         copy_fixed_files(repo, destination, slug, candidate_names=owned)
@@ -43,7 +44,7 @@ def adopted_execution_tree(repo, root, files, slug, fixed_root=None, *, source_p
         frozen = _io_path(fixed_root)
         manifest = json.loads((frozen.parent / (slug + ".json")).read_bytes())
         for name, expected in manifest.items():
-            if name in owned: continue
+            if Path(name) in owned: continue
             source, target = frozen / name, destination / name
             if source.resolve() != source:
                 raise ValueError("Unsupported fixed source link: " + name)
@@ -66,8 +67,9 @@ def adopted_execution_tree(repo, root, files, slug, fixed_root=None, *, source_p
 
 
 def copy_fixed_files(repo, destination, slug, *, include_defaults=True, candidate_names=()):
-    from ..package import WORKSPACE_DEFAULTS, editable, git_executable
+    from ..package import WORKSPACE_DEFAULTS, is_initial_source, git_executable
     defaults = {f"tasks/{slug}/{name}" for name in WORKSPACE_DEFAULTS}
+    candidate_names = set(map(Path, candidate_names))
     source_root = _io_path(repo)
     command = [git_executable(), "-C", str(repo), "ls-files", "-co", "--exclude-standard", "--deduplicate", "-z"]
     with subprocess.Popen(command, stdout=subprocess.PIPE) as git:
@@ -78,7 +80,7 @@ def copy_fixed_files(repo, destination, slug, *, include_defaults=True, candidat
                     continue
                 if not include_defaults and name in defaults:
                     continue
-                if name in candidate_names or editable(name) or name.partition("/")[0] in {".runs", ".atk_queue", ".venv", ".venv-atk-queue"}:
+                if Path(name) in candidate_names or is_initial_source(name) or name.partition("/")[0] in {".runs", ".atk_queue", ".venv", ".venv-atk-queue"}:
                     continue
                 source = source_root / name
                 if not source.is_file():
@@ -240,7 +242,8 @@ def observe_atk_logs(config, result, *, expected_workspace, retry=False):
         raise ValueError("缺少当前任务的远端工作区绑定，无法核验 ATK 作业归属")
     from ..hardware import atk_log_summary
     from ..hardware.atk_queue import Queue, evidence_command
-    script = Path(atk_log_summary.__file__).read_bytes()
+    # The isolated queue interpreter has no RASBot package installed.
+    script = Path(workspace_receipts.__file__).read_bytes() + b"\n" + Path(atk_log_summary.__file__).read_bytes()
     script += f'\nprint(json.dumps(inspect_workspace(Path(".atk_queue"), expected_workspace={ascii(expected_workspace)})))\n'.encode()
     command = evidence_command()
     queue = Queue(config)
@@ -254,6 +257,9 @@ def observe_atk_logs(config, result, *, expected_workspace, retry=False):
     receipts = outcome.get("receipts")
     if not isinstance(receipts, list):
         raise ValueError("ATK 队列回执扫描结果格式无效")
+    for field in ("damaged_receipts", "unassigned_receipts"):
+        if outcome.get(field):
+            result[field] = outcome[field]
     result["queue_discovery"] = "workspace"
     result["queue_receipts"] = receipts
     result["jobs"] = [r["job_id"] for r in receipts if isinstance(r, dict) and r.get("job_id")]
@@ -286,13 +292,14 @@ def _atk_log_failure_reason(log_obs):
 def assess_delivery(run, result):
     category = result.get("delivery_issue")
     receipts = result.get("queue_receipts", [])
-    executed = any(r.get("status") in ("completed", "failed") for r in receipts)
+    if not category and provenance.unfinished(receipts):
+        category = "等待工作区全部 ATK 作业结束"
     for receipt in receipts:
         if receipt.get("status") == "failed":
             result.setdefault("failed_job_ids", []).append(receipt["job_id"])
     if not category and not run["trials"][0].get("report_path"):
         category = "缺少测试报告"
-    if not category and not executed:
+    if not category and not receipts:
         category = "缺少可核验的 ATK 执行回执"
     log_obs = result.get("atk_log_observed")
     if isinstance(log_obs, dict) and log_obs.get("status") == "verified":
@@ -324,61 +331,73 @@ def hardware_context(cfg):
             f'远端工作区须与其他任务隔离。已连接的 SSH 角色：{"、".join(cfg["nodes"])}。')
 
 
-# Run on the queue host. Only cancel jobs linked to this task's private workspace.
-_CANCEL_ACTIVE = """
-import json, re, subprocess, sys
-from pathlib import Path
-assigned_workspace = sys.argv[1]
-active = []
-for folder in ("jobs", "running"):
-    for path in (Path(".atk_queue") / folder).glob("*.json"):
-        try:
-            job = json.loads(path.read_bytes())
-        except FileNotFoundError:
-            continue
-        name = job.get("job_id", "")
-        workspace = Path(job.get("workspace") or ".")
-        owned = bool(assigned_workspace) and workspace.resolve() == Path(assigned_workspace).resolve()
-        if owned and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name):
-            active.append(name)
-            if job.get("terminal_intent") != "cancel" and job.get("lifecycle_state") != "cancel_requested":
-                subprocess.run(["atk-queue", "cancel", "--queue-dir", ".atk_queue", name],
-                               check=True, stdout=sys.stderr)
-print(json.dumps(active))
-"""
+def remember_active_jobs(run, active):
+    # A damaged receipt may disappear from later scans while other jobs still run.
+    seen = set(run.get("observed_active_ids", []))
+    if not seen.issuperset(active):
+        run["observed_active_ids"] = sorted(seen.union(active))
+        return True
+    return False
+
+
+def receipt_problem(run, scan):
+    """Never infer ownership for cancellation from a filename or a report."""
+    damaged = set(scan.get("damaged_receipts", []))
+    unknown = set(scan.get("unassigned_receipts", []))
+    if unknown:
+        known = set(run.get("observed_active_ids", []))
+        if run.get("workspace"):
+            workspace = Path(run["workspace"])
+            known.update(workspace_queue_evidence(workspace)[0])
+            known.add(workspace_job_hint(workspace))
+        damaged.update(unknown & known)
+    if damaged:
+        return "本任务的 ATK 回执损坏，无法确认作业状态：" + "、".join(sorted(damaged))
 
 
 def stop_session(driver, run, task):
+    if task["result"].get("session_outcome") in ("succeeded", "failed", "interrupted"):
+        return True
     client = driver.engine.client
     sid = task["result"]["session_id"]
     if not owns_session(client, task["result"]):
         raise ValueError("等待任务绑定的执行引擎连接")
+    outcome, _ = client.observe_turn(sid)
+    if outcome in ('succeeded', 'failed', 'interrupted'):
+        return True
+    reconnect = getattr(client, "connect", None)
+    if callable(reconnect):
+        reconnect()
     if run.get("close_uncertain_session"):
         # The intent was saved by the previous stop tick. Retrying close on a
         # locally closed session is safe, even after a restart or a queue error.
         client.close_session(sid)
         return True
-    outcome, _ = client.observe_turn(sid)
-    if outcome in ('succeeded', 'failed', 'interrupted'):
-        return True
     ctx = client.session_context(sid)
-    last = ctx[-1] if ctx else {}
-    quiet = last.get("type") == "idle"
-    if quiet and last.get("outcome") == "unknown":
-        run["close_uncertain_session"] = True
-        return False
-    if not quiet and ("interrupt_marker" not in run or run["interrupt_marker"] != last.get("id")):
+    receipt = turn_receipt(ctx)
+    if receipt is not None:
+        if receipt.get("outcome") == "unknown":
+            run["close_uncertain_session"] = True
+            return False
+        return True
+    if not ctx and outcome != "pending":
+        return True
+    marker = ctx[-1].get("id") if ctx else None
+    if "interrupt_marker" not in run or run["interrupt_marker"] != marker:
         client.interrupt_session(sid)
-        run["interrupt_marker"] = last.get("id")
-    return quiet or not ctx
+        run["interrupt_marker"] = marker
+    return False
 
 
 def cancel_active_jobs(run):
-    from ..hardware.atk_queue import QUEUE_PATH, Queue
-    config = run["queue_route"]
-    assigned_workspace = remote_workspace(run)
-    command = QUEUE_PATH + " " + shlex.join(["python3", "-c", _CANCEL_ACTIVE, assigned_workspace])
-    return json.loads(Queue(config).execute(command))
+    from ..hardware.atk_queue import Queue, evidence_command
+    command = evidence_command("--cancel", remote_workspace(run))
+    scan = json.loads(Queue(run["queue_route"]).execute(command, Path(workspace_receipts.__file__).read_bytes()))
+    remember_active_jobs(run, scan["active"])
+    problem = receipt_problem(run, scan)
+    if problem:
+        raise ValueError(problem)
+    return scan["active"]
 
 
 def stop_execution(driver, run, task):
@@ -386,41 +405,76 @@ def stop_execution(driver, run, task):
         session_stopped = stop_session(driver, run, task)
     finally:
         # ATK may still be reachable while the execution engine is offline.
-        active = cancel_active_jobs(run)
-    return session_stopped and not active
+        try:
+            submitted = submissions_finished(run)
+        finally:
+            # Even a failed seal must not prevent cancelling already visible jobs.
+            active = cancel_active_jobs(run)
+    return session_stopped and submitted and not active
+
+
+def wait_for_queue(driver, run, reason, *, interrupted=False):
+    if run.get("reason") != reason:
+        run["reason"] = reason
+        if interrupted and run.get("preparation_started_at"):
+            run["timing_interrupted"] = True
+        driver.save(run)
 
 
 def tick(driver, run):
     repo = driver.runtime.repo
-    client = driver.engine.client
     tid = run["id"]
     task = driver.store.get(tid)
-    if task["state"] == "cancelled":
-        run.update(state="inconclusive", reason="Task cancelled")
-        return driver.save(run)
+    if task["state"] not in ("queued", "engine_running", "validating"):
+        return
     trial = run["trials"][0]
+    ready = hardware_ready(driver.store)
+    if task["state"] == "validating" and "checked_delivery" in run:
+        if not ready:
+            return wait_for_queue(driver, run, "等待恢复精度测试环境连接")
+        return archive_delivery(driver, run)
+    env = vars(driver.store).get("hardware_environment")
+    connection_id = getattr(env, "connection_id", None)
+    if not ready:
+        wait_for_queue(driver, run, "等待恢复精度测试环境连接", interrupted=True)
+    elif run.get("preparation_started_at") and run.get("connection_id") != connection_id:
+        run["timing_interrupted"] = True
+        run["connection_id"] = connection_id
+        run.pop("reason", None)
+        driver.save(run)
     if run["state"] == "generation":
+        if task["state"] != "queued" or not ready:
+            return
+        run.pop("reason", None)
+        try:
+            run["queue_route"] = require_config(driver.store)
+        except ValueError as exc:
+            if not hardware_ready(driver.store) or isinstance(exc.__cause__, (ConnectionError, TimeoutError, EOFError)):
+                return wait_for_queue(driver, run, "等待恢复精度测试环境连接", interrupted=True)
+            raise
+        run["connection_id"] = connection_id
         if "preparation_started_at" not in run:
             run["preparation_started_at"] = now()
-            driver.save(run)
+            if not driver.save(run):
+                return
+        client = driver.engine.client
         bound = task['result'].get('engine_id')
         if bound and bound != client.engine_id:
             raise ValueError('无法连接任务绑定的执行引擎')
         body = driver.store.versions.load(task["version"])
         fixed_root = Path(run["fixed_inputs"]) if run.get("fixed_inputs") else None
+        source_paths = driver.store.versions.source_paths(task["version"])
         repo = adopted_execution_tree(repo, Path(run["root"]) / "execution", body["execution_files"], trial["slug"], fixed_root,
-                                      source_paths=driver.store.versions.source_paths(task["version"]))
+                                      source_paths=source_paths)
         run["execution_directory"] = str(repo)
         if not fixed_root:
             try:
-                run["source_hashes"] = archive.input_hashes(repo, trial["slug"])
+                run["source_hashes"] = archive.input_hashes(repo, trial["slug"], source_paths)
             except (OSError, ValueError) as exc:
                 run["source_hash_error"] = str(exc)
-        client.prepare_execution_directory(repo)
+        client.prepare_workspace(repo)
         workspace = prepare_workspace(repo, run)
         run.update(state="opening_session", workspace=str(workspace), engine_url=client.url, engine_id=client.engine_id)
-        from ..hardware.atk_queue import require_config
-        run["queue_route"] = require_config(driver.store)
         environment = hardware_context(run["queue_route"])
         context = [f"本次已创建的 WORKSPACE_DIR：{workspace}。复用该目录。", environment]
         assigned = remote_workspace(run)
@@ -442,7 +496,8 @@ def tick(driver, run):
                   "本次工作区与运行配置见 ../task-context.md，提交 ATK 作业时优先遵循其中的平台提交入口。"
                   "请在本轮中跟进尚在运行的测试作业，等结果收齐并写好报告后再结束本轮；若任务已无法继续，请说明原因。")
         run["prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
-        driver.save(run)
+        if not driver.save(run):
+            return
 
         def bind_session(sid):
             return driver.store.remember_task_session(tid, client.engine_id, client.url, sid)
@@ -457,34 +512,52 @@ def tick(driver, run):
                                       {"session_id": sid, "engine_url": client.url, "engine_id": client.engine_id, "native_workspace": str(repo)}):
             return
         run["state"] = "submission_unknown"
-        driver.save(run)
-        try:
-            client.send_prompt(sid, prompt)
-        except PromptNotSent:
-            raise
-        except (RuntimeError, OSError):
-            return
+        # Serialize the last state check and dispatch with stop, without holding a DB transaction.
+        with driver.store.engine_lock:
+            if not driver.save(run):
+                return
+            try:
+                client.send_prompt(sid, prompt)
+            except PromptNotSent:
+                raise
+            except (RuntimeError, OSError):
+                return
         run["state"] = "session_running"
         return driver.save(run)
-    if run["state"] == "opening_session":
-        raise ValueError("Session creation interrupted before binding")
-    if not owns_session(client, run):
-        raise ValueError("Task bound to a different execution engine")
-    try:
-        ctx = client.session_context(trial["session_id"])
-    except (RuntimeError, OSError):
-        return
-    receipt = turn_receipt(ctx)
-    if not receipt:
-        return
-    if run["state"] == "submission_unknown" and not any(m.get("type") == "user" for m in ctx):
-        return
-    outcome = receipt.get("outcome")
-    if outcome == "unknown" and run["state"] == "submission_unknown":
-        return
+    session = task["result"]
     if task["state"] != "validating":
-        if not driver.store.transition(tid, task["state"], "validating", task["result"]):
+        if run["state"] == "opening_session":
+            raise ValueError("Session creation interrupted before binding")
+        client = driver.engine.client
+        if not owns_session(client, run):
+            raise ValueError("Task bound to a different execution engine")
+        try:
+            ctx = client.session_context(trial["session_id"])
+        except (RuntimeError, OSError):
             return
+        receipt = turn_receipt(ctx)
+        if not receipt:
+            return
+        users = sum(m.get("type") == "user" for m in ctx)
+        outcome = receipt.get("outcome")
+        if run["state"] == "submission_unknown" and (not users or outcome == "unknown"):
+            return
+        session = dict(session, session_outcome=outcome, session_user_messages=users)
+        try:
+            save_session_snapshot(driver.store, tid, ctx)
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            session["trace_collection_error"] = str(exc)
+        # Commit the receipt with the state change. Validation can resume offline.
+        if not driver.store.transition(tid, "engine_running", "validating", session):
+            return
+    outcome = session["session_outcome"]
+    if not ready:
+        return
+    try:
+        if not submissions_finished(run):
+            return wait_for_queue(driver, run, "等待在途 ATK 提交结束")
+    except (ValueError, OSError, RuntimeError, EOFError) as exc:
+        return wait_for_queue(driver, run, "等待确认 ATK 提交状态：" + str(exc), interrupted=True)
     try:
         result = observe(run)
     except (OSError, ValueError, TypeError, AttributeError) as exc:
@@ -496,26 +569,65 @@ def tick(driver, run):
     try:
         observe_atk_logs(run["queue_route"], result, expected_workspace=remote_workspace(run), retry=True)
     except (ValueError, KeyError, OSError, RuntimeError, EOFError) as exc:
-        result["atk_log_observation_error"] = str(exc)
+        return wait_for_queue(driver, run, "等待读取 ATK 作业状态：" + str(exc), interrupted=True)
+    receipts = result.get("queue_receipts", [])
+    observed = {r["job_id"] for r in receipts}
+    if provenance.unfinished(receipts):
+        if remember_active_jobs(run, observed):
+            run.pop("reason", None)
+        return wait_for_queue(driver, run, "等待工作区全部 ATK 作业结束")
+    problem = receipt_problem(run, result)
+    missing = sorted(set(run.get("observed_active_ids", [])) - observed)
+    if missing:
+        result["missing_job_ids"] = missing
+        result["jobs"] = sorted(observed.union(missing))
+    run.pop("reason", None)
+    if problem:
+        result.update(delivery_issue=problem, delivery_reason=problem, reason_code="damaged_receipt")
+    elif missing:
+        problem = "已观察到的 ATK 作业缺少终态回执：" + "、".join(missing)
+        result.update(delivery_issue=problem, delivery_reason=problem, reason_code="missing_execution_receipt")
     assess_delivery(run, result)
     result["task_timing"] = dict(preparation_started_at=run.get("preparation_started_at"),
                                  delivery_checked_at=now())
-    try:
-        save_session_snapshot(driver.store, tid, ctx)
-    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        result["trace_collection_error"] = str(exc)
-    result = {**task["result"], **result, "session_outcome": outcome}
-    result["session_user_messages"] = sum(m.get("type") == "user" for m in ctx)
+    if run.get("timing_interrupted"):
+        result["task_timing"]["interrupted"] = True
+    result = {**session, **result}
     target = "task_succeeded"
     if result["delivery_status"] != "verified":
         target = "validation_failed" if outcome == "succeeded" else "execution_failed"
         result.update(failure_category="validation" if outcome == "succeeded" else "execution",
                       error=result.get("delivery_reason", "任务交付未通过核验"))
         run["reason"] = result["error"]
-    # Delivery and its timing are final before optional evidence collection starts.
+    if problem:
+        # A subset of receipts must never become eligible evidence for promotion.
+        result["evidence_archive"] = dict(status="partial", reason=problem)
+        return driver.complete_native(run, result, target=target)
+    # Retrying collection after a disconnect must not reopen the delivery clock.
+    run["checked_delivery"] = dict(result=result, target=target)
+    if driver.save(run):
+        return archive_delivery(driver, run)
+
+
+def archive_delivery(driver, run):
+    checked = run["checked_delivery"]
+    result, target = checked["result"], checked["target"]
     try:
         result["evidence_archive"] = archive.retain(driver.store, run)
+    except archive.PendingJobs as exc:
+        # The job set changed. Recheck delivery, retaining both observations.
+        run.pop("checked_delivery")
+        remember_active_jobs(run, set(result.get("jobs", [])) | exc.job_ids)
+        run["reason"] = str(exc)
+        return driver.save(run)
+    except archive.HardwareDisconnected as exc:
+        return wait_for_queue(driver, run, str(exc))
     except Exception as exc:
         result["evidence_archive"] = dict(status="partial", reason=f"{type(exc).__name__}: {exc}")
+    run.pop("checked_delivery")
+    run.pop("observed_active_ids", None)
+    run.pop("reason", None)
+    if target != "task_succeeded":
+        run["reason"] = result["error"]
     run.pop("source_hashes", None)
     return driver.complete_native(run, result, target=target)

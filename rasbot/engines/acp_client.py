@@ -25,7 +25,7 @@ class AcpClient:
     def start_transport(self):
         raise NotImplementedError
 
-    def prepare_execution_directory(self, directory):
+    def prepare_workspace(self, directory):
         pass
 
     def __init__(self, root, instance):

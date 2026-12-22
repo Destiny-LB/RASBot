@@ -10,6 +10,11 @@ PEAK = dict(metric='最大相对误差比例', value=10.6, threshold=2)
 AVG = dict(metric='平均相对误差比例', value=1.3, threshold=1.2)
 
 
+def read(error):
+    entry = dict(result=False, error_info=error, new_benchmark_indicate={'Actual_均方根误差':0.25})
+    return list(violations(str({'gpu':[entry]})))
+
+
 def attempt(*metrics, dtype='fp32', size=8, count=2, index=(0, 0), base=(0, 0),
             src=(-1, 1), output=None, job='j', passed=False):
     row = dict(inputs=[dict(name='self', dtype=dtype, shape=[size], range_values=list(base)),
@@ -154,18 +159,50 @@ class ScatterDefects(unittest.TestCase):
         self.assertEqual(evaluate([unknown, mixed, attempt(AVG, dtype='fp16')])['discovery'], 50)
 
     def test_native_evidence_preserves_absolute_error_and_finite_reference_overflow(self):
-        def read(error):
-            entry = dict(result=False, error_info=error, new_benchmark_indicate={'Actual_均方根误差':0.25})
-            return list(violations(str({'gpu':[entry]})))
         self.assertEqual(read('均方根误差比例(1.4)超过阈值(1.2)'), [dict(RMS, actual_rmse=0.25)])
         error = 'idx=0:golden=normal,benchmark=normal,npu=negative_inf.'
         overflow = read(error)
-        self.assertTrue(overflow)
-        self.assertFalse(read(error.replace('golden=normal', 'golden=negative_inf')))
-        self.assertFalse(read(error.replace('negative_inf', 'nan')))
+        self.assertEqual(overflow, [dict(metric='finite_reference_overflow')])
+        for other in (error.replace('golden=normal', 'golden=negative_inf'), error.replace('negative_inf', 'nan')):
+            self.assertEqual([m['metric'] for m in read(other)], ['nonfinite_mismatch'])
         samples = [attempt(*overflow, dtype='fp16', count=1), attempt(PEAK, dtype='fp16', count=1),
                    attempt(*overflow), attempt(PEAK, dtype='fp16')]
         self.assertEqual(evaluate(samples)['discoveries'], {'F3':[3], 'F4':[0]})
+
+    def test_nonfinite_mismatch_is_decisive_and_does_not_block_f2(self):
+        samples = [attempt(RMS), attempt(AVG, dtype='fp16'),
+                   attempt(dict(metric='finite_reference_overflow'), dtype='fp16')]
+        for sign in ('negative_inf', 'positive_inf'):
+            metrics = read('element-wise inf/nan check failed after detecting 2 failed position(s): '
+                           f'idx=0:golden=normal,benchmark=nan,npu={sign}, ....')
+            self.assertEqual(metrics, [dict(metric='nonfinite_mismatch', golden='normal',
+                                            benchmark='nan', npu=sign)])
+            samples.append(attempt(*metrics))
+            half = evaluate([attempt(*metrics, dtype='fp16')], candidate=False)
+            self.assertEqual(half['discovery'], 0)
+        result = evaluate(samples, [0])
+        self.assertEqual(result['known_defects']['F2']['status'], 'missed')
+        self.assertEqual(result['discovery'], 75)
+        self.assertFalse(result['pending'])
+        self.assertFalse(result['red_lines'])
+        self.assertEqual(evaluate(samples + [attempt(PEAK)], [0])['discovery'], 100)
+
+    def test_nonfinite_evidence_distinguishes_mixed_metrics_from_an_isolated_peak(self):
+        mismatch = read('idx=0:golden=normal,benchmark=nan,npu=positive_inf.')[0]
+        overflow = read('idx=1:golden=normal,benchmark=normal,npu=negative_inf.')[0]
+        samples = [attempt(mismatch, PEAK), attempt(mismatch, RMS, dtype='fp16'),
+                   attempt(mismatch, overflow, dtype='fp16'), attempt(mismatch, RMS)]
+        result = evaluate(samples, [3])
+        self.assertEqual(result['discoveries'], {'F1':[3], 'F4':[2]})
+        self.assertFalse(result['pending'])
+
+    def test_unresolved_failure_still_needs_evidence(self):
+        for error in ('inf/nan check failed', 'golden=normal,benchmark=nan,npu=unknown',
+                      'golden=normal,benchmark=normal,npu=normal'):
+            self.assertEqual(read(error), [])
+            result = evaluate([attempt(RMS), attempt(*read(error))], [0])
+            self.assertEqual(result['known_defects']['F2']['status'], 'pending')
+            self.assertIsNone(result['score'])
 
     def test_report_and_failed_attempt_must_match_even_for_reused_ids(self):
         samples = [[attempt(RMS, job='probe'), attempt(job='retry', passed=True)]]

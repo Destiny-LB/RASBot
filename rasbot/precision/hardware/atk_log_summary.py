@@ -9,6 +9,9 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
+if __package__:
+    from .workspace_receipts import scan_workspace
+
 
 RECEIPT_FIELDS = (
     "job_id", "status", "device_id", "started_at", "submitted_at", "finished_at",
@@ -91,40 +94,6 @@ def _workspace_owned(ws, expected_workspace):
         return bool(expected_workspace) and ws == Path(expected_workspace).resolve()
     except OSError:
         return False
-
-
-def discover_workspace_receipts(queue_dir, *, expected_workspace):
-    """Scan .atk_queue for every receipt belonging to this task's remote workspace."""
-    root = Path(queue_dir)
-    jobs = {}
-    for state in ("jobs", "running", "completed", "failed"):
-        folder = root / state
-        if not folder.is_dir():
-            continue
-        for path in sorted(folder.iterdir()):
-            if path.suffix != ".json":
-                continue
-            try:
-                receipt = json.loads(_io_path(path).read_bytes())
-            except (FileNotFoundError, OSError, ValueError, UnicodeError):
-                continue
-            if not isinstance(receipt, dict):
-                continue
-            raw_ws = receipt.get("workspace")
-            if not isinstance(raw_ws, str) or not raw_ws:
-                continue
-            try:
-                ws = Path(raw_ws).resolve(strict=True)
-            except OSError:
-                continue
-            if not _workspace_owned(ws, expected_workspace):
-                continue
-            job = receipt.get("job_id")
-            if not isinstance(job, str) or job != path.stem:
-                raise ValueError("ATK receipt filename and job ID differ")
-            entry = {k: receipt[k] for k in RECEIPT_FIELDS if k in receipt}
-            jobs[job] = entry
-    return [jobs[key] for key in sorted(jobs)]
 
 
 def parse_atk_log(log, ids, *, error_label="execution_error"):
@@ -372,10 +341,15 @@ def summarize_jobs(specs, *, expected_workspace):
 
 
 def inspect_workspace(queue_dir, *, expected_workspace):
-    receipts = discover_workspace_receipts(queue_dir, expected_workspace=expected_workspace)
-    finished = [r for r in receipts if r.get("status") in ("completed", "failed")]
+    records, damaged, unassigned = scan_workspace(Path(queue_dir), expected_workspace)
+    receipts = []
+    for name in sorted(records):
+        receipt = records[name][2]
+        receipts.append({key: receipt[key] for key in RECEIPT_FIELDS if key in receipt})
+    settled = receipts and not damaged and all(r.get("status") in ("completed", "failed") for r in receipts)
     return dict(status="verified", discovery="workspace", receipts=receipts,
-                summary=summarize_jobs(finished, expected_workspace=expected_workspace) if finished else None)
+                damaged_receipts=damaged, unassigned_receipts=unassigned,
+                summary=summarize_jobs(receipts, expected_workspace=expected_workspace) if settled else None)
 
 
 if __name__ == "__main__" and len(sys.argv) > 1:

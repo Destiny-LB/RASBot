@@ -42,7 +42,11 @@ class ArchiveTests(unittest.TestCase):
                 path.with_name("precision_fault_report.md").write_text("All comparisons passed")
             else:
                 path.write_bytes(b'{"evidence":{"job_ids":["job"]}}')
-        hashes = archive.input_hashes(tree, "sample")
+        for name, content in self.store.versions.load(self.version)["execution_files"].items():
+            source = tree / name
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text(content, encoding="utf8", newline="")
+        hashes = archive.input_hashes(tree, "sample", self.store.versions.source_paths(self.version))
         self.assertEqual(list(hashes), ["tasks/sample/01_generate/interfaces/op.md"])
         if frozen:
             fixed = self.store.root / "evolution/round/fixed/sample"
@@ -70,6 +74,66 @@ class ArchiveTests(unittest.TestCase):
         self.driver.complete_native(run, dict(workspace=str(workspace), evidence_archive=stamp),
                                     target="task_succeeded")
         return self.store.get(tid), root
+
+    def test_new_job_found_during_capture_defers_publication_and_blocks_old_manifest(self):
+        source = dict(status="verified", jobs=[dict(job_id="late", status="running")])
+        with patch.object(archive.provenance, "capture", return_value=source):
+            with self.assertRaises(archive.PendingJobs):
+                self.capture(False)
+        self.assertFalse(list((self.store.root / "runs").glob("*/evidence")))
+        task, root = self.capture(True)
+        record = archive.read_manifest(root, task)
+        record["provenance"]["jobs"].extend(source["jobs"])
+        with patch.object(verification, "read_manifest", return_value=record):
+            with self.assertRaisesRegex(ValueError, "未结束"):
+                verification.load_cell(self.store, dict(slug="sample", task_id=task["id"]), task)
+
+    def test_archival_and_offline_review_require_all_observed_jobs(self):
+        task, root = self.capture(True)
+        task["result"]["jobs"] = ["job", "missing"]
+        with self.assertRaisesRegex(ValueError, "作业清单不符"):
+            verification.load_cell(self.store, dict(slug="sample", task_id=task["id"]), task)
+        tid = create_workflow(self.store, "precision", "sample", self.version)
+        run = self.driver.detail(tid)
+        run.update(queue_route=dict(root="/remote"), checked_delivery=dict(result=task["result"]))
+        Path(run["root"]).mkdir(exist_ok=True)
+        source = dict(status="verified", jobs=[dict(job_id="job", status="completed")])
+        with patch.object(archive.provenance, "capture", return_value=source):
+            with self.assertRaisesRegex(archive.PendingJobs, "作业清单变化"):
+                archive.retain(self.store, run)
+        self.assertFalse(archive.evidence_directory(self.store, tid).exists())
+
+    def test_new_candidate_sources_survive_archival_and_offline_verification(self):
+        from rasbot.precision.development.sources import collect
+        package = self.store.root / "candidate"
+        for name in ("scripts/helper.py", "lib/util.py"):
+            path = package / name
+            path.parent.mkdir(parents=True)
+            path.write_text("def helper(): return 1")
+        self.version = self.store.version(dict(execution_files=collect(package, [])), self.version)
+        for frozen in (False, True):
+            with self.subTest(frozen=frozen):
+                task, root = self.capture(frozen)
+                self.assertEqual(archive.read_manifest(root, task)["status"], "complete")
+                trial = dict(slug="sample", task_id=task["id"], role="candidate")
+                trial["evaluation_result"] = verification.load_cell(self.store, trial, task)
+                verification.verify_cell(SimpleNamespace(store=self.store), dict(candidate=self.version), trial)
+
+    def test_offline_verification_saves_progress_while_next_task_waits_for_ssh(self):
+        task, _ = self.capture(True)
+        trial = dict(task_id=task["id"], slug="sample", role="baseline", evaluation=dict(state="running"))
+        run = dict(state="native_evaluation", trials=[trial], slugs=["sample"], baseline=self.version)
+        evo = SimpleNamespace(store=self.store, runtime=self.driver.runtime, save=lambda value, event: value)
+        with patch.object(protocol, "hardware_ready", return_value=False):
+            protocol.advance(evo, run)
+            self.assertEqual(trial["evaluation"]["state"], "completed")
+            with patch.object(verification, "load_cell") as load:
+                protocol.advance(evo, run)
+                load.assert_not_called()
+            self.assertEqual(len(run["trials"]), 1)
+        with patch.object(protocol, "enqueue") as resume:
+            protocol.advance(evo, run)
+            resume.assert_called_once_with(evo, run)
 
     def test_archive_keeps_exploration_receipt_without_requiring_its_log(self):
         task, root = self.capture(False, exploration=True)

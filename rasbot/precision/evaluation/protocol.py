@@ -7,6 +7,7 @@ from pathlib import Path
 from rasbot.core import now
 from rasbot.evolution import evaluation
 from .. import promotion
+from ..hardware.atk_queue import hardware_ready
 from ..benchmark import scoring
 from . import review, verification
 from ..selection import pool, recommend
@@ -32,15 +33,22 @@ def freeze_trial_inputs(repo, root, slug):
 def enqueue(evo, run):
     from rasbot.evolution.evaluation import launch_trial
 
+    if not hardware_ready(evo.runtime.store):
+        return run
+
     def inputs_for(slug, request_id):
         return PrecisionExecutionInputs(
             fixed_inputs=str(Path(run["root"]) / "fixed" / slug),
             remote_workspace_suffix=f".runs/rasbot-{request_id}",
         )
 
-    trial = launch_trial(evo, run, inputs_for)
-    run["state"] = "native_cell"
-    return evo.save(run, "Native " + trial["role"] + " task started: " + trial["slug"])
+    # A queued workflow must never be visible before its owner can cancel it.
+    pending = dict(run, state="native_cell", trials=list(run["trials"]), timeline=list(run["timeline"]))
+    with evo.runtime.store.connect() as db:
+        trial = launch_trial(evo, pending, inputs_for, db=db)
+        evo.save(pending, "Native " + trial["role"] + " task started: " + trial["slug"], db=db)
+    run.update(pending)
+    return run
 
 
 def cancel_review(client, run):
@@ -73,6 +81,8 @@ def advance(evo, run):
         trial["evaluation"] = dict(id="evaluation-" + trial["task_id"], started=now(), state="running")
         run["state"] = "native_evaluation"
         return evo.save(run, "Precision evaluation started after execution completed")
+    if trial["evaluation"]["state"] == "completed":
+        return enqueue(evo, run)
     started = time.monotonic()
     try:
         result = verification.load_cell(evo.store, trial, task)
@@ -88,6 +98,8 @@ def advance(evo, run):
             return evo.save(run, event)
         return finish(evo, run, trial, exc)
     if len(run["trials"]) < 2 * len(run["slugs"]):
+        if not hardware_ready(evo.runtime.store):
+            return evo.save(run, "证据核验完成，等待恢复精度测试环境连接")
         return enqueue(evo, run)
     for cell in run["trials"]:
         cell.pop("review", None)

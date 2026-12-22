@@ -7,6 +7,10 @@ from ..hardware.atk_queue import Queue, evidence_command
 from ..hardware import workspace_receipts
 
 
+def unfinished(jobs):
+    return any(job.get("status") not in ("completed", "failed") for job in jobs)
+
+
 def capture(task_id, version, route, workspace, folder):
     if not route or not workspace:
         raise ValueError("缺少派发时绑定的队列或远端工作区")

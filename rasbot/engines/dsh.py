@@ -16,7 +16,7 @@ class DshClient(AcpClient):
         self.home = Path(os.environ.get('DSH_HOME') or Path.home()/'.dsh').resolve()
         super().__init__(root, self.home)
 
-    def prepare_execution_directory(self, directory):
+    def prepare_workspace(self, directory):
         if os.name == 'nt':
             from .dsh_workspace import prepare
             prepare(self.root, Path(directory))

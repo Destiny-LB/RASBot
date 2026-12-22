@@ -40,8 +40,8 @@ class SessionClient(Protocol):
     def models(self) -> list[dict]: ...
     def reasoning_options(self, model) -> list[dict]: ...
     def current_model(self) -> dict: ...
-    def prepare_execution_directory(self, directory) -> None:
-        """Prepare a task-owned working directory before launching its session."""
+    def prepare_workspace(self, directory) -> None:
+        """Prepare a platform-owned session workspace before opening it."""
         ...
     def open_session(self, directory, *, on_created: Callable[[str], bool] | None = None) -> str:
         """Offer the new ID to its owner before configuration, including late replies. False releases it."""
@@ -68,14 +68,16 @@ class SessionClient(Protocol):
 
 def turn_receipt(messages):
     """The latest user turn owns its confirmed reply, even after a late update."""
+    latest = None
     for message in reversed(messages):
         if message['type'] == 'user':
             break
-        if message['type'] == 'idle' and message.get('outcome') in ('succeeded', 'failed', 'interrupted'):
-            return message
-    if messages and messages[-1]['type'] == 'idle':
-        return messages[-1]
-    return None
+        if message['type'] == 'idle':
+            if message.get('outcome') in ('succeeded', 'failed', 'interrupted'):
+                return message
+            if latest is None:
+                latest = message
+    return latest
 
 
 def owns_session(client: SessionClient, record: dict) -> bool:

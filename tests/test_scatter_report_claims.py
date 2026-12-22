@@ -48,7 +48,8 @@ class ScatterReportTests(unittest.TestCase):
         trial = dict(slug=slug, task_id='trial')
         receipt = dict(job_id='formal', workspace='/work', status='completed', result_exit_code=0,
                        test_suite_json=native, output_index=0, submitted_at='2026-01-01T12:00:00')
-        with patch('rasbot.precision.package.snapshot', return_value={}), patch('rasbot.precision.execution.archive.Queue') as queue:
+        store.versions.source_paths.return_value = set()
+        with patch('rasbot.precision.execution.archive.Queue') as queue:
             queue.return_value.execute.side_effect = [b'queue',json.dumps([self.row]).encode(),b'',json.dumps(self.outputs).encode(),json.dumps({'911':[dict(metric='均方根误差比例',value=95,threshold=1.2)]}).encode()]
             queue.return_value.read_remote.return_value = b'{"invalid":[],"failed":[]}\n| id_911 |\n| cpu_ref | test | False |\n'
             folder = archive.evidence_directory(store, 'trial')

@@ -339,6 +339,36 @@ class EvolutionTests(unittest.TestCase):
 
 
 
+    def test_trial_and_owner_commit_together_or_neither_is_dispatched(self):
+        import sqlite3
+        run = self.create()
+        with self.runtime.store.connect() as db:
+            db.execute("""CREATE TRIGGER fail_trial BEFORE UPDATE ON evolution_runs
+                          WHEN json_extract(NEW.body, '$.state') = 'native_cell'
+                          BEGIN SELECT RAISE(ABORT, 'parent write failed'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, 'parent write failed'):
+            self.deliver_candidate(run)
+        self.assertEqual(self.evo.get(run['id'])['trials'], [])
+        with self.runtime.store.connect() as db:
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM task_workflows WHERE json_extract(body,'$.experiment_id')=?", (run['id'],)
+            ).fetchone())
+            db.execute("DROP TRIGGER fail_trial")
+        retried = self.evo.tick(run['id'])
+        self.assertEqual(len(retried['trials']), 1)
+        self.assertEqual(self.evo.cancel(run['id'])['state'], 'cancelled')
+        self.assertEqual(self.runtime.store.get(retried['trials'][0]['task_id'])['state'], 'cancelled')
+
+    def test_cancellation_recovers_a_child_missing_from_parent_record(self):
+        run = self.deliver_candidate(self.create())
+        task_id = run['trials'][0]['task_id']
+        run.update(state='evaluating', trials=[])
+        self.evo.save(run)
+        cancelled = self.evo.cancel(run['id'])
+        self.assertEqual(cancelled['state'], 'cancelled')
+        self.assertEqual([t['task_id'] for t in cancelled['trials']], [task_id])
+        self.assertEqual(self.runtime.store.get(task_id)['state'], 'cancelled')
+
     def test_cancel_waits_for_engine_terminal_state(self):
         r = self.deliver_candidate(self.create())
         identity = r['trials'][0]['task_id']

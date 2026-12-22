@@ -207,10 +207,6 @@ function renderDetail(t) {
     };
     actions.append(button);
   }
-  if (t.agent_id === 'precision') {
-    const url = t.workflow?.report_url;
-    actions.append(reportCell(t, url));
-  }
   const links = task.evolution_links || [];
   for (const link of links) {
     const suffix =
@@ -222,6 +218,10 @@ function renderDetail(t) {
       location.hash = '#evaluation-panel?run=' + encodeURIComponent(link.run_id);
     };
     actions.append(button);
+  }
+  if (t.agent_id === 'precision') {
+    const url = t.workflow?.report_url;
+    actions.append(reportCell(t, url));
   }
   if (terminalTaskStates.has(t.state)) {
     const remove = node('button', '删除任务', 'delete-task');

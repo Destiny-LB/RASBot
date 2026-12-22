@@ -14,6 +14,7 @@ RMS = '均方根误差比例'
 PEAK = '最大相对误差比例'
 AVG = '平均相对误差比例'
 OVERFLOW = 'finite_reference_overflow'
+NONFINITE = 'nonfinite_mismatch'
 
 
 def repeated(geometry):
@@ -54,12 +55,15 @@ def classify(row, sample):
         return None, ()
     inputs = {i['name']: i for i in row['inputs']}
     collision = repeated(geometry)
-    errors = {(m['metric'], m['threshold']) for m in metrics if m['metric'] != OVERFLOW
+    # A confirmed NaN/Inf mismatch explains a failure even without a numeric ratio.
+    errors = {(m['metric'], m['threshold']) for m in metrics if m['metric'] not in (OVERFLOW, NONFINITE)
               and math.isfinite(m['value']) and m['value'] > m['threshold']}
     overflow = any(m['metric'] == OVERFLOW for m in metrics)
     if inputs['self']['dtype'] == inputs['src']['dtype'] == 'fp16':
         if overflow:
             return 'F4', ()
+        if any(m['metric'] == NONFINITE and m['npu'] != 'normal' for m in metrics):
+            return None, ()
         finite = finite_half_output(geometry, output, inputs['self']['shape'])
         if not metrics:
             possible = []
@@ -84,7 +88,7 @@ def classify(row, sample):
             return None, ('F1',)
         if collision:
             return 'F1', ()
-    if errors == {(PEAK, 2)}:
+    if errors == {(PEAK, 2)} and not any(m['metric'] == NONFINITE for m in metrics):
         return 'F2', ()
     return None, ()
 

@@ -1,4 +1,4 @@
-"""Prepare the task directory for DSH's Windows sandbox integrity label."""
+"""Prepare a session workspace for DSH's Windows sandbox integrity label."""
 import csv
 import ctypes
 from ctypes import wintypes
@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
+
+from rasbot.core import check_session_workspace
 
 
 def can_write_owner(directory):
@@ -26,9 +28,7 @@ def can_write_owner(directory):
 
 
 def prepare(store_root, directory):
-    if (directory.parent.parent != store_root / 'runs' or directory.name != 'execution'
-            or directory.resolve(strict=True) != directory or not directory.is_dir()):
-        raise ValueError('DSH 权限准备需要当前任务的独立执行目录')
+    check_session_workspace(store_root, directory)
     if can_write_owner(directory):
         return
     system32 = Path(os.environ['SystemRoot']) / 'System32'

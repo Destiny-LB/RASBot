@@ -1,8 +1,7 @@
 """PrecisionTesting domain adapter."""
-from .package import SCOPE, CORE, AUXILIARY, WORKSPACE_DEFAULTS
+from .package import SCOPE, CORE, WORKSPACE_DEFAULTS, initial_snapshot
 from .promotion import POLICY as BENCHMARK_POLICY
 import json
-import subprocess
 from pathlib import Path
 
 from .analysis import analyze
@@ -44,22 +43,11 @@ class PrecisionAgent:
             return first[0]
         body = dict(name='baseline', agent_id='precision')
         if (runtime.repo / '.git').exists():
-            from .package import SCOPE, editable, git_executable
-            names = subprocess.check_output([git_executable(), "-C", str(runtime.repo), "ls-files", "-co",
-                                             "--exclude-standard", "--deduplicate", "-z",
-                                             "--", "scripts", "openskill", "docs", "prompts", "tests"])
-            files = {}
-            for name in names.decode().split("\0"):
-                if editable(name):
-                    path = runtime.repo / name
-                    if path.is_symlink():
-                        raise ValueError("Unsupported execution source link: " + name)
-                    if path.is_file():
-                        files[name] = path.read_bytes().decode('utf8')
-            return runtime.store.version(dict(body, execution_scope=SCOPE, execution_files=files))
+            return runtime.store.version(dict(body, execution_scope=SCOPE,
+                                              execution_files=initial_snapshot(runtime.repo)))
         return None  # No saved snapshot or source checkout is available.
 
-    def create_task(self, runtime, slug, version, *, request_id, workflow_model=None, execution_inputs=None, evolution_trial=False, experiment_id=None):
+    def create_task(self, runtime, slug, version, *, request_id, workflow_model=None, execution_inputs=None, evolution_trial=False, experiment_id=None, db=None):
         from .hardware.atk_queue import require_config
         require_config(runtime.store)
         if evolution_trial and not (version and experiment_id and workflow_model and execution_inputs):
@@ -71,7 +59,7 @@ class PrecisionAgent:
             raise ValueError('普通任务需要包含执行文件快照的 Harness')
         return create_workflow(runtime.store, self.id, slug, chosen, request_id=request_id,
                                     workflow_model=workflow_model, execution_inputs=execution_inputs,
-                                    evolution_trial=evolution_trial, experiment_id=experiment_id)
+                                    evolution_trial=evolution_trial, experiment_id=experiment_id, db=db)
 
     def validate_execution(self, files):
         from .package import validate_files

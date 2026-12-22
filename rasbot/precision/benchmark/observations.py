@@ -139,6 +139,15 @@ def scatter_claims(report, trial, samples, labels):
 
 def measure(op, trial):
     samples, incomplete, skipped = comparisons_for(op, trial)
+    if trial["slug"] == reports.SLUG and "nonfinite_sha256" in trial:
+        from ..execution.archive import nonfinite_evidence
+        failures = {(a["job"], str(case)): a for (case, _), group in samples.items()
+                    for a in group if not a["passed"]}
+        for job, data in nonfinite_evidence(trial).items():
+            for case, metrics in data["cases"].items():
+                if (job, case) not in failures:
+                    raise ValueError("补充指标未对应到原作业的失败用例")
+                failures[job, case]["metrics"].extend(metrics)
     report = reports.read_archive(trial)
     # IDs are local to a batch. Qualify only reused IDs with different inputs.
     by_id = defaultdict(list)

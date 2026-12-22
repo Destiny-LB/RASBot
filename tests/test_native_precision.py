@@ -26,6 +26,7 @@ class NativeTests(unittest.TestCase):
             tid = store.create("precision", "sample", store.version({}), workflow_record=lambda tid: dict(
                 root=str(store.root / "runs" / tid), queue_route=route, remote_workspace_suffix=".runs/" + tid))
             directory = store.root / "runs" / tid
+            directory.mkdir(parents=True)
             store.transition(tid, "queued", "engine_running", {})
             suite = "02_atk_run/atk_input/focused suite.json"
             submit(directory, suite, "focused-01", 0)
@@ -42,6 +43,26 @@ class NativeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "未在执行"):
                 submit(directory, suite, "late-job")
             queue.return_value.execute.assert_called_once()
+
+    def test_queue_seal_excludes_delayed_submits_for_only_the_stopped_workspace(self):
+        from rasbot.precision.hardware import submit_snapshot
+        import sys
+        lock = Mock(LOCK_SH=1, LOCK_EX=2, LOCK_NB=4)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, {"fcntl": lock}), \
+             patch.object(submit_snapshot, "Path", return_value=Path(tmp)), \
+             patch.object(submit_snapshot, "submit") as submit, patch("builtins.print") as output:
+            lock.flock.side_effect = BlockingIOError()
+            submit_snapshot.dispatch(["--seal", "/task"])
+            output.assert_called_with("busy")
+            lock.flock.side_effect = None
+            submit_snapshot.dispatch(["--seal", "/task"])
+            output.assert_called_with("sealed")
+            with self.assertRaisesRegex(ValueError, "不能继续提交"):
+                submit_snapshot.dispatch(["/task", "suite", "late", "server"])
+            submit.assert_not_called()
+            submit_snapshot.dispatch(["/other", "suite", "new", "server"])
+            self.assertEqual(submit.call_count, 1)
+            self.assertTrue(submit.call_args.kwargs["pass_fds"])
 
     def test_precision_root_preserves_existing_task_versions(self):
         from rasbot.runtime import Runtime
@@ -97,6 +118,8 @@ class NativeTests(unittest.TestCase):
                                        "name": "candidate"}, initial)
             proposal = dict(agent_id="precision", id="evolution-task", baseline=initial,
                             candidate=candidate, state="promoted")
+            with store.connect() as c:
+                c.execute("INSERT INTO evolution_runs VALUES(?,?,?)", (proposal["id"], "{}", "now"))
             evolution.save(proposal.copy(), adopt=True)
             self.assertIsNone(runtime.champion("precision"))
             proposal.update(policy={"promotion_policy": "precision-qeg"},
@@ -152,7 +175,7 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(diagnosis["context_status"], "available")
 
     def test_comparison_keeps_fixed_inputs_and_executes_each_versions_sources(self):
-        from rasbot.precision.package import CORE, snapshot
+        from rasbot.precision.package import CORE
         from rasbot.precision.execution.driver import adopted_execution_tree
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -171,7 +194,9 @@ class NativeTests(unittest.TestCase):
                 tree = adopted_execution_tree(repo, root / role, files, "sample", frozen)
                 self.assertEqual((tree / fixed.relative_to(repo)).read_bytes(), fixed.read_bytes())
                 self.assertFalse((tree / "unexpected.py").exists())
-                self.assertEqual(snapshot(tree), files)
+                actual = {p.relative_to(tree).as_posix(): p.read_text() for p in tree.rglob("*")
+                          if p.is_file() and not p.is_relative_to(tree / "tasks")}
+                self.assertEqual(actual, files)
                 fixed.write_text('{"max_cases": 20}')
 
     def test_pair_uses_shared_session_entry_and_pinned_model_after_lost_ack(self):
@@ -247,9 +272,11 @@ class NativeTests(unittest.TestCase):
         driver.store.get.return_value = {"state":"engine_running", "result":{}}
         driver.engine.client.session_context.return_value = [{"type":"user"}, {"type":"assistant"},
             {"type":"user"}, {"type":"idle", "outcome":"succeeded"}]
-        run = dict(id="task", trials=[{}], state="session_running", engine_url="local", engine_id="opencode")
+        run = dict(id="task", root=".", queue_route={"root": "/remote"}, remote_workspace_suffix=".runs/rasbot-task",
+                   trials=[{}], state="session_running", engine_url="local", engine_id="opencode")
         run["trials"][0]["session_id"] = "session"
-        with patch("rasbot.precision.execution.driver.observe", return_value={}), patch("rasbot.precision.execution.driver.queue_status"):
+        with patch("rasbot.precision.execution.driver.observe", return_value={}), \
+             patch("rasbot.precision.execution.driver.observe_atk_logs"), patch("rasbot.precision.execution.driver.queue_status"):
             tick(driver, run)
         self.assertEqual(driver.complete_native.call_args.args[1]["session_user_messages"], 2)
 
@@ -497,7 +524,7 @@ class NativeTests(unittest.TestCase):
         driver.engine.client.url = "local"
         driver.engine.client.session_context.return_value = [{"type":"idle", "outcome":"succeeded"}]
         driver.store.get.return_value = {"state":"engine_running", "result":{}}
-        run = dict(id="trial", trials=[dict(session_id="s", report_path="report.md")],
+        run = dict(id="trial", root=".", trials=[dict(session_id="s", report_path="report.md")],
                    state="session_running", engine_url="local", engine_id="opencode", evolution_trial=True,
                    queue_route={"root": "/remote"}, remote_workspace_suffix=".runs/rasbot-trial")
         run["preparation_started_at"] = "2026-12-04T01:00:00+00:00"
@@ -522,9 +549,11 @@ class NativeTests(unittest.TestCase):
         self.assertTrue(result["task_timing"]["delivery_checked_at"].endswith("+00:00"))
 
     def test_all_six_cells_launch_the_requested_version_as_native_workflows(self):
+        from contextlib import nullcontext
         evo = Mock()
+        evo.runtime.store.connect.return_value = nullcontext(object())
         run = dict(
-            id="experiment", root=str(Path("evolution-task").resolve()), agent_id="precision", trials=[],
+            timeline=[], id="experiment", root=str(Path("evolution-task").resolve()), agent_id="precision", trials=[],
             slugs=["diag", "holdout", "other"],
             baseline="baseline-harness",
             candidate="candidate-harness",
@@ -559,11 +588,15 @@ class NativeTests(unittest.TestCase):
             runtime = Runtime(store, registry=registry)
             version = store.version({"agent_id": "precision", "execution_files": {}})
             evo = Mock(runtime=runtime)
-            run = dict(id="evolution-task", root=str(store.root / "evolution/evolution-task"), agent_id="precision", trials=[], slugs=["a"], baseline=version, model={"id":"model"})
+            run = dict(timeline=[], id="evolution-task", root=str(store.root / "evolution/evolution-task"), agent_id="precision", trials=[], slugs=["a"], baseline=version, model={"id":"model"})
             run["benchmark"] = {"tasks": [dict(slug="a", mandatory=False)]}
             evo.save.side_effect = RuntimeError("parent write failed")
             with self.assertRaises(RuntimeError):
-                native.enqueue(evo, dict(run, trials=[]))
+                native.enqueue(evo, run)
+            self.assertEqual(run["trials"], [])
+            with store.connect() as db:
+                for table in ("tasks", "task_workflows", "events"):
+                    self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
             evo.save.side_effect = None
             native.enqueue(evo, run)
             with self.assertRaisesRegex(ValueError, "binding changed"):

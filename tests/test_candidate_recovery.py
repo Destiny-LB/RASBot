@@ -46,6 +46,48 @@ class CandidateRecoveryTests(unittest.TestCase):
 
 
 class RecoveryBudgetTests(CandidateRecoveryTests):
+    def test_late_progress_does_not_replace_delivery_or_prevent_stop(self):
+        run = self.evo.tick(self.ready()['id'])
+        report = '{"status":"blocked","findings":"incomplete"}'
+        self.client.session_context.return_value = [
+            {'type': 'user'},
+            {'type': 'assistant', 'content': [{'type': 'text', 'text': report}]},
+            {'type': 'idle', 'outcome': 'succeeded'},
+            {'type': 'assistant', 'content': [{'type': 'text', 'text': 'late progress'}]},
+        ]
+        run = self.evo.tick(run['id'])
+        self.assertEqual(run['state'], 'development_feedback_ready')
+        self.assertEqual(run['development']['last_report'], report)
+        self.assertEqual(self.evo.cancel(run['id'])['state'], 'cancelled')
+        self.client.interrupt_session.assert_not_called()
+
+    def test_lost_reply_retries_close_until_confirmed(self):
+        run = self.evo.tick(self.ready()['id'])
+        self.client.session_context.return_value = [
+            {'type': 'user'}, {'type': 'idle', 'outcome': 'unknown'}, {'type': 'assistant'}]
+        self.client.prompt_status.return_value = 'unknown'
+        with patch('time.time', return_value=1000):
+            self.assertEqual(self.evo.tick(run['id'])['state'], 'development_reconnecting')
+        with patch('time.time', return_value=1301):
+            self.assertEqual(self.evo.tick(run['id'])['state'], 'cancelling')
+        self.client.close_session.side_effect = [TimeoutError('unconfirmed'), None]
+        waiting = self.evo.tick(run['id'])
+        self.assertEqual(waiting['state'], 'cancelling')
+        self.assertEqual(waiting['last_error'], 'unconfirmed')
+        self.assertTrue(self.evo.get(run['id'])['development_cancel_pending'])
+        self.assertEqual(self.evo.tick(run['id'])['state'], 'failed')
+        self.assertEqual(self.client.close_session.call_count, 2)
+        self.client.send_prompt.assert_called_once()
+
+    def test_pending_prompt_waits_for_terminal_reply(self):
+        run = self.evo.tick(self.ready()['id'])
+        self.client.observe_turn.return_value = ('pending', [])
+        self.assertEqual(self.evo.cancel(run['id'])['state'], 'cancelling')
+        self.client.interrupt_session.assert_called_once_with(run['session_id'])
+        self.client.observe_turn.return_value = ('interrupted', [])
+        self.assertEqual(self.evo.tick(run['id'])['state'], 'cancelled')
+        self.client.close_session.assert_not_called()
+
     def test_unknown_request_expires_and_unknown_idle_does_not_confirm_stop(self):
         run = self.evo.tick(self.ready()['id'])
         self.client.session_context.return_value = [{'type':'idle','outcome':'unknown'}]

@@ -33,12 +33,12 @@ def history_scorecard(store, run):
     return str(path)
 
 
-def launch_trial(evo, run, inputs_for):
+def launch_trial(evo, run, inputs_for, *, db):
     role, slug, request_id = next_paired_task(run)
     inputs = inputs_for(slug, request_id)
     task_id = evo.runtime.create(run["agent_id"], slug, run[role], request_id=request_id,
                                  workflow_model=run["model"], execution_inputs=inputs,
-                                 evolution_trial=True, experiment_id=run["id"])
+                                 evolution_trial=True, experiment_id=run["id"], db=db)
     trial = dict(task_id=task_id, slug=slug, role=role)
     run["trials"].append(trial)
     return trial

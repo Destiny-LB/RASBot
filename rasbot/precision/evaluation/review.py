@@ -102,7 +102,7 @@ def start(evo, run, trial, record):
     client = evo.engine.client
     folder = Path(run['root']) / 'reviews' / uuid4().hex
     folder.mkdir(parents=True)
-    client.prepare_execution_directory(folder)
+    client.prepare_workspace(folder)
     record.update(binding=prepare(trial, folder), folder=str(folder), model=run['model'], started=now())
     record['files'] = fingerprints(folder)
     # A late session/new response after an unconfirmed open must not orphan a session.

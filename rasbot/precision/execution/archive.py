@@ -1,14 +1,15 @@
 """Retain task-owned ATK evidence. Delivery and scoring are separate consumers."""
 import hashlib
 import json
+import re
 import shlex
 import tempfile
 from pathlib import Path, PurePosixPath
 
 from rasbot.core import _io_path
 from ..hardware import atk_log_summary
-from ..hardware.atk_queue import Queue, evidence_command
-from ..package import WORKSPACE_DEFAULTS, editable, protected_digest, snapshot
+from ..hardware.atk_queue import Queue, evidence_command, hardware_ready
+from ..package import WORKSPACE_DEFAULTS, protected_digest
 from . import native_metrics, provenance, reports, tensor_outputs
 from .inputs import remote_workspace
 
@@ -21,12 +22,50 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def input_hashes(root, slug):
+def nonfinite_evidence(trial):
+    """A separate, pinned supplement keeps the original blind-review inputs intact."""
+    expected = trial["nonfinite_sha256"]
+    if not isinstance(expected, str) or not re.fullmatch("[0-9a-f]{64}", expected):
+        raise ValueError("补充指标指纹无效")
+    folder = Path(trial["verified_input"]).parent
+    path = folder / f"nonfinite-{expected}.json"
+    if path.resolve() != path:
+        raise ValueError("补充指标路径不符")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("补充指标指纹不符")
+    data = json.loads(raw)
+    manifest = (folder / "manifest.json").read_bytes()
+    if (data["task_id"] != trial["task_id"]
+            or data["manifest_sha256"] != hashlib.sha256(manifest).hexdigest()
+            or json.loads(manifest)["files"] != trial["evaluation_hashes"]
+            or not data["jobs"].keys() <= set(trial["jobs"])):
+        raise ValueError("补充指标与任务归档不符")
+    return data["jobs"]
+
+
+def input_hashes(root, slug, source_paths):
     """Fingerprint shared files before the engine can write to the execution tree."""
-    defaults = {f"tasks/{slug}/{name}" for name in WORKSPACE_DEFAULTS}
+    excluded = set(map(Path, source_paths)) | {Path("tasks", slug, name) for name in WORKSPACE_DEFAULTS}
     root = _io_path(root)
-    return {name: digest(p) for p in root.rglob("*") if p.is_file()
-            and (name := p.relative_to(root).as_posix()) not in defaults and not editable(name)}
+    return {name.as_posix(): digest(p) for p in root.rglob("*") if p.is_file()
+            and (name := p.relative_to(root)) not in excluded}
+
+
+def check_added_sources(execution, registered, fixed, slug):
+    """Check source additions without treating workspace output as versioned code."""
+    expected = registered | set(map(Path, fixed)) | {Path("tasks", slug, name) for name in WORKSPACE_DEFAULTS}
+    roots = {Path(name) for name in ("scripts", "openskill", "docs", "prompts", "tests")}
+    roots.update(Path(p.parts[0]) for p in registered if len(p.parts) > 1)
+    for path in execution.rglob("*"):
+        name = path.relative_to(execution)
+        if name in expected or not (path.is_file() or path.is_symlink()):
+            continue
+        suffix = name.suffix.lower()
+        if suffix in (".py", ".pyw", ".sh", ".ps1", ".bat", ".cmd", ".js", ".mjs", ".cjs") or (
+                Path(name.parts[0]) in roots and suffix not in (".pyc", ".pyo", ".log", ".tmp")
+                and ".pytest_cache" not in name.parts):
+            raise ValueError("Unregistered execution source: " + name.as_posix())
 
 
 def shared_inputs(store, run, slug):
@@ -38,13 +77,30 @@ def shared_inputs(store, run, slug):
         if "source_hash_error" in run:
             raise ValueError(run["source_hash_error"])
         fixed = run["source_hashes"]
-    for name, expected in fixed.items():
+    files = store.versions.load(run["harness"])["execution_files"]
+    owned = set(map(Path, store.versions.source_paths(run["harness"])))
+    registered = set(map(Path, files))
+    for name, content in files.items():
         path = execution / name
-        if (path.resolve() != path or digest(path) != expected
-                or (frozen and digest(frozen / name) != expected)):
-            raise ValueError("Fixed execution source changed: " + name)
-    if snapshot(execution) != store.versions.load(run["harness"])["execution_files"]:
-        raise ValueError("Versioned execution files changed during task")
+        if path.resolve() != path or not path.is_file() or path.read_bytes() != content.encode("utf8"):
+            raise ValueError("Versioned execution source changed: " + name)
+    for name in owned - registered:
+        path = execution / name
+        if path.is_file() or path.is_symlink() or path.resolve() != path:
+            raise ValueError("Deleted execution source restored: " + name.as_posix())
+
+    # Both arms hash the entire frozen reference. Only unowned paths are copied
+    # from it, so an intentional version override is checked against its own source.
+    for name, expected in fixed.items():
+        if frozen:
+            original = frozen / name
+            if original.resolve() != original or digest(original) != expected:
+                raise ValueError("Frozen reference changed: " + name)
+        if Path(name) not in owned:
+            path = execution / name
+            if path.resolve() != path or digest(path) != expected:
+                raise ValueError("Fixed execution source changed: " + name)
+    check_added_sources(execution, registered, fixed, slug)
     return json.dumps(fixed, sort_keys=True).encode(), protected_digest((frozen or execution) / "tasks" / slug)
 
 
@@ -169,6 +225,18 @@ def collect_files(store, run, record, artifacts):
     record.update(protected=protected, workspace_hashes={config_name: hashlib.sha256(config_bytes).hexdigest()})
 
 
+class PendingJobs(RuntimeError):
+    """The workspace changed between delivery inspection and archival."""
+
+    def __init__(self, message, jobs):
+        super().__init__(message)
+        self.job_ids = set(jobs)
+
+
+class HardwareDisconnected(RuntimeError):
+    """Retry collection without publishing a partial archive."""
+
+
 def retain(store, run):
     """Publish files together, with the manifest digest bound to the task result."""
     task_id = run["id"]
@@ -182,12 +250,21 @@ def retain(store, run):
             ws = remote_workspace(run)
             source = provenance.capture(task_id, run["harness"], run["queue_route"], ws, folder)
             record["provenance"] = source
+            jobs = [j["job_id"] for j in source["jobs"]]
+            if provenance.unfinished(source["jobs"]):
+                raise PendingJobs("等待工作区全部 ATK 作业结束", jobs)
+            checked = run.get("checked_delivery")
+            if checked and set(jobs) != set(checked["result"]["jobs"]):
+                raise PendingJobs("工作区 ATK 作业清单变化，重新检查交付", jobs)
             if source["status"] != "verified":
                 raise ValueError("指定工作区未找到 ATK 作业回执")
-            jobs = [j["job_id"] for j in source["jobs"] if j["status"] in ("completed", "failed")]
             collect_files(store, dict(run, jobs=jobs, remote_workspace=ws), record, folder)
             record["status"] = "complete"
+        except PendingJobs:
+            raise
         except Exception as exc:
+            if not hardware_ready(store):
+                raise HardwareDisconnected("等待恢复精度测试环境连接") from exc
             record.update(status="partial", reason=f"{type(exc).__name__}: {exc}")
         record["files"] = {p.name: digest(p) for p in folder.iterdir()}
         manifest = folder / "manifest.json"

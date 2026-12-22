@@ -17,7 +17,7 @@ class TaskRunLifecycle:
         self.workers={}
 
     def stop(self, identity, *, from_evolution=False):
-        with self.store.connect() as c:
+        with self.store.engine_lock, self.store.connect() as c:
             c.execute("BEGIN IMMEDIATE")
             row = c.execute("SELECT t.state,w.body,w.active FROM tasks t JOIN task_workflows w "
                             "ON w.task_id=t.id WHERE t.domain=? AND t.id=?", (self.domain, identity)).fetchone()
@@ -60,10 +60,11 @@ class TaskRunLifecycle:
     def save(self,run):
         with self.store.connect() as c:
             active=run['state'] not in ('task_succeeded','inconclusive')
-            c.execute("UPDATE task_workflows SET active=?,body=? WHERE task_id=? AND active=1 "
-                                "AND EXISTS (SELECT 1 FROM tasks WHERE id=task_id AND state!='stopping')",
-                                (active,json.dumps(run),run['id']))
-        return run
+            updated = c.execute(
+                "UPDATE task_workflows SET active=?,body=? WHERE task_id=? AND active=1 "
+                "AND EXISTS (SELECT 1 FROM tasks WHERE id=task_id AND state IN ('queued','engine_running','validating'))",
+                (active, json.dumps(run), run['id']))
+        return run if updated.rowcount else None
 
     def complete_native(self, run, result, *, target):
         if target not in ("task_succeeded", "validation_failed", "execution_failed"):
@@ -90,30 +91,38 @@ class TaskRunLifecycle:
         return run
 
     def tick_all(self):
+        # A worker alive before the snapshot owns its task for this entire tick.
+        self.workers = {key: w for key, w in self.workers.items() if w.is_alive()}
         with self.store.connect() as c:
             runs = [json.loads(row[0]) for row in c.execute(
                 "SELECT w.body FROM task_workflows w JOIN tasks t ON t.id=w.task_id "
                 "WHERE w.active=1 AND t.domain=?", (self.domain,))]
         for run in runs:
-            worker=self.workers.get(run['id'])
-            if worker and worker.is_alive(): continue
+            if run['id'] in self.workers:
+                continue
             worker=threading.Thread(target=self.advance_once,args=(run,),daemon=True)
             self.workers[run['id']]=worker
             worker.start()
-        self.workers={key:w for key,w in self.workers.items() if w.is_alive()}
 
     def advance_once(self,run):
+        state = self.store.get(run["id"])["state"]
         if run["state"] == "stopping":
-            return self.reconcile_stop(run)
-        if self.store.get(run["id"])["state"] in ("stopping", "cancelled"):
+            if state == "stopping":
+                return self.reconcile_stop(run)
+            return
+        if state not in ("queued", "engine_running", "validating"):
             return
         try:
             self.execute(run)
         except Exception as exc:
-            task=self.store.get(run['id'])
-            if task['state'] == 'stopping':
-                return
-            if task['state']!='cancelled':
-                self.store.transition(task['id'],task['state'],'execution_failed',dict(task['result'],error=str(exc),failure_category='工作流异常'))
-            run.update(state='inconclusive',reason=str(exc))
-            self.save(run)
+            with self.store.connect() as c:
+                c.execute("BEGIN IMMEDIATE")
+                task = c.execute("SELECT result FROM tasks WHERE id=? AND state IN "
+                                 "('queued','engine_running','validating')", (run['id'],)).fetchone()
+                if not task:
+                    return
+                result = dict(json.loads(task[0]), error=str(exc), failure_category='工作流异常')
+                c.execute("UPDATE tasks SET state='execution_failed',result=? WHERE id=?", (json.dumps(result), run['id']))
+                self.store.event(c, run['id'], 'state.execution_failed', result)
+                run.update(state='inconclusive', reason=str(exc))
+                c.execute("UPDATE task_workflows SET active=0,body=? WHERE task_id=?", (json.dumps(run), run['id']))

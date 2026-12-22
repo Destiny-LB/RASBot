@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sqlite3
 import sys
+import uuid
 from contextlib import closing
 
 if __package__ in (None, ""):
@@ -33,7 +34,36 @@ def submit(task_directory, suite, job_id, retries=None):
     if retries is not None:
         args.append(str(retries))
     script = Path(__file__).with_name("submit_snapshot.py").read_bytes()
-    return Queue(route).execute(evidence_command(*args), script)
+    # Register before the final state check. A stop or validation transition
+    # either sees this ticket or prevents dispatch. Never hold SQLite over SSH.
+    ticket = directory / (".atk-submit-" + uuid.uuid4().hex)
+    ticket.touch(exist_ok=False)
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        active = db.execute("SELECT 1 FROM tasks WHERE id=? AND state='engine_running'",
+                            (directory.name,)).fetchone()
+    if not active:
+        ticket.unlink(missing_ok=True)
+        raise ValueError("精度任务未在执行，无法提交作业")
+    # A lost reply leaves the ticket for remote reconciliation, including after restart.
+    reply = Queue(route).execute(evidence_command(*args), script)
+    ticket.unlink(missing_ok=True)
+    return reply
+
+
+def submissions_finished(run):
+    """Called only after new submissions have been disabled in the task store."""
+    tickets = [p for p in Path(run["root"]).iterdir() if p.name.startswith(".atk-submit-")]
+    if not tickets:
+        return True
+    script = Path(__file__).with_name("submit_snapshot.py").read_bytes()
+    reply = Queue(run["queue_route"]).execute(evidence_command("--seal", remote_workspace(run)), script)
+    if reply.strip() == b"busy":
+        return False
+    if reply.strip() != b"sealed":
+        raise RuntimeError("无法确认远端提交请求已结束")
+    for ticket in tickets:
+        ticket.unlink(missing_ok=True)
+    return True
 
 
 if __name__ == "__main__":

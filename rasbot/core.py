@@ -7,8 +7,9 @@ import shutil
 import sqlite3
 import stat
 import sys
+import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -19,6 +20,15 @@ logger = logging.getLogger(__name__)
 
 def now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def check_session_workspace(root, directory):
+    """Only dedicated session directories may receive workspace permissions."""
+    relative = directory.relative_to(root).as_posix()
+    identity = r'[0-9a-f]{32}'
+    if (not re.fullmatch(fr'runs/{identity}/execution|evolution/{identity}/reviews/{identity}', relative)
+            or not directory.is_dir() or directory.resolve(strict=True) != directory):
+        raise ValueError("执行引擎权限准备需要平台所属的独立会话目录")
 
 
 def _io_path(path):
@@ -62,6 +72,7 @@ def read_task(c, task):
 
 class Store:
     def __init__(self, root):
+        self.engine_lock = threading.RLock()
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.db = self.root / 'rasbot.db'
@@ -170,16 +181,17 @@ class Store:
         with self.connect() as c:
             return self.versions.register(c, body, parent)
 
-    def create(self, domain, slug, version, request_id=None, *, workflow_record=None, check_binding=None):
+    def create(self, domain, slug, version, request_id=None, *, workflow_record=None, check_binding=None, db=None):
         if not isinstance(domain, str) or not domain:
             raise ValueError('Agent identifier is required')
         if request_id is not None and (not isinstance(request_id, str) or len(request_id) != 32
                                        or any(ch not in '0123456789abcdef' for ch in request_id)):
             raise ValueError('Invalid creation request ID')
         identity = request_id or uuid.uuid4().hex
-        with self.connect() as c:
+        with (self.connect() if db is None else nullcontext(db)) as c:
             if request_id:
-                c.execute('BEGIN IMMEDIATE')
+                if not c.in_transaction:
+                    c.execute('BEGIN IMMEDIATE')
                 existing = c.execute('SELECT domain,slug,version FROM tasks WHERE id=?', (identity,)).fetchone()
                 if existing:
                     if tuple(existing)[:2] != (domain, slug):

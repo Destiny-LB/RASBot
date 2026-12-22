@@ -2,6 +2,7 @@
 import hashlib
 import os
 import shutil
+import subprocess
 from pathlib import Path, PurePosixPath
 from rasbot import source_package as package
 
@@ -35,7 +36,7 @@ AUXILIARY = {'scripts/generation':{'.py','.json'}, 'scripts/common':{'.py','.jso
              'prompts/fragments':{'.md','.txt'}, 'docs/generation':{'.md','.json'},
              'tests/generation':{'.py','.json'}}
 
-def editable(name):
+def is_initial_source(name):
     if not package.safe_path(name):return False
     if name in CORE:return True
     p=PurePosixPath(name)
@@ -69,16 +70,27 @@ def asset_changes(expected, actual):
             'modified': sorted(k for k in expected.keys() & actual.keys() if expected[k] != actual[k])}
 
 
-def snapshot(repo):
-    return {p.relative_to(repo).as_posix(): p.read_bytes().decode('utf-8')
-            for folder in ('openskill', 'scripts', 'prompts', 'docs', 'tests') for p in sorted((repo / folder).rglob('*'))
-            if p.is_file() and editable(p.relative_to(repo).as_posix()) and not p.is_symlink()}
+def initial_snapshot(repo):
+    names = subprocess.check_output([git_executable(), "-C", str(repo), "ls-files", "-co",
+                                     "--exclude-standard", "--deduplicate", "-z",
+                                     "--", "scripts", "openskill", "docs", "prompts", "tests"])
+    files = {}
+    for name in names.decode().split("\0"):
+        if is_initial_source(name):
+            path = repo / name
+            if path.is_symlink():
+                raise ValueError("Unsupported execution source link: " + name)
+            if path.is_file():
+                files[name] = path.read_bytes().decode('utf8')
+    return files
 
 
 def validate_files(files):
     package.validate_files(files)
+    if len(set(map(Path, files))) != len(files):
+        raise ValueError('Execution sources resolve to the same local path')
     for name, content in files.items():
-        if PurePosixPath(name).parts[0] in ('tasks', '.git'):
+        if PurePosixPath(name).parts[0].casefold() in ('tasks', '.git', 'atk_queue', '.atk_queue'):
             raise ValueError('Reserved runtime/reference directory: ' + name)
         if name.endswith('.py'):
             try:

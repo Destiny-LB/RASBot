@@ -20,10 +20,14 @@ def task_duration(jobs, task_timing=None, observed_job_ids=()):
     issue = None if jobs else '缺少作业回执'
     if missing_receipts:
         issue = '本任务记录的作业缺少对应队列回执'
-    if any(job.get('status') not in ('completed', 'failed')
-           or (job.get('timing') or {}).get('failure_origin') == 'external' for job in jobs):
+    unfinished = any(job.get('status') not in ('completed', 'failed') for job in jobs)
+    if unfinished or any((job.get('timing') or {}).get('failure_origin') == 'external' for job in jobs):
         issue = '作业未结束或受外部故障影响'
     result = dict(job_issue=issue, elapsed_seconds=None, deducted_queue_seconds=None, effective_seconds=None)
+    if unfinished:
+        result['unfinished_jobs'] = True
+    if isinstance(task_timing, dict) and task_timing.get('interrupted'):
+        return result
     try:
         begin = timestamp(task_timing['preparation_started_at'])
         end = timestamp(task_timing['delivery_checked_at'])
@@ -86,7 +90,7 @@ def task_efficiency(pair):
         return result
 
     for arm in (baseline, candidate):
-        if arm.get('job_issue') and not arm.get('effective_seconds'):
+        if arm.get('unfinished_jobs') or (arm.get('job_issue') and not arm.get('effective_seconds')):
             result.update(efficiency_status='unusable_jobs', efficiency_reason=arm['job_issue'])
             return result
     if not all(arm.get('effective_seconds') for arm in (baseline, candidate)):

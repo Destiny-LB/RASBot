@@ -17,6 +17,11 @@ def evidence_command(*args):
     return QUEUE_PATH + " " + shlex.join(["python3", "-I", "-", *args])
 
 
+def hardware_ready(store):
+    env = vars(store).get("hardware_environment")
+    return env is None or (env.bridge.is_file() and env.public()["all_connected"])
+
+
 def require_config(store):
     env = vars(store).get("hardware_environment")
     if env is not None:

@@ -239,6 +239,20 @@ class ScorecardTests(unittest.TestCase):
         self.assertEqual(decision['state'], 'rejected')
         self.assertIsNotNone(paired_evidence_issue(dict(state='promoted', decision=decision)))
 
+    def test_unfinished_jobs_block_promotion_even_with_valid_clocks(self):
+        bounds = dict(preparation_started_at="2026-12-04T00:00:00+00:00",
+                      delivery_checked_at="2026-12-04T00:01:00+00:00")
+        self.pairs[2]["baseline"]["score"] = 10
+        arm = self.pairs[1]["candidate"]
+        arm.update(efficiency.task_duration([dict(status="completed"), dict(status="running")], bounds))
+        decision = self.decision()
+        self.assertEqual(decision["state"], "inconclusive")
+        self.assertIsNone(decision["g"])
+        self.assertIsNone(decision["g_bounds"])
+        metrics = efficiency.task_duration([dict(status="completed")], dict(bounds, interrupted=True))
+        self.assertIsNone(metrics["effective_seconds"])
+        self.assertIsNone(metrics["job_issue"])
+
     def test_gain_bounds_require_scorable_comparisons_and_usable_jobs(self):
         normal, defect, independent = self.pairs
         independent['baseline']['score'] = 10

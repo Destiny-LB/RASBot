@@ -276,9 +276,8 @@ class AtkLogDeliveryTests(unittest.TestCase):
                 + empty_table_xlsx_only
             )
             task, _ = self._run_tick(
-                tmp, analysis_content=None, has_report=True, local_receipt=True,
-                suite_rel="02_atk_run/atk_input/test_suite.atk.json",
-                log_text=log, ids=(1, 6, 7, 8), invalid_ids=(6,), failed_ids=(7, 8),
+                tmp, local_receipt=True, log_text=log, ids=(1, 6, 7, 8), invalid_ids=(6,),
+                failed_ids=(7, 8),
             )
             self.assertEqual(task["state"], "task_succeeded")
             res = task["result"]
@@ -336,11 +335,13 @@ class AtkLogDeliveryTests(unittest.TestCase):
                           atk_log_observed=dict(status="verified", jobs=["job-a"], comparison_count=1,
                                                 all_cases_compared=False))
             assess_delivery({"trials": [{"report_path": "report.html"}]}, result)
-            self.assertEqual(result["delivery_status"], "verified")
+            expected = "verified" if status in ("completed", "failed") else "insufficient"
+            self.assertEqual(result["delivery_status"], expected)
 
-    def _run_tick(self, tmp, *, analysis_content, has_report, suite_rel, log_text,
+    def _run_tick(self, tmp, *, analysis_content=None, has_report=True, log_text=None,
+                  suite_rel="02_atk_run/atk_input/test_suite.atk.json",
                   job_id="job-1000", ids=(1, 2, 3), invalid_ids=(), failed_ids=(), exit_code=0, local_receipt=False,
-                  log_error=None, foreign_workspace=False, extra_queue_receipts=()):
+                  log_error=None, foreign_workspace=False, extra_queue_receipts=(), corrupt_job=None):
         store = Store(Path(tmp) / "data")
         route = configure_queue(store.root)
         remote_root = Path(tmp).resolve() / "remote-root"
@@ -370,6 +371,8 @@ class AtkLogDeliveryTests(unittest.TestCase):
             receipts = ws / "02_atk_run/receipts"
             receipts.mkdir(parents=True)
             (receipts / "job-id.txt").write_text(job_id + "\n", encoding="utf-8")
+        if log_text is None:
+            log_text = "".join(_atk_row(case_id, True) for case_id in ids)
         submitted_at = _write_remote_job(remote_ws, suite_rel, 0, list(ids), log_text,
                                          invalid_ids=invalid_ids, failed_ids=failed_ids)
         remote_receipt = {
@@ -382,6 +385,10 @@ class AtkLogDeliveryTests(unittest.TestCase):
             "submitted_at": submitted_at,
         }
         (queue_dir / "completed" / f"{job_id}.json").write_text(json.dumps(remote_receipt), encoding="utf-8")
+        if corrupt_job:
+            (queue_dir / "running" / (corrupt_job + ".json")).write_text("{")
+            if corrupt_job == "owned":
+                (assigned_ws / "02_atk_run/atk_input/.rasbot-submissions/owned").mkdir()
         for state_dir, extra in extra_queue_receipts:
             rec = dict(extra)
             rec.setdefault("workspace", str(assigned_ws))
@@ -402,7 +409,7 @@ class AtkLogDeliveryTests(unittest.TestCase):
             tick(driver, run)
         return store.get(tid), ws
 
-    def test_atk_invalid_nan_cases_pass_with_honest_breakdown_under_option_a(self):
+    def test_atk_invalid_nan_cases_are_excluded_from_comparisons(self):
         """Reproduces 66040f7e: 100% executed cleanly, 2 valid pass + 1 ATK-invalid (NaN/Inf)."""
         with tempfile.TemporaryDirectory() as tmp:
             analysis = json.dumps({
@@ -413,12 +420,7 @@ class AtkLogDeliveryTests(unittest.TestCase):
                     "accuracy_pass": 2, "accuracy_false": 0, "accuracy_unavailable": 1,
                 },
             })
-            log = _atk_row(1, True) + _atk_row(2, True) + _atk_row(3, True)
-            task, ws = self._run_tick(
-                tmp, analysis_content=analysis, has_report=True,
-                suite_rel="02_atk_run/atk_input/test_suite.atk.json",
-                log_text=log, ids=(1, 2, 3), invalid_ids=(3,),
-            )
+            task, ws = self._run_tick(tmp, analysis_content=analysis, invalid_ids=(3,))
             self.assertEqual(task["state"], "task_succeeded")
             res = task["result"]
             self.assertEqual(res["delivery_status"], "verified")
@@ -429,45 +431,46 @@ class AtkLogDeliveryTests(unittest.TestCase):
             self.assertEqual(res["atk_log_observed"]["execution_success"], 3)
             self.assertIn("已取得逐例比较记录", [e["label"] for e in workspace_trace(ws, res)])
 
+    def test_corrupt_active_receipts_are_isolated_by_submission_snapshot(self):
+        for job in ("stray", "owned"):
+            with self.subTest(job=job), tempfile.TemporaryDirectory() as tmp:
+                task, _ = self._run_tick(tmp, ids=(1,), corrupt_job=job)
+                result = task["result"]
+                if job == "stray":
+                    self.assertEqual(task["state"], "task_succeeded")
+                    self.assertEqual(result["unassigned_receipts"], ["stray"])
+                    self.assertEqual(result["jobs"], ["job-1000"])
+                    self.assertNotIn("interrupted", result["task_timing"])
+                else:
+                    self.assertEqual(task["state"], "validation_failed")
+                    self.assertEqual(result["reason_code"], "damaged_receipt")
+                    self.assertIn("owned", result["error"])
+                    self.assertEqual(result["evidence_archive"]["status"], "partial")
+
     def test_tick_rejects_foreign_task_job_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:
-            log = _atk_row(1, True) + _atk_row(2, True) + _atk_row(3, True)
-            task, _ = self._run_tick(
-                tmp, analysis_content=None, has_report=True, local_receipt=True,
-                suite_rel="02_atk_run/atk_input/test_suite.atk.json",
-                log_text=log, foreign_workspace=True,
-            )
+            task, _ = self._run_tick(tmp, local_receipt=True, foreign_workspace=True)
             self.assertEqual(task["state"], "validation_failed")
             self.assertEqual(task["result"]["delivery_issue"], "缺少可核验的 ATK 执行回执")
             self.assertEqual(task["result"]["queue_receipts"], [])
 
-    def test_unreported_running_job_and_noisy_job_ids_do_not_veto_final_delivery(self):
-        for analysis in (
-            json.dumps({"evidence": {"job_ids": ["job-1000"]}}),
-            json.dumps({"evidence": {"job_ids": ["job-1000"], "formal_job_ids": ["job-1000"]}}),
+    def test_active_workspace_job_blocks_delivery_regardless_of_report(self):
+        active = {"job_id": "job-b", "status": "running", "test_suite_json": "02_atk_run/atk_input/batch2.atk.json"}
+        for evidence in (
+            {"job_ids": ["job-1000"]},
+            {"job_ids": ["job-1000"], "formal_job_ids": ["job-1000"]},
+            {"job_ids": ["job-1000", "job-b"], "formal_job_ids": ["job-1000", "job-b"]},
         ):
-            with self.subTest(analysis=analysis), tempfile.TemporaryDirectory() as tmp:
-                log = _atk_row(1, True) + _atk_row(2, True) + _atk_row(3, True)
-                # A concurrent exploration is visible but does not enter the final comparison.
-                task, _ = self._run_tick(
-                    tmp, analysis_content=analysis, has_report=True,
-                    suite_rel="02_atk_run/atk_input/test_suite.atk.json", log_text=log,
-                    extra_queue_receipts=[("running", {"job_id": "job-b", "status": "running",
-                                                       "test_suite_json": "02_atk_run/atk_input/batch2.atk.json"})],
-                )
-                self.assertEqual(task["state"], "task_succeeded")
-                self.assertIn("job-b", task["result"]["jobs"])
-                self.assertEqual(task["result"]["atk_log_observed"]["jobs"], ["job-1000"])
+            with self.subTest(evidence=evidence), tempfile.TemporaryDirectory() as tmp:
+                task, _ = self._run_tick(tmp, analysis_content=json.dumps({"evidence": evidence}),
+                                         extra_queue_receipts=[("running", active)])
+                self.assertEqual(task["state"], "validating")
+                self.assertNotIn("evidence_archive", task["result"])
 
+    def test_report_alias_does_not_add_a_queue_job(self):
         with tempfile.TemporaryDirectory() as tmp:
-            # Like historical Cumsum (45f6e0dd): LLM included folder alias 'job-0' in job_ids,
-            # but workspace queue scan verifies the real completed job cleanly -> MUST pass.
-            log = _atk_row(1, True) + _atk_row(2, True) + _atk_row(3, True)
             noisy = json.dumps({"evidence": {"job_ids": ["job-1000", "job-0"]}})
-            task, _ = self._run_tick(
-                tmp, analysis_content=noisy, has_report=True,
-                suite_rel="02_atk_run/atk_input/test_suite.atk.json", log_text=log,
-            )
+            task, _ = self._run_tick(tmp, analysis_content=noisy)
             self.assertEqual(task["state"], "task_succeeded")
             self.assertEqual(task["result"]["queue_discovery"], "workspace")
             self.assertEqual(task["result"]["jobs"], ["job-1000"])
@@ -479,9 +482,12 @@ class AtkLogDeliveryTests(unittest.TestCase):
             extras = [("completed", dict(job_id=name, status="completed", output_index=index,
                                         submitted_at="2026-01-01", test_suite_json="02_atk_run/atk_input/lost.json"))
                       for name, index in (("before", 1), ("after", 2))]
-            task, _ = self._run_tick(tmp, analysis_content=json.dumps(analysis), has_report=True,
-                                     suite_rel="02_atk_run/atk_input/custom.json",
-                                     log_text=_atk_row(1, False), ids=(1,), extra_queue_receipts=extras)
+            task, _ = self._run_tick(
+                tmp, analysis_content=json.dumps(analysis), suite_rel="02_atk_run/atk_input/custom.json",
+                log_text=_atk_row(1, False),
+                ids=(1,),
+                extra_queue_receipts=extras,
+            )
             self.assertEqual(task["state"], "task_succeeded")
             self.assertEqual(set(task["result"]["jobs"]), {"before", "after", "job-1000"})
             self.assertEqual(task["result"]["atk_log_observed"]["jobs"], ["job-1000"])
@@ -519,7 +525,8 @@ class AtkLogDeliveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp).resolve()
             queue = ws / ".atk_queue"
-            (queue / "completed").mkdir(parents=True)
+            for state in ("jobs", "running", "completed", "failed"):
+                (queue / state).mkdir(parents=True)
             for index, (job, ids, log) in enumerate((
                 ("old", [1, 2], _atk_row(1, False) + _atk_row(2, True)),
                 ("focused", [1, 3], _atk_row(1, True)),
@@ -543,18 +550,16 @@ class AtkLogDeliveryTests(unittest.TestCase):
             with self.subTest(declared=declared), tempfile.TemporaryDirectory() as tmp:
                 task, _ = self._run_tick(
                     tmp, analysis_content=json.dumps({"evidence": {"formal_job_ids": declared}}),
-                    has_report=True, suite_rel="02_atk_run/atk_input/test_suite.atk.json",
-                    ids=(1,), log_text=_atk_row(1, True))
+                    ids=(1,),
+                )
                 self.assertEqual(task["state"], "task_succeeded")
 
-    def test_formal_declaration_is_independent_of_filenames_and_job_ids(self):
+    def test_probe_names_do_not_determine_which_jobs_have_valid_comparisons(self):
         with tempfile.TemporaryDirectory() as tmp:
-            # An unselected job with missing evidence cannot veto the declared delivery.
-            log = _atk_row(1, True) + _atk_row(2, True) + _atk_row(3, True)
+            # Only the job with verifiable output contributes comparisons.
             probe_suite = "02_atk_run/atk_input/test_suite.bf16_probe.atk.json"
             task, _ = self._run_tick(
-                tmp, analysis_content=json.dumps({"evidence": {"formal_job_ids": ["job-1000"]}}), has_report=True,
-                suite_rel="02_atk_run/atk_input/test_suite.atk.json", log_text=log,
+                tmp, analysis_content=json.dumps({"evidence": {"formal_job_ids": ["job-1000"]}}),
                 extra_queue_receipts=[("completed", {
                     "job_id": "job-bf16-probe",
                     "status": "completed",
@@ -568,19 +573,17 @@ class AtkLogDeliveryTests(unittest.TestCase):
             self.assertEqual(task["result"]["atk_log_observed"]["total_cases"], 3)
 
         with tempfile.TemporaryDirectory() as tmp:
-            # A path containing probe is valid for a declared formal submission.
-            log = _atk_row(1, True) + _atk_row(2, True)
+            # A path containing probe can have valid output too.
             task, _ = self._run_tick(
-                tmp, analysis_content=json.dumps({"evidence": {"formal_job_ids": ["job-1000"]}}), has_report=True,
+                tmp, analysis_content=json.dumps({"evidence": {"formal_job_ids": ["job-1000"]}}),
                 suite_rel="02_atk_run/atk_input/test_suite.bf16_probe.atk.json",
-                log_text=log, ids=(1, 2),
+                ids=(1, 2),
             )
             self.assertEqual(task["state"], "task_succeeded")
             self.assertNotIn("formal_job_ids", task["result"])
             self.assertEqual(task["result"]["comparison_count"], 2)
 
     def test_blocked_report_notice_does_not_veto_verified_atk_evidence(self):
-        """Report 'blocked' is surfaced as report_notice, including when other submissions are still active."""
         blocked_analysis = json.dumps({
             "verdict": {
                 "status": "blocked",
@@ -591,11 +594,7 @@ class AtkLogDeliveryTests(unittest.TestCase):
             "evidence": {"job_ids": ["job-1000"]},
         })
         with tempfile.TemporaryDirectory() as tmp:
-            log = _atk_row(1, True) + _atk_row(2, True) + _atk_row(3, True)
-            task, _ = self._run_tick(
-                tmp, analysis_content=blocked_analysis, has_report=True,
-                suite_rel="02_atk_run/atk_input/test_suite.atk.json", log_text=log,
-            )
+            task, _ = self._run_tick(tmp, analysis_content=blocked_analysis)
             self.assertEqual(task["state"], "task_succeeded")
             res = task["result"]
             self.assertEqual(res["delivery_status"], "verified")
@@ -603,24 +602,8 @@ class AtkLogDeliveryTests(unittest.TestCase):
             self.assertIn("runtime rejects bf16", res["report_notice"])
             self.assertEqual(res["report_reason_code"], "BF16_CONTRACT_RUNTIME_MISMATCH")
 
-        # Additional references cannot veto a verified comparison.
-        blocked_analysis = json.dumps({"evidence": {"job_ids": ["job-1000", "job-syncing"],
-                                                    "formal_job_ids": ["job-1000", "job-syncing"]}})
-        with tempfile.TemporaryDirectory() as tmp:
-            log = _atk_row(1, True) + _atk_row(2, True) + _atk_row(3, True)
-            task, _ = self._run_tick(
-                tmp, analysis_content=blocked_analysis, has_report=True,
-                suite_rel="02_atk_run/atk_input/test_suite.atk.json", log_text=log,
-                extra_queue_receipts=[("running", {
-                    "job_id": "job-syncing", "status": "running",
-                    "test_suite_json": "02_atk_run/atk_input/batch2.atk.json",
-                })],
-            )
-            self.assertEqual(task["state"], "task_succeeded")
-
     def test_diagnostic_probe_round_in_report_does_not_veto_formal_delivery(self):
         """Diagnostic/probe rounds linked to focused/probe receipts do not veto formal delivery."""
-        log = _atk_row(1, True) + _atk_row(2, True) + _atk_row(3, True)
         probe_receipts = [
             ("completed", {
                 "job_id": "job-bf16-probe",
@@ -651,11 +634,7 @@ class AtkLogDeliveryTests(unittest.TestCase):
             },
         })
         with tempfile.TemporaryDirectory() as tmp:
-            task, _ = self._run_tick(
-                tmp, analysis_content=analysis, has_report=True,
-                suite_rel="02_atk_run/atk_input/test_suite.atk.json", log_text=log,
-                extra_queue_receipts=probe_receipts,
-            )
+            task, _ = self._run_tick(tmp, analysis_content=analysis, extra_queue_receipts=probe_receipts)
             self.assertEqual(task["state"], "task_succeeded")
             res = task["result"]
             self.assertEqual(res["delivery_status"], "verified")
@@ -673,38 +652,29 @@ class AtkLogDeliveryTests(unittest.TestCase):
                     "evidence": {"job_ids": ["job-1000"]},
                     "rounds": {"bf16_probe": bad_round},
                 })
-                task, _ = self._run_tick(
-                    tmp, analysis_content=bad_analysis, has_report=True,
-                    suite_rel="02_atk_run/atk_input/test_suite.atk.json", log_text=log,
-                    extra_queue_receipts=probe_receipts,
-                )
+                task, _ = self._run_tick(tmp, analysis_content=bad_analysis, extra_queue_receipts=probe_receipts)
                 self.assertEqual(task["state"], "task_succeeded")
                 self.assertNotIn("execution_rounds", task["result"])
 
     def test_all_cases_invalid_fails_with_no_valid_comparison(self):
         with tempfile.TemporaryDirectory() as tmp:
-            log = _atk_row(1, True) + _atk_row(2, True)
-            task, _ = self._run_tick(
-                tmp, analysis_content=None, has_report=True, local_receipt=True,
-                suite_rel="02_atk_run/atk_input/test_suite.atk.json",
-                log_text=log, ids=(1, 2), invalid_ids=(1, 2),
-            )
+            task, _ = self._run_tick(tmp, local_receipt=True, ids=(1, 2), invalid_ids=(1, 2))
             self.assertEqual(task["state"], "validation_failed")
             self.assertEqual(task["result"]["delivery_issue"], "无有效精度比较")
 
     def test_custom_or_missing_analysis_json_succeeds_via_single_atk_gate(self):
         for content, expected_status in (
-            (json.dumps({"schema": "custom", "jobs": [{"job_id": "job-1000"}], "verdict": {"overall": "Pass"}}), "invalid"),
+            (json.dumps({"schema": "custom", "jobs": [{"job_id": "job-1000"}], "verdict": {"overall": "Pass"}}), "parsed"),
             (None, "missing"),
         ):
             with self.subTest(expected_status=expected_status), tempfile.TemporaryDirectory() as tmp:
                 log = _atk_row(1, True) + _atk_row(2, False) + _atk_row(3, True)
                 task, ws = self._run_tick(
-                    tmp, analysis_content=content, has_report=True, local_receipt=(content is None),
-                    suite_rel="02_atk_run/atk_input/test_suite.atk.json", log_text=log,
+                    tmp, analysis_content=content, local_receipt=content is None, log_text=log,
                 )
                 self.assertEqual(task["state"], "task_succeeded")
                 res = task["result"]
+                self.assertEqual(res["analysis_status"], expected_status)
                 self.assertEqual(res["delivery_status"], "verified")
                 self.assertEqual(res["comparison_source"], "atk_log")
                 self.assertEqual(res["comparison_count"], 3)
@@ -725,11 +695,7 @@ class AtkLogDeliveryTests(unittest.TestCase):
 
     def test_missing_human_report_fails_even_when_atk_log_is_complete(self):
         with tempfile.TemporaryDirectory() as tmp:
-            log = _atk_row(1, True) + _atk_row(2, True) + _atk_row(3, True)
-            task, _ = self._run_tick(
-                tmp, analysis_content=None, has_report=False, local_receipt=True,
-                suite_rel="02_atk_run/atk_input/test_suite.atk.json", log_text=log,
-            )
+            task, _ = self._run_tick(tmp, has_report=False, local_receipt=True)
             self.assertEqual(task["state"], "validation_failed")
             self.assertEqual(task["result"]["delivery_issue"], "缺少测试报告")
 
@@ -745,10 +711,7 @@ class AtkLogDeliveryTests(unittest.TestCase):
                 },
             })
             log = _atk_row(1, True) + _atk_row(2, True) + "case id_3: execution_error\n"
-            task, _ = self._run_tick(
-                tmp, analysis_content=inflated, has_report=True,
-                suite_rel="02_atk_run/atk_input/test_suite.atk.json", log_text=log, invalid_ids=None,
-            )
+            task, _ = self._run_tick(tmp, analysis_content=inflated, log_text=log, invalid_ids=None)
             self.assertEqual(task["state"], "task_succeeded")
             self.assertEqual(task["result"]["comparison_count"], 2)
             self.assertEqual(task["result"]["atk_log_observed"]["execution_error"], 1)
@@ -766,15 +729,9 @@ class AtkLogDeliveryTests(unittest.TestCase):
                     "execution_error": 0, "accuracy_unavailable": 0,
                 },
             })
-            log = _atk_row(1, True) + _atk_row(2, True) + _atk_row(3, True)
-            task, _ = self._run_tick(
-                tmp, analysis_content=valid, has_report=True,
-                suite_rel="02_atk_run/atk_input/test_suite.atk.json", log_text=log,
-                log_error=TimeoutError("ssh blip"),
-            )
-            self.assertEqual(task["state"], "validation_failed")
-            self.assertEqual(task["result"]["delivery_issue"], "缺少可核验的 ATK 真机日志")
-            self.assertIn("ssh blip", task["result"]["delivery_reason"])
+            task, _ = self._run_tick(tmp, analysis_content=valid, log_error=TimeoutError("ssh blip"))
+            self.assertEqual(task["state"], "validating")
+            self.assertNotIn("delivery_status", task["result"])
 
 
 if __name__ == "__main__":

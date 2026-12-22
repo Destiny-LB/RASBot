@@ -10,6 +10,13 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 
+# ATK reports the three value classes together for each failing output position.
+_VALUE_CLASS = r'(normal|nan|(?:positive_|negative_)?inf)\b'
+_POSITION = re.compile(
+    rf'\bgolden\s*=\s*{_VALUE_CLASS}\s*,\s*benchmark\s*=\s*{_VALUE_CLASS}\s*,\s*npu\s*=\s*{_VALUE_CLASS}'
+)
+
+
 def statistic_rows(book):
     sheets = ET.fromstring(book.read('xl/workbook.xml')).findall('.//{*}sheet')
     sheet = next((s for s in sheets if s.get('name') == 'statistic'), None)
@@ -59,8 +66,11 @@ def violations(raw):
             if not isinstance(entry, dict) or entry.get('result') is not False:
                 continue
             error = str(entry.get('error_info') or '')
-            if re.search(r'\bgolden=normal,\s*benchmark=normal,\s*npu=(?:positive_|negative_)?inf\b', error, re.I):
-                yield dict(metric='finite_reference_overflow')
+            for golden, benchmark, npu in _POSITION.findall(error.lower()):
+                if golden == benchmark == 'normal' and npu.endswith('inf'):
+                    yield dict(metric='finite_reference_overflow')
+                elif len({golden, benchmark, npu}) > 1:
+                    yield dict(metric='nonfinite_mismatch', golden=golden, benchmark=benchmark, npu=npu)
             indicators = entry.get('new_benchmark_indicate') or {}
             for metric, actual, limit in re.findall(
                     r'([\w]+)\(([+\-\d.eE]+)\)超过阈值\(([+\-\d.eE]+)\)', error):

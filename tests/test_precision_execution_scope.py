@@ -1,9 +1,10 @@
+import subprocess
 import tempfile,unittest
 import os
 from pathlib import Path
 from rasbot.core import Store
 from rasbot.runtime import Runtime
-from rasbot.precision.package import CORE,SCOPE,snapshot,editable,validate_files,materialize
+from rasbot.precision.package import CORE,SCOPE,initial_snapshot,is_initial_source,validate_files,materialize
 from rasbot.precision.development.sources import collect
 from rasbot.precision.execution.driver import prepare_workspace
 
@@ -30,6 +31,7 @@ class ScopeTests(unittest.TestCase):
 
  def setUp(self):
   tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.root=Path(tmp.name);self.repo=self.root/'repo'
+  subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
   for name in CORE:
    p=self.repo/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text('pass\n' if name.endswith('.py') else 'original '+name,encoding='utf8')
   (self.repo/'scripts/create_workspace.py').write_text(PREP)
@@ -40,24 +42,23 @@ class ScopeTests(unittest.TestCase):
   (self.repo/'prompts/sample.md').write_text('FIXED TASK FACTS')
   self.runtime=Runtime(Store(self.root/'state'),self.repo)
  def version(self,changes=None):
-  files=validate_files({**snapshot(self.repo), **(changes or {})})
+  files=validate_files({**initial_snapshot(self.repo), **(changes or {})})
   return self.runtime.store.version({'agent_id':'precision','execution_scope':SCOPE,'execution_files':files})
  def test_scope_is_13_and_excludes_infrastructure(self):
-  self.assertEqual(len(CORE),13);self.assertEqual(set(snapshot(self.repo)),CORE)
+  self.assertEqual(len(CORE),13);self.assertEqual(set(initial_snapshot(self.repo)),CORE)
   for name in ('atk_queue/core.py','tasks/a/config.json','ops/run.sh','offline/image.tar','scripts/verify_precision_report.py','openskill/04_validate_ground_truth.md','scripts/new_root.py'):
-   self.assertFalse(editable(name))
-   if name.startswith('tasks/'):
+   self.assertFalse(is_initial_source(name))
+   if name.startswith(('tasks/', 'atk_queue/')):
     with self.assertRaises(ValueError):validate_files({name:'pass'})
    else:self.assertEqual(validate_files({name:'pass'}),{name:'pass'})
  def test_auxiliary_delete_and_core_protection(self):
-  files=snapshot(self.repo);files=validate_files({**files,'scripts/common/__init__.py':'','scripts/common/helper.py':'x=1','prompts/fragments/notes.md':'notes'})
+  files=initial_snapshot(self.repo);files=validate_files({**files,'scripts/common/__init__.py':'','scripts/common/helper.py':'x=1','prompts/fragments/notes.md':'notes'})
   package=self.root/'package';materialize(package,files)
   (package/'scripts/common/helper.py').unlink()
   self.assertNotIn('scripts/common/helper.py',collect(package,list(files)))
   (package/'openskill/02_run_atk_verification.md').unlink()
   with self.assertRaises(ValueError):collect(package,list(files))
  def test_execution_prepares_workspace_with_task_config(self):
-  import subprocess
   from unittest.mock import patch
   run = {'root': str(self.runtime.store.root/'runs'/'trial'), 'trials': [{'slug': 'sample'}]}
   with patch('rasbot.precision.execution.driver.subprocess.run', wraps=subprocess.run) as command:

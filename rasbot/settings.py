@@ -5,7 +5,6 @@ import ctypes
 import os
 import sqlite3
 from .engines.catalog import DEFAULT_ENGINE, ENGINES, installed
-import threading
 
 
 logger = logging.getLogger(__name__)
@@ -37,7 +36,7 @@ class Settings:
     def __init__(self, store, *, environment_blockers=()):
         self.store = store
         self.environment_blockers = tuple(environment_blockers)
-        self.lock = threading.RLock()
+        self.lock = store.engine_lock
         self.backends = {}
         self.choice_path = store.root / 'selected-engine'
         self.catalogs = {}

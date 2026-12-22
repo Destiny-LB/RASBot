@@ -4,6 +4,7 @@ from rasbot.engines.contract import owns_session
 from rasbot.engines.catalog import ENGINES
 import hashlib
 import json
+from contextlib import nullcontext
 import threading
 import uuid
 from .timing import elapsed
@@ -87,7 +88,7 @@ class Evolution:
     def __init__(self, runtime, engine):
         self.runtime, self.engine, self.store = runtime, engine, runtime.store
 
-    def save(self, run, event=None, adopt=False, *, candidate_body=None):
+    def save(self, run, event=None, adopt=False, *, candidate_body=None, db=None):
         if event:
             run['timeline'].append({'time': now(), 'event': event})
         if adopt:
@@ -98,7 +99,7 @@ class Evolution:
                 run.update(state='inconclusive', reason='评价证据与注册的晋升策略不匹配')
                 run.setdefault('decision', {}).update(state=run['state'], reason=run['reason'])
         fallback = self.runtime.baseline_for(run['agent_id']) if adopt else None
-        with self.store.connect() as c:
+        with (self.store.connect() if db is None else nullcontext(db)) as c:
             if candidate_body is not None:
                 run['candidate'] = self.store.versions.register(
                     c, candidate_body, run['baseline'], goal=run['evolution_goal'],
@@ -114,8 +115,10 @@ class Evolution:
                     run.setdefault('decision', {}).update(state=run['state'], reason=reason)
                 if event and run['state'] == 'inconclusive':
                     run['timeline'][-1]['event'] = run['reason']
-            c.execute('UPDATE evolution_runs SET body=? WHERE id=?',
-                      (json.dumps(run, ensure_ascii=False), run['id']))
+            updated = c.execute('UPDATE evolution_runs SET body=? WHERE id=?',
+                                (json.dumps(run, ensure_ascii=False), run['id']))
+            if not updated.rowcount:
+                raise EvolutionNotFound('Unknown evolution run')
         if event and run['state'] in TERMINAL:
             history_scorecard(self.store, run)
         return run
@@ -343,10 +346,27 @@ class Evolution:
             run['trials'].append({'slug': slug, 'role': role, 'task_id': task_id})
         return self.save(run, 'comparative evaluation tasks created')
 
+    def recover_unlinked_trial(self, run):
+        """An interrupted enqueue can only have created the next deterministic trial."""
+        if not run.get('candidate') or len(run['trials']) >= 2 * len(run.get('slugs', [])):
+            return False
+        from .trials import next_paired_task
+        role, slug, task_id = next_paired_task(run)
+        with self.store.connect() as db:
+            owned = db.execute(
+                "SELECT 1 FROM tasks t JOIN task_workflows w ON w.task_id=t.id "
+                "WHERE t.id=? AND t.domain=? AND t.slug=? AND t.version=? "
+                "AND json_extract(w.body,'$.evolution_trial')=1 AND json_extract(w.body,'$.experiment_id')=?",
+                (task_id, run['agent_id'], slug, run[role], run['id'])).fetchone()
+        if not owned:
+            return False
+        run['trials'].append(dict(task_id=task_id, role=role, slug=slug))
+        return True
+
     def reconcile_terminal(self, run):
         """A closed experiment does not imply that its engine sessions are closed."""
-        changed = False
         invalid = run['state'] in ('inconclusive', 'failed', 'cancelled')
+        changed = invalid and self.recover_unlinked_trial(run)
         for trial in run['trials']:
             task = self.store.get(trial['task_id'])
             try:
@@ -379,20 +399,22 @@ class Evolution:
             if not owns_session(self.engine.client, run):
                 raise ValueError('Evolution is bound to a different engine')
             development_active = run['state'].startswith('development_') or run['state'] == 'developing' or run.get('development_cancel_pending', False)
+            self.recover_unlinked_trial(run)
             run['state'] = 'cancelling'
+            if run.get('session_id') and development_active:
+                run['development_cancel_pending'] = True
             self.save(run)
             protocol = getattr(self.runtime.registry.get(run['agent_id']), 'trial_protocol', None)
             cancel_review = getattr(protocol, 'cancel_review', None)
             pending = cancel_review(self.engine.client, run) if cancel_review else False
-            if run.get('session_id') and development_active:
-                run['development_cancel_pending'] = True
-                self.save(run)
-                reconnect = getattr(self.engine.client, 'connect', None)
-                if callable(reconnect): reconnect()
-                self.engine.client.interrupt_session(run['session_id'])
-                context = self.engine.client.session_context(run['session_id'])
-                pending = not context or context[-1].get('type') != 'idle' or context[-1].get('outcome') not in ('succeeded', 'failed', 'interrupted')
-                run['development_cancel_pending'] = pending
+            if run.get('development_cancel_pending'):
+                from .engine_development import cancel_pending
+                try:
+                    run['development_cancel_pending'] = cancel_pending(self.engine.client, run)
+                except (RuntimeError, OSError, ValueError) as error:
+                    run['last_error'] = str(error)
+                    return self.save(run)
+                pending = pending or run['development_cancel_pending']
             for trial in run['trials']:
                 task = self.store.get(trial['task_id'])
                 adapter = self.runtime.registry.get(run['agent_id'])

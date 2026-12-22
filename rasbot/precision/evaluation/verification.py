@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from ..execution import reports
-from ..execution.archive import digest, evidence_directory, read_manifest
+from ..execution import provenance, reports
+from ..execution.archive import digest, evidence_directory, nonfinite_evidence, read_manifest
 from ..package import protected_digest
 
 
@@ -34,10 +34,21 @@ def load_cell(store, trial, task):
     if (source.get("status") != "verified" or source["task_id"] != task["id"]
             or source["version"] != task["version"]):
         raise ValueError("作业来源与任务不符")
+    if provenance.unfinished(source["jobs"]):
+        raise ValueError("任务归档包含未结束的 ATK 作业")
+    archived = {job["job_id"] for job in source["jobs"]}
+    if set(task["result"].get("jobs", [])) - archived or set(record["jobs"]) != archived:
+        raise ValueError("任务归档与交付检查的 ATK 作业清单不符")
     workspace = Path(task["result"]["workspace"])
     if workspace.parent != folder.parent / "workspace" or workspace.resolve() != workspace:
         raise ValueError("任务工作区路径不符")
-    return bind_archive(folder, workspace, record, trial)
+    result = bind_archive(folder, workspace, record, trial)
+    stamp = task["result"]["evidence_archive"]
+    trial.pop("nonfinite_sha256", None)
+    if "nonfinite_sha256" in stamp:
+        trial["nonfinite_sha256"] = stamp["nonfinite_sha256"]
+        nonfinite_evidence(trial)
+    return result
 
 
 def intervention_reason(task):
@@ -55,6 +66,11 @@ def verify_cell(evo, run, t):
         raise ValueError(intervention)
     if task["version"] != run[t["role"]]:
         raise ValueError("实际执行版本与冻结版本不符")
+    verify_evidence(evo.store, task, t)
+
+
+def verify_evidence(store, task, t):
+    """Verify task-owned files independently of a particular evolution round."""
     ws = Path(task['result']['workspace'])
     hashes = t.get('evidence_hashes')
     if not hashes:
@@ -62,7 +78,7 @@ def verify_cell(evo, run, t):
     for name, expected in hashes.items():
         if digest(ws / name) != expected:
             raise ValueError(f"证据指纹不符：{name}")
-    shared = evidence_directory(evo.store, t["task_id"]) / "shared-inputs.sha256"
+    shared = evidence_directory(store, t["task_id"]) / "shared-inputs.sha256"
     if Path(t["report_path"]) != shared.parent / reports.ARCHIVE:
         raise ValueError("报告取证路径不符")
     shared_digest = digest(shared)
@@ -105,3 +121,9 @@ def verify_cell(evo, run, t):
             raise ValueError(f"评价产物指纹不符：{name}")
     if validation["atk_input_sha256"] != fingerprints["executed-suite.json"]:
         raise ValueError("真机提交输入指纹不符")
+    stamp = task["result"].get("evidence_archive") or {}
+    if "nonfinite_sha256" in stamp or "nonfinite_sha256" in t:
+        if not stamp.get("nonfinite_sha256") or stamp["nonfinite_sha256"] != t.get("nonfinite_sha256"):
+            raise ValueError("补充指标与任务指纹不符")
+        read_manifest(shared.parent.parent, task)
+        nonfinite_evidence(t)

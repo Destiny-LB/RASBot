@@ -11,7 +11,7 @@ from .evidence import PRIMARY_REPORT_PATHS, comparison_count, receipt_can_advanc
 
 
 def create_workflow(store, domain, slug, version, *, request_id=None, workflow_model=None,
-                    execution_inputs: PrecisionExecutionInputs | None = None, evolution_trial=False, experiment_id=None):
+                    execution_inputs: PrecisionExecutionInputs | None = None, evolution_trial=False, experiment_id=None, db=None):
     if execution_inputs is not None and not isinstance(execution_inputs, PrecisionExecutionInputs):
         raise ValueError("Invalid precision execution inputs")
     inputs = asdict(execution_inputs) if execution_inputs is not None else {}
@@ -36,7 +36,7 @@ def create_workflow(store, domain, slug, version, *, request_id=None, workflow_m
                 raise ValueError('Evaluation task binding changed')
 
     return store.create(domain, slug, version, request_id=request_id,
-                        workflow_record=initial, check_binding=check_binding)
+                        workflow_record=initial, check_binding=check_binding, db=db)
 
 
 @dataclass(frozen=True)

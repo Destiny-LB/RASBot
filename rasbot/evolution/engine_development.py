@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 from rasbot.core import now
+from rasbot.engines.contract import turn_receipt
 from rasbot.source_package import hashes
 from rasbot.version_management.registry import validate_improvements
 from .requests import submit, confirmed
@@ -105,6 +106,29 @@ def context_digest(context):
     return hashlib.sha256(json.dumps(context, sort_keys=True, ensure_ascii=False).encode('utf8')).hexdigest()
 
 
+def cancel_pending(client, run):
+    sid = run['session_id']
+    outcome, _ = client.observe_turn(sid)
+    if outcome in ('succeeded', 'failed', 'interrupted'):
+        return False
+    reconnect = getattr(client, 'connect', None)
+    if callable(reconnect):
+        reconnect()
+    if outcome == 'pending':
+        client.interrupt_session(sid)
+        return True
+    if run.get('development_close_requested'):
+        # Closing is idempotent, including a late acknowledgement after a timeout.
+        client.close_session(sid)
+        return False
+    receipt = turn_receipt(client.session_context(sid))
+    if receipt and receipt.get('outcome') in ('succeeded', 'failed', 'interrupted'):
+        return False
+    # No outstanding prompt can supply a final reply. Persist intent before closing.
+    run['development_close_requested'] = True
+    return True
+
+
 def fail(evo, run, reason):
     run.update(reason=reason, stop_outcome='failed')
     run.setdefault('development', {})['status'] = 'failed'
@@ -193,13 +217,19 @@ def advance(evo, run):
     (Path(dev['root'])/'context.json').write_text(json.dumps(context, ensure_ascii=False), encoding='utf8')
     if update_activity(dev, context):
         evo.save(run)
-    if not context or context[-1].get('type') != 'idle': return run
+    receipt = turn_receipt(context)
+    if not receipt:
+        return run
+    # Keep the full transcript for display, but only accept this turn up to its receipt.
+    end = next(i for i, message in enumerate(context) if message is receipt)
+    start = next((i for i in range(end, -1, -1) if context[i]['type'] == 'user'), 0)
+    context = context[start:end + 1]
     if context_digest(context) == dev.get('rejected_context_digest'):
         return run
-    if context[-1].get('outcome') == 'unknown':
+    if receipt.get('outcome') == 'unknown':
         run['state'] = 'development_unknown'
         return evo.save(run)
-    if context[-1].get('outcome') != 'succeeded': return fail(evo, run, '引擎开发任务未成功结束')
+    if receipt.get('outcome') != 'succeeded': return fail(evo, run, '引擎开发任务未成功结束')
     reports = [p.get('text', '') for m in context if m.get('type') == 'assistant' for p in m.get('content', []) if p.get('type') == 'text']
     dev['last_report'] = reports[-1] if reports else ''
     try:
