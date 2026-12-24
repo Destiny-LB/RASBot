@@ -1,6 +1,6 @@
 """Evolution states and queries over persisted rounds."""
 
-TERMINAL = ('promoted', 'rejected', 'failed', 'cancelled', 'inconclusive')
+TERMINAL = ('succeeded', 'not_qualified', 'failed', 'cancelled', 'inconclusive')
 
 
 def active_runs(db, agent_id=None):

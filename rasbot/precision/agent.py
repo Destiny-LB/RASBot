@@ -1,6 +1,6 @@
 """PrecisionTesting domain adapter."""
 from .package import SCOPE, CORE, WORKSPACE_DEFAULTS, initial_snapshot
-from .promotion import POLICY as BENCHMARK_POLICY
+from .decision import POLICY as BENCHMARK_POLICY
 import json
 from pathlib import Path
 
@@ -99,5 +99,5 @@ class PrecisionAgent:
 
     def policy(self):
         return {'version': self.evaluator_id,
-                'promotion_policy': BENCHMARK_POLICY,
+                'decision_policy': BENCHMARK_POLICY,
                 'scope': 'generation, ATK hardware results and analysis report'}

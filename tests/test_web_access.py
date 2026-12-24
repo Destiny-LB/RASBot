@@ -103,7 +103,7 @@ class WebAccessTests(unittest.TestCase):
         self.assertEqual(detail['file_diffs'][0]['content'], source)
 
     def test_evolution_baseline_follows_adoption_and_rollback_without_audit(self):
-        from rasbot.version_management import adoption
+        from rasbot.version_management import adoption, evaluation
 
         store = self.runtime.store
         original = store.version(dict(agent_id='precision', execution_files={'skill.md': 'original'}))
@@ -112,16 +112,27 @@ class WebAccessTests(unittest.TestCase):
         def baselines():
             status, raw = self.request('GET', '/api/evolution', [('Host', f'localhost:{self.port}')])
             self.assertEqual(status, 200)
+            self.assertCountEqual(json.loads(raw)['baseline_choices']['precision'], [original, current])
             return json.loads(raw)['baseline_versions']
 
         with patch('rasbot.version_management.audit.version_history', side_effect=AssertionError):
             self.assertEqual(baselines(), {'precision': original})
             run = dict(id='test', agent_id='precision', baseline=original, candidate=current)
             with store.connect() as db:
-                self.assertIsNone(adoption.adopt(store, db, run, original))
-                seq = adoption.latest_promotion(db, 'precision')['seq']
+                evaluation.archive_evaluation(store.versions, db, dict(run, state='succeeded', decision={'state':'succeeded'}))
+            host = f'localhost:{self.port}'
+            token = self.page_token(self.request(headers=[('Host', host)])[1])
+            headers = [('Host', host), ('Origin', f'http://{host}'), ('X-RASBot-Token', token)]
+            payload = dict(agent_id='precision', version=current, current=original, run_id='test')
+            self.assertEqual(self.request('POST', '/api/versions/adopt', headers, json.dumps(payload).encode())[0], 200)
+            self.assertEqual(self.request('POST', '/api/versions/adopt', headers, json.dumps(payload).encode())[0], 400)
+            status, data = self.request('GET', '/api/versions/scorecard?run_id=test', headers)
+            self.assertEqual((status, json.loads(data)['state']), (200, 'succeeded'))
+            with store.connect() as db:
+                seq = adoption.latest_adoption(db, 'precision')['seq']
             self.assertEqual(baselines(), {'precision': current})
-            adoption.rollback(store, 'precision', current, seq)
+            payload = dict(agent_id='precision', version=current, adoption_id=seq)
+            self.assertEqual(self.request('POST', '/api/versions/rollback', headers, json.dumps(payload).encode())[0], 200)
             self.assertEqual(baselines(), {'precision': original})
 
     def test_dashboard_links_trials_to_existing_runs_only(self):
@@ -132,7 +143,7 @@ class WebAccessTests(unittest.TestCase):
         orphan = create_workflow(store, 'precision', 'sample', version, evolution_trial=True, experiment_id='deleted')
         with store.connect() as db:
             for name, role in [('a', 'candidate'), ('b', 'baseline')]:
-                body = dict(id=name, state='rejected', trials=[dict(task_id=trial, role=role)],
+                body = dict(id=name, state='not_qualified', trials=[dict(task_id=trial, role=role)],
                             evidence=[dict(id=ordinary)])
                 db.execute('INSERT INTO evolution_runs VALUES(?,?,?)', (name, json.dumps(body), name))
         status, raw = self.request('GET', '/api/state', [('Host', f'localhost:{self.port}')])

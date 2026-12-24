@@ -1,36 +1,6 @@
 """Dispatch baseline and candidate tasks and commit the domain evaluation outcome."""
-import json
-import os
-from pathlib import Path
-from tempfile import TemporaryDirectory
-
 from rasbot.core import now
-from rasbot.precision.benchmark.catalog import SCHEMA as PRECISION_BENCHMARK
 from .trials import next_paired_task
-
-
-def history_scorecard(store, run):
-    """Publish the committed, scored decision once for subsequent development sessions."""
-    decision = run.get("decision") or {}
-    if decision.get("schema") != PRECISION_BENCHMARK:
-        return None
-    directory = store.root / "evolution" / run["id"]
-    path = directory / "benchmark-scorecard.json"
-    if not path.is_file():
-        directory.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=directory) as staging:
-            draft = Path(staging) / path.name
-            draft.write_text(json.dumps(decision, ensure_ascii=False, indent=2), encoding="utf8")
-            draft.chmod(0o444)
-            # Publish only a complete file, even when two history readers arrive together.
-            try:
-                if os.name == "nt":
-                    draft.rename(path)
-                else:
-                    os.link(draft, path)
-            except FileExistsError:
-                pass
-    return str(path)
 
 
 def launch_trial(evo, run, inputs_for, *, db):
@@ -81,4 +51,4 @@ def finish(evo, run, *, verify, score, decide):
             return evo.save(run, event)
     decision = decide(scorecard)
     run.update(state=decision["state"], reason=decision["reason"], decision=decision, finished=now())
-    return evo.save(run, decision["reason"], adopt=decision["state"] == "promoted")
+    return evo.save(run, decision["reason"])

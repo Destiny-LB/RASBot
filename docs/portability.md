@@ -1,6 +1,6 @@
 # 源码提交与迁移边界
 
-迁移已有工作台时，先停止服务并备份数据目录。版本源码、摘要与晋升成绩单位于 `.rasbot/versions/`，需与同一时间的 `.rasbot/rasbot.db` 一起保存和恢复。
+迁移已有工作台时，先停止服务并备份数据目录。版本源码、摘要与评测成绩单位于 `.rasbot/versions/`，需与同一时间的 `.rasbot/rasbot.db` 一起保存和恢复。
 
 仓库提交源代码、通用文档、合成测试和依赖声明；不提交运行数据。`.rasbot/`、`.local/`、`.env*`（示例除外）、执行引擎本机配置、数据库、日志、凭据及构建缓存由 .gitignore 排除。
 
@@ -23,7 +23,7 @@ python -m venv .venv
 
 源码也可直接用 `python -m rasbot serve` 启动。使用 OpenCode 时，平台优先从 PATH 查找原生 opencode.exe，Windows npm 安装目录是后备候选；非标准安装用 RASBOT_OPENCODE_BIN 指定。不要把实际安装路径写进源码。
 
-`--repo` 或 RASBOT_PRECISION_REPO 显式指定领域项目；省略时的 ../PrecisionTesting-main 是相对当前工作目录的便利默认值，不是内置依赖。PrecisionTesting、模型、工具链和硬件都不随 RASBot 包分发。
+`--repo` 或 RASBOT_PRECISION_REPO 显式指定领域项目；省略时的 ../PrecisionTesting 是相对当前工作目录的便利默认值，不是内置依赖。PrecisionTesting、模型、工具链和硬件都不随 RASBot 包分发。
 
 ## 托管环境限制
 

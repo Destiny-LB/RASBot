@@ -111,7 +111,7 @@ function analysisCell(runId, trial, taskButton) {
 }
 
 function evolutionEnded(r) {
-  return ['promoted', 'rejected', 'failed', 'cancelled', 'inconclusive'].includes(r.state);
+  return ['succeeded', 'not_qualified', 'failed', 'cancelled', 'inconclusive'].includes(r.state);
 }
 
 function developmentActivityText(event) {
@@ -128,6 +128,8 @@ function developmentActivityText(event) {
 
 let activeEvolutionAgents = new Set(),
   submittingEvolutionAgents = new Set(),
+  baselineChoices = {},
+  selectedBaseline = null,
   baselineVersions = null;
 
 function evolutionRecordHeader(r) {
@@ -135,7 +137,7 @@ function evolutionRecordHeader(r) {
   const heading = node('div', '', 'evo-record-heading'),
     title = node('h3', '', 'evo-title');
   const style =
-    { promoted: 'good', failed: 'bad', rejected: 'wait', cancelled: 'wait', inconclusive: 'wait' }[r.state] ||
+    { succeeded: 'good', failed: 'bad', not_qualified: 'wait', cancelled: 'wait', inconclusive: 'wait' }[r.state] ||
     'active';
   title.append(
     node('span', r.agent_name || 'Agent'),
@@ -296,7 +298,7 @@ function evolutionRecord(r) {
   box.append(evolutionRecordHeader(r));
   const failure =
     ['failed', 'inconclusive', 'cancelling'].includes(r.state) && (r.decision?.reason || r.reason);
-  const warning = failure || (!r.reason && r.last_error);
+  const warning = [failure || (!r.reason && r.last_error), r.archive_error].filter(Boolean).join(' · ');
   if (warning && warning !== r.paired_evidence_issue) box.append(node('p', warning, 'evo-warning'));
   const d = !r.paired_evidence_issue && r.decision?.schema === 'precision-benchmark' ? r.decision : null;
   if (d) box.append(scoreMetrics(d));
@@ -316,8 +318,8 @@ function evolutionRecord(r) {
       ),
     );
   if (d) box.append(scoreDetails(d));
-  else if (!r.paired_evidence_issue && r.decision?.promotion_policy)
-    box.append(node('p', '已记录的评价策略：' + r.decision.promotion_policy));
+  else if (!r.paired_evidence_issue && r.decision?.decision_policy)
+    box.append(node('p', '已记录的评价策略：' + r.decision.decision_policy));
   if (r.scores)
     box.append(
       node(
@@ -356,6 +358,7 @@ async function loadEvolution(locate = false) {
   if (request !== evoRequest) return;
   activeEvolutionAgents = new Set(data.active_agents || []);
   baselineVersions = data.baseline_versions;
+  baselineChoices = data.baseline_choices || {};
   renderSelection();
   evoPage = data.page;
   evoPages = data.pages;
@@ -453,12 +456,26 @@ function refreshIndependentOptions(initial = false, preferred) {
 function renderSelection() {
   const agentId = $('evo-agent').value;
   const busy = activeEvolutionAgents.has(agentId) || submittingEvolutionAgents.has(agentId);
-  const baseline = baselineVersions?.[agentId];
+  const current = baselineVersions?.[agentId];
   const field = $('evo-baseline');
-  const label = baseline
-    ? baseline + '（当前采用）'
-    : !baselineVersions || !agentId ? '正在读取基线版本…' : '基线版本暂不可用';
-  if (field.options[0]?.text !== label) field.replaceChildren(new Option(label, baseline || ''));
+  const choices = baselineVersions?.[agentId] !== undefined ? baselineChoices[agentId] || [] : [];
+  const versionIds = choices.includes(current) ? [current, ...choices.filter((id) => id !== current)] : choices;
+  const wanted = selectedBaseline ?? current;
+  const baseline = versionIds.includes(wanted) ? wanted : '';
+  const key = JSON.stringify([current, versionIds, !baseline, !!baselineVersions, !!agentId]);
+  if (field.dataset.options !== key) {
+    field.dataset.options = key;
+    const options = versionIds.map((id) => new Option(id === current ? id + '（当前采用）' : id, id));
+    if (!baseline) {
+      const label = !baselineVersions || !agentId ? '正在读取基线版本…' :
+        versionIds.length ? '基线版本不可用，请重新选择' : '基线版本暂不可用';
+      options.unshift(new Option(label, ''));
+      options[0].disabled = true;
+    }
+    field.replaceChildren(...options);
+  }
+  field.value = baseline;
+  field.disabled = busy || !versionIds.length;
 
   $('evo-start').textContent = busy ? '当前 Agent 演进中' : '启动演进';
   if (!evolutionChoices) {
@@ -599,6 +616,10 @@ export function init() {
     setEvolutionPage(1);
     loadEvolution().catch((e) => ($('evo-message').textContent = e.message));
   };
+  $('evo-baseline').onchange = () => {
+    selectedBaseline = $('evo-baseline').value;
+    renderSelection();
+  };
   $('evo-goal').addEventListener('input', renderSelection);
   $('evo-start').onclick = async () => {
     const b = $('evo-start'),
@@ -622,6 +643,7 @@ export function init() {
         ...evolutionInputs(),
       });
       activeEvolutionAgents.add(agentId);
+      if ($('evo-agent').value === agentId) selectedBaseline = null;
       if (evolutionChoices && $('evo-agent').value === agentId) refreshIndependentOptions(true);
       $('evo-goal').value = '';
       setEvolutionPage(1);
@@ -646,6 +668,7 @@ export function init() {
   $('evo-start').disabled = true;
   $('evo-agent').onchange = () => {
     if (choicesLoading) return;
+    selectedBaseline = null;
     evolutionChoices = null;
     loadEvolutionChoices();
   };

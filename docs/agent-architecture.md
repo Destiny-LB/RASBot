@@ -10,10 +10,10 @@
 flowchart TB
     UI["自主演进<br/>web/pages/evolution.js"]
     UI -->|启动演进| Evo["演进调度<br/>evolution/runner.py"]
-    Evo -->|登记与采用| Version["版本管理<br/>version_management/"]
+    Evo -->|登记与归档| Version["版本管理<br/>version_management/"]
     Evo --> Dev["候选开发<br/>precision/development/"]
     Evo --> Protocol["配对评测与证据核验<br/>precision/evaluation/"]
-    Protocol --> Score["评分与判定<br/>precision/benchmark/<br/>precision/promotion.py"]
+    Protocol --> Score["评分与判定<br/>precision/benchmark/<br/>precision/decision.py"]
     Protocol -->|创建对照子任务| Runtime
     Tasks["任务控制台<br/>web/pages/dashboard.js"] -->|创建普通任务| Runtime["任务入口<br/>runtime.py<br/>task_management/"]
     Runtime -->|按 Agent 分派| Exec["精度任务执行<br/>precision/execution/"]
@@ -34,7 +34,7 @@ flowchart TB
     class Archive evidence
 ```
 
-领域适配器在 [AgentRegistry](../rasbot/agents.py) 中注册。[PrecisionAgent](../rasbot/precision/agent.py) 将候选开发、任务执行和评测协议接入平台。[执行引擎注册表](../rasbot/engines/catalog.py) 则负责选择会话后端。要跟踪一轮任务从开发到采用的顺序，见[演进流程](evolution.md#演进流程)。
+领域适配器在 [AgentRegistry](../rasbot/agents.py) 中注册。[PrecisionAgent](../rasbot/precision/agent.py) 将候选开发、任务执行和评测协议接入平台。[执行引擎注册表](../rasbot/engines/catalog.py) 则负责选择会话后端。要跟踪一轮任务从开发到评测的顺序，见[演进流程](evolution.md#演进流程)。
 
 ## 模块职责
 
@@ -43,17 +43,17 @@ flowchart TB
 | [web/](../rasbot/web/) | `index.html` 定义工作台布局，`app.js` 初始化页面、引擎状态和通知，`router.js` 按地址切换页面并管理轮询，`api.js` 统一发送请求。 |
 | [web/pages/](../rasbot/web/pages/) | 任务控制台、自主演进、版本管理、执行引擎、平台设置分别维护自己的交互和状态。 |
 | [web/common/](../rasbot/web/common/) 和 [web/styles/](../rasbot/web/styles/) | 复用界面组件、状态标签和本地偏好。基础样式、组件样式和五个页面的样式分文件管理。 |
-| [web/precision/](../rasbot/web/precision/) | 渲染精度任务证据、报告入口和硬件配置。演进记录与版本审计共用成绩单视图，评分与晋升仍由后端处理。 |
+| [web/precision/](../rasbot/web/precision/) | 渲染精度任务证据、报告入口和硬件配置。演进记录与版本审计共用成绩单视图，评分与判定仍由后端处理。 |
 | `task_management/` | 任务创建、版本归属、运行状态、后台推进与取消。用户任务和演进子任务使用同一个入口。 |
-| `evolution/` | 演进任务、证据选择、候选开发与评测验收的调度，根据评测决策请求采用候选。 |
-| `version_management/` | 注册版本、存取源码和改进摘要、归档晋升成绩单、维护采用历史、回滚与版本审计。 |
+| `evolution/` | 演进任务、证据选择、候选开发与评测验收的调度，保存评测结果。 |
+| `version_management/` | 注册版本、存取源码和改进摘要、归档评测成绩单、维护采用历史、回滚与版本审计。 |
 | `precision/` | PrecisionAgent、Harness 工作区、环境和 ATK 队列、精度证据、领域评分与证据核验。 |
 | `precision/hardware/` | 管理 SSH 连接、ATK 队列探测和作业访问。 |
 | `precision/development/` | 为候选 Harness 准备私有工作区，收集源码修改并检查交付完整性。 |
 | `precision/execution/` | 执行普通任务和对照子任务，检查交付，在任务目录留存原始证据。 |
 | `precision/evaluation/` | 组织基线与候选的对照任务，离线核验任务证据，调用 benchmark 评分。 |
 | `precision/benchmark/` | 选择登记的评测任务，计算能力和效率，汇总对照成绩单。 |
-| `precision/promotion.py` | 根据 benchmark 成绩单作出领域晋升决策。 |
+| `precision/decision.py` | 根据 benchmark 成绩单作出领域演进判定。 |
 | `engines/` | 执行引擎注册、会话接口和各引擎的启动与消息转换。 |
 
 普通任务由 `Runtime.create` 进入任务服务，由注册的领域适配器执行。精度演进通过同一入口创建带演进任务 ID、固定模型和版本的子任务。执行与证据核验共享领域输入约定。后台按领域推进任务；演进子任务的停止由所属演进任务发起。
@@ -70,7 +70,7 @@ flowchart TB
 - `session_context()` 按时间顺序返回消息。助手消息的 `content` 包含文本和工具调用，工具状态位于 `state.status`。末尾的 `idle` 标记当前会话请求结束，不代表整个演进任务结束，`outcome` 区分成功、失败、中断和无法确认。适配器可以保留额外事件。共享会话行为的测试见 [test_session_contract.py](../tests/test_session_contract.py)。
 - `evolution/selection.py`：Precision 从本地算子目录读取可选任务，并核对两个固定验证算子是否可用。平台启动精度演进时另行检查硬件配置。使用通用选择器的 Agent 从各自持久化的评测池取题。
 - `evolution/engine_development.py` 负责开发交付。它调用领域适配器收集一次最终源码，核对检查器声明的版本，与基线比较，并请求登记候选。Precision 的源码收集与变更摘要位于 `precision/development/sources.py`。
-- `evolution/runner.py` 负责持久化阶段交接。它调用 `version_management/registry.py` 发布候选快照，在同一事务中登记版本、候选 ID 和评测状态。领域评测通过后，`version_management/adoption.py` 在提交采用变更时再次核对基线。版本管理页通过 `version_management/audit.py` 读取版本差异和采用历史。
+- `evolution/runner.py` 负责持久化阶段交接。它调用 `version_management/registry.py` 发布候选快照，在同一事务中登记版本、候选 ID 和评测状态。评测结束后，`version_management/evaluation.py` 归档本轮结论并提供采用资格校验。用户手动采用时，`version_management/adoption.py` 复核成功记录与当前版本。版本管理页通过 `version_management/audit.py` 读取版本差异和采用历史。
 - 界面：新建任务先选 Agent；领域任务选择位于其配置区。任务列表显示名称和所属 Agent；演进页绑定 Agent；版本审计显示版本所属 Agent 与各自采用状态。
 
 ## 扩展接口
@@ -90,11 +90,11 @@ flowchart TB
 
 Precision 通过 `precision/evaluation/protocol.py` 接入评测验收。`evolution/evaluation.py` 派发对照任务。普通任务与演进子任务共用 `precision/execution/`，由各自的 Harness 决定用例设计和数量。`execution/archive.py` 在交付检查结束后按任务归档原始证据，任务结果记录清单摘要和采集状态。
 
-`execution_result` 向评测提供任务结束状态、原因和任务结果。`evaluation/verification.py` 从本机读取任务证据并核对指纹，无需队列连接和远端工作区。`precision/benchmark/scoring.py` 生成成绩单，`precision/promotion.py` 作出晋升决策。通用演进层负责提交晋升、处理基线并发变化与回滚。
+`execution_result` 向评测提供任务结束状态、原因和任务结果。`evaluation/verification.py` 从本机读取任务证据并核对指纹，无需队列连接和远端工作区。`precision/benchmark/scoring.py` 生成成绩单，`precision/decision.py` 作出演进判定。通用演进层归档结论。版本管理负责手动采用与回滚。
 
 适配器提供元数据 `id/name/available/execution/evolution/task_label/harness_id/evaluator_id/evolution_goal`，并通过 `catalog/title/eligible` 提供任务目录与选择规则。
 
-目前内置的领域 Agent 只有 Precision。需要执行引擎的领域 Agent 通过 `create_task/workflow_driver` 创建并推进任务，会话由领域工作流启动。参与演进的适配器提供资产、策略、候选工作区和交付接口。通用选择器默认选取最近的合格历史任务和不同的评测算子。Precision 的 `trial_protocol` 单独负责选题、benchmark 评分和晋升决策。采用通用评测流程的适配器通过 `evaluate(task)` 返回 `passed` 与 `comparable`，由领域适配器解释任务终态。
+目前内置的领域 Agent 只有 Precision。需要执行引擎的领域 Agent 通过 `create_task/workflow_driver` 创建并推进任务，会话由领域工作流启动。参与演进的适配器提供资产、策略、候选工作区和交付接口。通用选择器默认选取最近的合格历史任务和不同的评测算子。Precision 的 `trial_protocol` 单独负责选题、benchmark 评分和演进判定。采用通用评测流程的适配器通过 `evaluate(task)` 返回 `passed` 与 `comparable`，由领域适配器解释任务终态。
 
 可通过 `runtime.registry.register(adapter)` 或构建 Runtime 时注入 registry 注册适配器。当前为代码级扩展接口，不是动态安装插件系统。可信适配器必须固定自身验证实现与任务资产；权限和操作系统隔离仍需另行部署。
 
@@ -104,7 +104,7 @@ Precision 通过 `precision/evaluation/protocol.py` 接入评测验收。`evolut
 
 任务通过 `domain` 和 `slug` 标识 Agent 与任务模板。演进记录显式保存 `agent_id`，候选 Harness 记录所属 Agent。
 
-`champions` 按 Agent 键管理采用版本，晋升或回滚只影响对应 Agent。
+`adopted_versions` 按 Agent 键管理采用版本，采用或回滚只影响对应 Agent。
 
 ### 开发适配器边界与诊断反馈
 

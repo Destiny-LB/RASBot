@@ -2,7 +2,8 @@
 import difflib
 import json
 
-from .adoption import latest_promotion, rollback_blocker
+from .adoption import latest_adoption, switch_blocker
+from .evaluation import eligible_versions
 from .registry import checked_file, read_body
 
 
@@ -28,18 +29,28 @@ def version_history(store, adopted_by_agent):
         linked_runs = {}
         for row in connection.execute("""
                 SELECT id, json_extract(body, '$.state') AS state,
-                       json_extract(body, '$.baseline') AS baseline, json_extract(body, '$.candidate') AS candidate
+                       json_extract(body, '$.baseline') AS baseline, json_extract(body, '$.candidate') AS candidate,
+                       created, 0 AS archived
                 FROM evolution_runs
+                UNION ALL
+                SELECT run_id, state, baseline, candidate, created, 1
+                FROM version_evaluations e
+                WHERE NOT EXISTS (SELECT 1 FROM evolution_runs r WHERE r.id=e.run_id)
                 ORDER BY created DESC, id DESC"""):
             for role in ('baseline', 'candidate'):
                 if row[role]:
-                    linked_runs.setdefault(row[role], []).append(dict(id=row['id'], role=role, state=row['state']))
+                    link = dict(id=row['id'], role=role, state=row['state'])
+                    if row['archived']:
+                        link['archived'] = True
+                    linked_runs.setdefault(row[role], []).append(link)
+        eligible = eligible_versions(store.versions, connection, adopted_by_agent)
+        blockers = {agent: switch_blocker(connection, agent) for agent in adopted_by_agent}
         rollback = {}
         for agent, current in adopted_by_agent.items():
-            promotion = latest_promotion(connection, agent)
-            if promotion and promotion['version'] == current:
-                rollback[current] = dict(target=promotion['previous'], promotion_id=promotion['seq'],
-                                         blocker=rollback_blocker(connection, agent))
+            entry = latest_adoption(connection, agent)
+            if entry and entry['version'] == current:
+                rollback[current] = dict(target=entry['previous'], adoption_id=entry['seq'],
+                                         blocker=blockers[agent])
     bodies, errors = {}, {}
     for version in versions:
         identity = version['id']
@@ -65,6 +76,10 @@ def version_history(store, adopted_by_agent):
             except (OSError, ValueError) as exc:
                 record['summary_error'] = str(exc)
         record['adoptions'] = [event for event in history if event['version'] == identity]
+        evaluation = eligible.get(identity)
+        current = adopted_by_agent.get(body['agent_id'])
+        if evaluation and current and identity not in errors:
+            record['adopt'] = dict(current=current, run_id=evaluation['run_id'], blocker=blockers[body['agent_id']])
         if identity in rollback:
             record['rollback'] = rollback[identity]
         if identity in errors or version['parent'] in errors:

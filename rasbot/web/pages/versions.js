@@ -153,35 +153,15 @@ function versionImprovements(box, v) {
 function adoptionHistory(box, v) {
   if (!v.adoptions?.length) return;
   const body = auditSection(box, '版本采用历史');
-  const historySection = body.parentElement;
   for (const entry of v.adoptions) {
     const item = node('div', '', 'adoption-entry');
     item.append(
       node(
         'strong',
-        (entry.reverts ? '回滚' : '晋升') + ' · ' + new Date(entry.created).toLocaleString(uiLanguage),
+        (entry.reverts ? '回滚' : '采用') + ' · ' + new Date(entry.created).toLocaleString(uiLanguage),
       ),
       node('small', entry.previous + ' → ' + entry.version),
     );
-    if (entry.scorecard) {
-      const summary = node('p');
-      item.append(summary);
-      async function loadScorecard() {
-        if (!historySection.open) return;
-        historySection.removeEventListener('toggle', loadScorecard);
-        summary.textContent = '晋升成绩单：正在读取…';
-        try {
-          const data = await api('versions/scorecard?promotion_id=' + entry.seq);
-          summary.textContent =
-            '晋升成绩单：' + (data.q ? benchmarkSummary(data) : data.reason || '暂无评分');
-          if (data.schema === 'precision-benchmark' && data.pairs) item.append(scoreDetails(data));
-        } catch (error) {
-          summary.textContent = '晋升成绩单读取失败：' + error.message;
-          historySection.addEventListener('toggle', loadScorecard);
-        }
-      }
-      historySection.addEventListener('toggle', loadScorecard);
-    }
     body.append(item);
   }
 }
@@ -264,28 +244,38 @@ function showVersion(id) {
     parent.onclick = () => selectVersion(v.parent);
     actions.append(parent);
   }
-  if (v.rollback) {
-    const { target, blocker, promotion_id } = v.rollback;
-    const rollback = node('button', '版本回滚');
-    const message = node('div', blocker || '', 'version-message');
+  if (v.rollback || v.adopt) {
+    const switching = v.rollback || v.adopt;
+    const action = v.rollback ? '回滚' : '采用';
+    const current = v.rollback ? v.id : switching.current;
+    const target = v.rollback ? switching.target : v.id;
+    const button = node('button', v.rollback ? '版本回滚' : '采用此版本');
+    const message = node('div', switching.blocker || '', 'version-message');
     message.setAttribute('role', 'status');
-    rollback.disabled = !!blocker;
-    rollback.onclick = async () => {
+    button.disabled = !!switching.blocker;
+    button.onclick = async () => {
+      const dialog = $('version-rollback-dialog');
+      $('version-rollback-title').textContent = v.rollback ? '回滚到上一个采用版本？' : '采用此版本？';
       $('version-rollback-agent').textContent = v.agent_name;
-      $('version-rollback-current').textContent = v.id;
+      $('version-rollback-current').textContent = current;
       $('version-rollback-target').textContent = target;
-      if (!(await confirmAction($('version-rollback-dialog'), 'rollback'))) return;
-      rollback.disabled = true;
+      $('version-rollback-warning').textContent =
+        (v.rollback ? '' : '本次评测的基线为 ' + v.parent + '。') + action + '后，新任务将使用目标版本。';
+      dialog.querySelector('[value="switch"]').textContent = '确认' + action;
+      if (!(await confirmAction(dialog, 'switch'))) return;
+      button.disabled = true;
       try {
-        await api('versions/rollback', { agent_id: v.agent_id, version: v.id, promotion_id });
+        const payload = { agent_id: v.agent_id, version: v.id };
+        if (v.rollback) await api('versions/rollback', { ...payload, adoption_id: switching.adoption_id });
+        else await api('versions/adopt', { ...payload, current, run_id: switching.run_id });
         history.replaceState(null, '', '#version-panel?version=' + target);
         await loadVersions();
       } catch (error) {
         message.textContent = error.message;
-        rollback.disabled = false;
+        button.disabled = false;
       }
     };
-    actions.append(rollback);
+    actions.append(button);
     box.append(message);
   }
   if (v.summary_error) box.append(node('p', '改进摘要读取失败：' + v.summary_error));
@@ -322,11 +312,38 @@ function showVersion(id) {
 function linkedEvolutionRuns(box, runs) {
   const body = auditSection(box, '关联演进记录');
   const table = recordTable(['演进记录', '版本角色', '演进结果', '操作'], 'version-runs');
+  let expanded;
   for (const run of runs) {
-    const link = node('a', '查看演进记录 →');
-    link.href = '#evaluation-panel?run=' + encodeURIComponent(run.id);
+    const link = run.archived ? node('button', '查看成绩单') : node('a', '查看演进记录 →');
     const role = run.role === 'baseline' ? '基线版本' : '候选版本';
-    recordRow(table, run.id, [role, evolutionLabels[run.state] || run.state, link]);
+    const row = recordRow(table, run.id, [role, evolutionLabels[run.state] || run.state, link]);
+    if (!run.archived) {
+      link.href = '#evaluation-panel?run=' + encodeURIComponent(run.id);
+      continue;
+    }
+    link.onclick = async () => {
+      if (expanded) {
+        const closing = expanded.button === link;
+        expanded.button.textContent = '查看成绩单';
+        expanded.row.remove();
+        expanded = null;
+        if (closing) return;
+      }
+      const detail = node('tr');
+      const cell = detail.insertCell();
+      cell.colSpan = row.cells.length;
+      cell.textContent = '正在读取成绩单…';
+      row.after(detail);
+      expanded = { button: link, row: detail };
+      link.textContent = '收起成绩单';
+      try {
+        const data = await api('versions/scorecard?run_id=' + encodeURIComponent(run.id));
+        cell.textContent = data.q ? benchmarkSummary(data) : data.reason || evolutionLabels[data.state];
+        if (data.schema === 'precision-benchmark' && data.pairs) cell.append(scoreDetails(data));
+      } catch (error) {
+        cell.textContent = '评测成绩单读取失败：' + error.message;
+      }
+    };
   }
   body.append(table);
 }

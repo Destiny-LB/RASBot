@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from rasbot.core import now
 from rasbot.evolution import evaluation
-from .. import promotion
+from .. import decision
 from ..hardware.atk_queue import hardware_ready
 from ..benchmark import scoring
 from . import review, verification
@@ -118,8 +118,8 @@ def finish(evo, run, trial=None, error=None):
             trial["evaluation"].update(state="failed", finished=now())
 
     def decide(card):
-        limit = run.get('policy', {}).get('max_q_drop', promotion.DEFAULT_MAX_Q_DROP)
-        return promotion.decide(card, max_drop=limit)
+        limit = run.get('policy', {}).get('max_q_drop', decision.DEFAULT_MAX_Q_DROP)
+        return decision.decide(card, max_drop=limit)
 
     return evaluation.finish(evo, run, verify=verification.verify_cell, score=score, decide=decide)
 
@@ -140,7 +140,7 @@ def collect_cell(trial, task):
 states = {'native_cell', 'native_evaluation', 'native_review'}
 evaluator_modules = ('task_management/analysis.py',) + tuple(
     f'precision/{name}.py' for name in (
-        '__init__', 'agent', 'analysis', 'package', 'promotion',
+        '__init__', 'agent', 'analysis', 'package', 'decision',
         'benchmark/__init__', 'benchmark/catalog', 'benchmark/capability', 'benchmark/scatter_defects',
         'benchmark/efficiency', 'benchmark/rubric', 'benchmark/structural', 'benchmark/design', 'benchmark/independent', 'benchmark/judgment', 'benchmark/scoring',
         'evaluation/__init__', 'evaluation/protocol', 'evaluation/verification', 'evaluation/review',
@@ -161,13 +161,14 @@ def check_ready(store):
 def configured(run):
     return run['policy'].get('hardware', {}).get('protocol') == 'native-cycle'
 
-def promotion_valid(run):
-    from ..promotion import POLICY, BASIS
-    return (run.get('policy', {}).get('promotion_policy') == POLICY
-            and run.get('decision', {}).get('basis') == BASIS)
+def decision_valid(run):
+    card = run.get('decision') or {}
+    return (run.get('policy', {}).get('decision_policy') == decision.POLICY
+            and card.get('decision_policy') == decision.POLICY and card.get('basis') == decision.BASIS
+            and card.get('state') == 'succeeded' and not decision.paired_evidence_issue(run))
 
 def initialize(evo, run):
-    run['policy']['max_q_drop'] = promotion.configured_max_q_drop()
+    run['policy']['max_q_drop'] = decision.configured_max_q_drop()
     root = Path(run['root'])
     paths = [freeze_trial_inputs(evo.runtime.repo, root, slug) for slug in run['slugs']]
     from ..benchmark.catalog import independent_rubric

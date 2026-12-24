@@ -8,7 +8,7 @@ from .task_management.states import public_task_record
 class Runtime:
     def __init__(self, store, repo=None, registry=None):
         self.store = store
-        self.repo = Path(repo or os.environ.get('RASBOT_PRECISION_REPO', '../PrecisionTesting-main')).resolve()
+        self.repo = Path(repo or os.environ.get('RASBOT_PRECISION_REPO', '../PrecisionTesting')).resolve()
         from .agents import AgentRegistry
         self.registry = registry or AgentRegistry.builtins(self.repo)
         self._baselines = {}
@@ -32,14 +32,11 @@ class Runtime:
         record = public_task_record(task)
         return {**record, 'agent_id': agent.id, 'agent_name': agent.name, 'title': agent.title(task['slug'])}
 
-    def champion(self, domain):
-        with self.store.connect() as c:
-            row = c.execute('SELECT version FROM champions WHERE domain=?', (domain,)).fetchone()
-        return row[0] if row else None
-
     def adopted(self, domain='precision'):
-        """Execution starts from the original baseline until a champion is promoted."""
-        return self.champion(domain) or self.baseline_for(domain)
+        """Default to the initial version until a version is adopted."""
+        with self.store.connect() as c:
+            row = c.execute('SELECT version FROM adopted_versions WHERE domain=?', (domain,)).fetchone()
+        return row[0] if row else self.baseline_for(domain)
 
     def advance(self, identity):
         task = self.store.get(identity)

@@ -213,7 +213,7 @@ class PrecisionSessionLifecycleTests(unittest.TestCase):
         self.assertEqual(self.store.get(self.task)["state"], "cancelled")
         self.assertEqual((seal.call_count, cancel.call_count), (3, 3))
 
-    def test_damaged_previously_seen_job_is_not_ignored_or_eligible_for_promotion(self):
+    def test_damaged_previously_seen_job_is_not_ignored_or_eligible_for_decision(self):
         self.finish_turn()
         self.scan.side_effect = [
             b'{"status":"verified","receipts":[{"job_id":"mine","status":"running"}]}',

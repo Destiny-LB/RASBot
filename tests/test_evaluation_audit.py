@@ -21,8 +21,9 @@ class AuditTests(unittest.TestCase):
             store.versions.root.rename(root / 'unavailable')
             with store.connect() as db:
                 db.execute('DROP TABLE version_adoptions')
+                db.execute('DROP TABLE version_evaluations')
             report = audit(store.root, root / 'audit')
-            self.assertEqual(report['missing_tables'], ['version_adoptions'])
+            self.assertEqual(report['missing_tables'], ['version_adoptions', 'version_evaluations'])
             self.assertEqual(report['tasks'][0]['task_id'], identity)
             self.assertIn('source_error', report['versions'][0])
             self.assertFalse(store.versions.root.exists())
@@ -141,8 +142,8 @@ class AuditTests(unittest.TestCase):
             task["result"]["evidence_archive"] = dict(status="complete", sha256=hashlib.sha256(manifest.read_bytes()).hexdigest())
             with store.connect() as c:
                 c.execute("UPDATE tasks SET result=? WHERE id=?", (json.dumps(task["result"]), identity))
-            decision = {'state': 'rejected', 'promotion_policy': 'precision-qeg'}
-            run = {'id': 'evolution-task', 'state': 'rejected', 'decision': decision,
+            decision = {'state': 'not_qualified', 'decision_policy': 'precision-qeg'}
+            run = {'id': 'evolution-task', 'state': 'not_qualified', 'decision': decision,
                    'trials': []}
             Evolution(Runtime(store), None)
             with store.connect() as c:

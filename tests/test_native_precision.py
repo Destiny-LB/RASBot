@@ -93,7 +93,7 @@ class NativeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'worker'):
                 Evolution(runtime, None).create([], ['diagnosis', 'holdout'], evolution_goal='Improve diagnostic coverage')
 
-    def test_tasks_follow_native_champion_at_creation(self):
+    def test_tasks_follow_native_adopted_version_at_creation(self):
         from rasbot.runtime import Runtime
         from rasbot.evolution.runner import Evolution
         with tempfile.TemporaryDirectory() as tmp:
@@ -108,28 +108,33 @@ class NativeTests(unittest.TestCase):
             agent.catalog.return_value = ["a", "b"]
             runtime = Runtime(store, registry=registry)
             evolution = Evolution(runtime, None)
-            initial = runtime.baseline_for('precision')
+            initial = store.version({"execution_files": {"skill.md": "base"}, "agent_id": "precision"})
             with self.assertRaisesRegex(ValueError, "绑定"):
                 runtime.create("precision", "a", evolution_trial=True)
             first = runtime.create("precision", "a")
-            self.assertIsNone(runtime.champion("precision"))
+            self.assertEqual(runtime.adopted(), initial)
             self.assertEqual(runtime.adopted(), runtime.baseline_for('precision'))
-            candidate = store.version({"execution_files": {}, "agent_id": "precision",
-                                       "name": "candidate"}, initial)
-            proposal = dict(agent_id="precision", id="evolution-task", baseline=initial,
-                            candidate=candidate, state="promoted")
-            with store.connect() as c:
-                c.execute("INSERT INTO evolution_runs VALUES(?,?,?)", (proposal["id"], "{}", "now"))
-            evolution.save(proposal.copy(), adopt=True)
-            self.assertIsNone(runtime.champion("precision"))
-            proposal.update(policy={"promotion_policy": "precision-qeg"},
-                            decision={"basis": "native-dfj-redlines"})
+            candidate = store.version({"execution_files": {"skill.md": "changed"}, "agent_id": "precision"}, initial)
+            def finish(identity, **fields):
+                with store.connect() as c:
+                    c.execute("INSERT INTO evolution_runs VALUES(?,?,?)", (identity, "{}", "now"))
+                return evolution.save(dict(agent_id="precision", id=identity, baseline=initial,
+                                           candidate=candidate, state="succeeded", **fields))
+            self.assertEqual(finish("invalid")["state"], "inconclusive")
             with store.connect() as c:
                 store.event(c, first, "panel.user_message", {})
-            raced = evolution.save(dict(proposal, trials=[{"task_id":first}]), adopt=True)
-            self.assertEqual(raced["state"], "inconclusive")
-            self.assertIsNone(runtime.champion("precision"))
-            evolution.save(proposal, adopt=True)
+            def valid(identity, trials):
+                return finish(identity, trials=trials, policy={"decision_policy": "precision-qeg"},
+                              decision=dict(basis='native-dfj-redlines', decision_policy='precision-qeg',
+                                         state='succeeded', g=1, red_lines=[]))
+            self.assertEqual(valid("raced", [{"task_id": first}])["state"], "inconclusive")
+            self.assertEqual(valid("complete", [])["state"], "succeeded")
+            self.assertEqual(runtime.adopted(), initial)
+            from rasbot.version_management.adoption import adopt
+            with self.assertRaisesRegex(ValueError, '未结束'):
+                adopt(runtime, 'precision', candidate, initial, 'complete')
+            store.transition(first, 'queued', 'task_succeeded', {})
+            adopt(runtime, 'precision', candidate, initial, 'complete')
             second = runtime.create("precision", "b")
             self.assertEqual(store.get(first)["version"], initial)
             self.assertEqual(store.get(second)["version"], candidate)

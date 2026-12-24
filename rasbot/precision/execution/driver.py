@@ -600,7 +600,7 @@ def tick(driver, run):
                       error=result.get("delivery_reason", "任务交付未通过核验"))
         run["reason"] = result["error"]
     if problem:
-        # A subset of receipts must never become eligible evidence for promotion.
+        # A subset of receipts must never become eligible evidence for decision.
         result["evidence_archive"] = dict(status="partial", reason=problem)
         return driver.complete_native(run, result, target=target)
     # Retrying collection after a disconnect must not reopen the delivery clock.

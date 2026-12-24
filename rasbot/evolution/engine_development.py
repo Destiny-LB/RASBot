@@ -250,7 +250,7 @@ def advance(evo, run):
         return evo.save(run, '平台基础验收未通过，自动反馈原引擎：' + str(error))
     parent = evo.store.versions.load(run['baseline'])
     if files == parent['execution_files']:
-        run.update(state='rejected', reason='未形成新候选', finished=now())
+        run.update(state='not_qualified', reason='未形成新候选', finished=now())
         return evo.save(run)
     dev.pop('rejected_context_digest', None)
     dev.pop('delivery_feedback', None)

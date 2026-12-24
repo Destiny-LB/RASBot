@@ -84,7 +84,7 @@ def audit(data, output):
         hashes[relative.as_posix()] = hashlib.sha256(raw).hexdigest()
     report = {'created': datetime.now(timezone.utc).isoformat(), 'mode': 'read-only',
               'source_sha256': hashes, 'tasks': [], 'versions': [], 'evolution': [],
-              'limits': ['No hardware execution', 'No promotion or historical score changes',
+              'limits': ['No hardware execution', 'No decision or historical score changes',
                          'Runtime environment is not fully frozen']}
     c = sqlite3.connect((data / 'rasbot.db').as_uri() + '?mode=ro', uri=True)
     c.row_factory = sqlite3.Row
@@ -100,10 +100,12 @@ def audit(data, output):
                 version['body'] = json.dumps(body, ensure_ascii=False, sort_keys=True)
             report['versions'].append(version)
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        report['missing_tables'] = sorted({'version_adoptions', 'champions', 'evolution_runs'} - tables)
+        report['missing_tables'] = sorted({'version_evaluations', 'version_adoptions', 'adopted_versions', 'evolution_runs'} - tables)
+        if 'version_evaluations' in tables:
+            report['version_evaluations'] = [dict(r) for r in c.execute('SELECT * FROM version_evaluations ORDER BY created')]
         if 'version_adoptions' in tables:
             report['version_adoptions'] = [dict(r) for r in c.execute('SELECT * FROM version_adoptions ORDER BY seq')]
-        if 'champions' in tables: report['champions'] = [dict(r) for r in c.execute('SELECT * FROM champions')]
+        if 'adopted_versions' in tables: report['adopted_versions'] = [dict(r) for r in c.execute('SELECT * FROM adopted_versions')]
         if 'evolution_runs' in tables:
             for r in c.execute('SELECT body FROM evolution_runs'):
                 run = json.loads(r[0])
@@ -116,7 +118,7 @@ def audit(data, output):
     finally:
         c.close()
     (output / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
-    lines = ['# 离线审计：版本快照与任务诊断', '', '本报告不修改历史分数，不触发晋升。', '']
+    lines = ['# 离线审计：版本快照与任务诊断', '', '本报告不修改历史分数，不触发采用。', '']
     if report['missing_tables']:
         lines += ['审计数据不完整，缺少数据表 ' + '、'.join(report['missing_tables']), '']
     lines += ['## 版本校验', '']

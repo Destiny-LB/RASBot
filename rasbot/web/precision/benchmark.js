@@ -418,7 +418,7 @@ export function appendBenchmarkWarnings(box, d) {
         ? '下降 ' + rounded + ' 分，超过 ' + item.limit + ' 分。'
         : '下降超过 ' + item.limit + ' 分（按未舍入的分数判定）。';
       box.append(
-        node('p', '晋升红线：候选能力分相对本轮基线（' + formatBenchmarkScore(item.reference_q) +
+        node('p', '评测红线：候选能力分相对本轮基线（' + formatBenchmarkScore(item.reference_q) +
           '）' + detail, 'evo-warning'),
       );
       continue;
@@ -434,7 +434,7 @@ export function appendBenchmarkWarnings(box, d) {
       node(
         'p',
         operatorName(item.slug) +
-          ' · 晋升红线：' +
+          ' · 评测红线：' +
           (labels[item.rule] || '漏报') +
           ' ' +
           (item.cases || []).join('、'),

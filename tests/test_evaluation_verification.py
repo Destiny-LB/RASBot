@@ -100,7 +100,7 @@ class PairedResultsTests(unittest.TestCase):
         self.assertIn("report.json", result["reason"])
         self.assertEqual(result["decision"]["evidence_failure"]["task_id"], trial["task_id"])
         self.assertTrue(result["finished"])
-        self.assertFalse(evo.save.call_args.kwargs["adopt"])
+        self.assertNotIn("adopt", evo.save.call_args.kwargs)
 
     def test_final_tampered_file_stops_before_scoring_or_adoption(self):
         import hashlib
@@ -122,7 +122,7 @@ class PairedResultsTests(unittest.TestCase):
             self.assertEqual(result["state"], "inconclusive")
             self.assertIn("report.json", result["reason"])
             self.assertEqual(result["decision"]["evidence_failure"]["task_id"], "task")
-            self.assertFalse(evo.save.call_args.kwargs["adopt"])
+            self.assertNotIn("adopt", evo.save.call_args.kwargs)
 
     def test_retains_all_verification_failures_without_measuring_invalid_arms(self):
         trials = [dict(slug='probe', role=r, task_id=r) for r in ('baseline','candidate')]

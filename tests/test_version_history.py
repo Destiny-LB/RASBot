@@ -6,7 +6,7 @@ from rasbot.version_management.audit import version_history
 
 
 class VersionAuditTests(unittest.TestCase):
-    def test_lineage_diff_and_adoption_are_independent_of_historical_promotion(self):
+    def test_lineage_diff_and_adoption_are_independent_of_historical_decision(self):
         with tempfile.TemporaryDirectory() as root:
             store = Store(root)
             baseline = store.version({'agent_id': 'precision', 'execution_files': {'openskill/guide.md': 'Read docs\nGenerate'}})
@@ -28,17 +28,17 @@ class VersionAuditTests(unittest.TestCase):
             with store.connect() as db:
                 for identity, run in [
                     ('a', dict(baseline=base, state='cancelled')),
-                    ('b', dict(baseline=base, candidate=child, state='promoted', trials=[{}], decision={'q': {}})),
+                    ('b', dict(baseline=base, candidate=child, state='succeeded', trials=[{}], decision={'q': {}})),
                     ('c', dict(baseline=child, state='developing')),
                 ]:
                     db.execute('INSERT INTO evolution_runs VALUES(?,?,?)', (identity, json.dumps(run), 'today'))
             rows = {row['id']: row for row in version_history(store, {})}
             self.assertEqual(rows[base]['evaluations'], [
-                {'id': 'b', 'role': 'baseline', 'state': 'promoted'},
+                {'id': 'b', 'role': 'baseline', 'state': 'succeeded'},
                 {'id': 'a', 'role': 'baseline', 'state': 'cancelled'}])
             self.assertEqual(rows[child]['evaluations'], [
                 {'id': 'c', 'role': 'baseline', 'state': 'developing'},
-                {'id': 'b', 'role': 'candidate', 'state': 'promoted'}])
+                {'id': 'b', 'role': 'candidate', 'state': 'succeeded'}])
             self.assertEqual(rows[base]['adoptions'], [])
             with store.connect() as db:
                 db.execute("DELETE FROM evolution_runs WHERE id='b'")

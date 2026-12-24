@@ -591,14 +591,19 @@ Path.iterdir = list_after_retry
                 "p.mkdir(); print(p)\n")
             base = runtime.baseline_for('precision')
             candidate = store.version({"agent_id": "precision", "execution_files": candidate_files}, base)
-            self.assertEqual(store.get(runtime.create("precision","sample"))["version"], store.get(original)["version"])
+            self.assertEqual(store.get(original)["version"], base)
+            store.transition(original, 'queued', 'cancelled', {})
             evolution = Evolution(runtime, engine)
             with store.connect() as c:
                 c.execute("INSERT INTO evolution_runs VALUES(?,?,?)", ('evolution-task', '{}', 'now'))
-            evolution.save(dict(id="evolution-task", agent_id="precision", state="promoted", baseline=base,
+            evolution.save(dict(id="evolution-task", agent_id="precision", state="succeeded", baseline=base,
                                 candidate=candidate, timeline=[], trials=[], evaluator_id="test", created="now",
-                                policy={"promotion_policy":"precision-qeg","hardware":{"protocol":"native-cycle"}},
-                                decision={"basis":"native-dfj-redlines"}), adopt=True)
+                                policy={"decision_policy":"precision-qeg","hardware":{"protocol":"native-cycle"}},
+                                decision=dict(basis='native-dfj-redlines', decision_policy='precision-qeg',
+                                         state='succeeded', g=1, red_lines=[])))
+            self.assertEqual(runtime.adopted(), base)
+            from rasbot.version_management.adoption import adopt
+            adopt(runtime, "precision", candidate, base, "evolution-task")
             tid = runtime.create("precision", "sample")
             self.assertEqual(store.get(tid)["version"], candidate)
             from rasbot.version_management.adoption import rollback

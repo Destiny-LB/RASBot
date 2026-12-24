@@ -9,21 +9,20 @@ import threading
 import uuid
 from .timing import elapsed
 from .states import TERMINAL, active_runs
-from .evaluation import history_scorecard
-from rasbot.version_management import adoption
+from rasbot.version_management.evaluation import ensure_archive, finalize_evaluation, outcome_locked
 from pathlib import Path
 from rasbot.core import now
 from rasbot.source_package import safe_path
 from rasbot.engines.models import evolution_model
 
 LOCK = threading.RLock()
-# Dependencies used after task selection, from evolution task creation through promotion.
+# Dependencies used after task selection, from evolution task creation through decision.
 EVOLUTION_TASK_MODULES = (
     'agents.py', 'runtime.py', 'source_package.py', 'task_management/sessions.py',
     'core.py',
     'task_management/__init__.py', 'task_management/lifecycle.py', 'task_management/service.py', 'task_management/states.py',
     'evolution/__init__.py', 'evolution/roles.py', 'evolution/requests.py', 'evolution/engine_development.py', 'evolution/development_workspace.py', 'version_management/__init__.py',
-    'version_management/registry.py', 'version_management/adoption.py',
+    'version_management/registry.py', 'version_management/evaluation.py',
     'evolution/runner.py', 'evolution/evaluation.py', 'evolution/states.py', 'evolution/timing.py', 'evolution/trials.py',
 )
 
@@ -88,40 +87,45 @@ class Evolution:
     def __init__(self, runtime, engine):
         self.runtime, self.engine, self.store = runtime, engine, runtime.store
 
-    def save(self, run, event=None, adopt=False, *, candidate_body=None, db=None):
+    def save(self, run, event=None, *, candidate_body=None, db=None):
         if event:
             run['timeline'].append({'time': now(), 'event': event})
-        if adopt:
-            adapter = self.runtime.registry.get(run['agent_id'])
-            protocol = getattr(adapter, 'trial_protocol', None)
-            if protocol and not protocol.promotion_valid(run):
-                adopt = False
-                run.update(state='inconclusive', reason='评价证据与注册的晋升策略不匹配')
-                run.setdefault('decision', {}).update(state=run['state'], reason=run['reason'])
-        fallback = self.runtime.baseline_for(run['agent_id']) if adopt else None
         with (self.store.connect() if db is None else nullcontext(db)) as c:
             if candidate_body is not None:
                 run['candidate'] = self.store.versions.register(
                     c, candidate_body, run['baseline'], goal=run['evolution_goal'],
                     improvements=run['development']['delivery']['improvements'])
-            if adopt:
+            if not c.in_transaction:
                 c.execute('BEGIN IMMEDIATE')
-                intervened = any(c.execute(
-                    "SELECT 1 FROM events WHERE task_id=? AND kind='panel.user_message' LIMIT 1",
-                    (trial['task_id'],)).fetchone() for trial in run.get('trials', []))
-                reason = '演进试验存在人工会话干预' if intervened else adoption.adopt(self.store, c, run, fallback)
-                if reason:
-                    run.update(state='inconclusive', reason=reason)
-                    run.setdefault('decision', {}).update(state=run['state'], reason=reason)
-                if event and run['state'] == 'inconclusive':
-                    run['timeline'][-1]['event'] = run['reason']
+            if not outcome_locked(c, run) and run['state'] in TERMINAL and run.get('candidate'):
+                if run['state'] == 'succeeded':
+                    self._verify_success(c, run)
+                    if event and run['state'] == 'inconclusive':
+                        run['timeline'][-1]['event'] = run['reason']
+                finalize_evaluation(self.store.versions, c, run)
             updated = c.execute('UPDATE evolution_runs SET body=? WHERE id=?',
                                 (json.dumps(run, ensure_ascii=False), run['id']))
             if not updated.rowcount:
                 raise EvolutionNotFound('Unknown evolution run')
-        if event and run['state'] in TERMINAL:
-            history_scorecard(self.store, run)
         return run
+
+    def _verify_success(self, db, run):
+        adapter = self.runtime.registry.get(run['agent_id'])
+        protocol = getattr(adapter, 'trial_protocol', None)
+        reason = None
+        if protocol and not protocol.decision_valid(run):
+            reason = '评价证据与注册的判定策略不匹配'
+        elif any(db.execute("SELECT 1 FROM events WHERE task_id=? AND kind='panel.user_message' LIMIT 1",
+                            (t['task_id'],)).fetchone() for t in run.get('trials', [])):
+            reason = '演进试验存在人工会话干预'
+        else:
+            try:
+                self.store.versions.executable(run['candidate'], adapter, db)
+            except (ValueError, OSError) as error:
+                reason = str(error)
+        if reason:
+            run.update(state='inconclusive', reason=reason)
+            run.setdefault('decision', {}).update(state=run['state'], reason=reason)
 
     def get(self, identity):
         with self.store.connect() as c:
@@ -142,6 +146,9 @@ class Evolution:
             directory = self.store.root / 'evolution' / identity
             if directory.parent != self.store.root / 'evolution' or Path(run['root']) != directory:
                 raise ValueError('演进工作目录与记录不符')
+            if run['id'] != identity:
+                raise ValueError('演进编号与记录不符')
+            ensure_archive(self.store.versions, db, run)
             db.execute('DELETE FROM evolution_runs WHERE id=?', (identity,))
             staged = self.store.stage_workspace_deletion(db, directory)
         if staged is not None:
@@ -213,17 +220,12 @@ class Evolution:
                 independent_slugs = [slug for slug in slugs if slug not in diagnosis_slugs]
                 if not 1 <= len(independent_slugs) <= 2:
                     raise ValueError('独立验证算子必须选择 1～2 个')
-            baseline = self.runtime.adopted(agent_id)
+            baseline = self.runtime.adopted(agent_id) if baseline_version is None else baseline_version
             if baseline is None:
                 raise ValueError("所选 Agent 缺少初始 Harness")
-            if baseline_version is not None and baseline_version != baseline:
-                raise ValueError('演进基线仅支持当前采用版本，请刷新后重试')
-            baseline_body = self.store.versions.load(baseline)
+            self.store.versions.executable(baseline, adapter)
             if any(not adapter.eligible(s) for s in slugs):
                 raise ValueError('Evaluation task is unavailable')
-            if not baseline_body.get('execution_files'):
-                raise ValueError('基线版本缺少非空 execution_files')
-            adapter.validate_execution(baseline_body['execution_files'])
             model = evolution_model(self.store, self.engine.client, model)
             identity = uuid.uuid4().hex
             root = self.store.root / 'evolution' / identity
@@ -249,7 +251,10 @@ class Evolution:
             (frozen / 'policy.json').write_text(json.dumps(run['policy'], indent=2), encoding='utf-8')
             with self.store.connect() as c:
                 c.execute('BEGIN IMMEDIATE')
-                if self.runtime.adopted(agent_id) != baseline:
+                if active_runs(c, agent_id).fetchone():
+                    raise ValueError('当前 Agent 已有演进任务正在运行')
+                self.store.versions.load(baseline, c)
+                if baseline_version is None and self.runtime.adopted(agent_id) != baseline:
                     raise ValueError('采用版本已变化，请重新启动演进')
                 c.execute('INSERT INTO evolution_runs VALUES(?,?,?)', (identity, json.dumps(run), now()))
             return self.save(run, 'planned: engine-owned development and comparative evaluation')
@@ -331,7 +336,7 @@ class Evolution:
                 decision = scorer(run['trials'], run['slugs'], run['policy'])
                 run['decision'] = decision
                 run['state'] = decision['state']
-                return self.save(run, 'fixed Agent evaluator decision', adopt=run['state'] == 'promoted')
+                return self.save(run, 'fixed Agent evaluator decision')
             return run
 
     def enqueue_paired_tasks(self, run):

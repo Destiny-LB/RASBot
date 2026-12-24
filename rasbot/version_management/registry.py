@@ -60,6 +60,7 @@ class Registry:
         if self.root.resolve() != self.root:
             raise ValueError('版本目录指向了其他位置')
         self.root.mkdir(exist_ok=True)
+        self._baseline_stamps = {}
 
     def load(self, identity, db=None):
         if db is None:
@@ -69,6 +70,42 @@ class Registry:
         if not row:
             raise ValueError('Unknown Harness version')
         return read_body(self.root, row)
+
+    def executable(self, identity, adapter, db=None):
+        if not isinstance(identity, str) or not identity:
+            raise ValueError('请选择有效的版本')
+        body = self.load(identity, db)
+        if body.get('agent_id') != adapter.id or not body.get('execution_files'):
+            raise ValueError('版本不属于当前 Agent 或缺少执行文件')
+        adapter.validate_execution(body['execution_files'])
+        return body
+
+    def baseline_choices(self, adapters):
+        """Cache only the picker check. Starting a run always verifies the complete snapshot."""
+        choices = {agent: [] for agent in adapters}
+        with self.store.connect() as db:
+            for row in db.execute('SELECT * FROM versions ORDER BY created DESC, id DESC'):
+                identity = row['id']
+                directory = self.root / identity
+                try:
+                    body = json.loads(row['body'])
+                    agent = body.get('agent_id')
+                    if agent not in adapters:
+                        continue
+                    names = body.get('file_hashes', {})
+                    if not all(safe_path(name) for name in names):
+                        continue
+                    paths = [directory / 'manifest.json', *(directory / 'source' / name for name in names)]
+                    stamps = tuple((s.st_mtime_ns, s.st_size, s.st_ino, s.st_mode)
+                                   for s in (path.lstat() for path in paths))
+                    key = (row['body'], row['parent'], row['created'], stamps)
+                    if self._baseline_stamps.get(identity) != key:
+                        self.executable(identity, adapters[agent], db)
+                        self._baseline_stamps[identity] = key
+                    choices[agent].append(identity)
+                except (ValueError, OSError):
+                    self._baseline_stamps.pop(identity, None)
+        return choices
 
     def publish(self, identity, parent, body, created, goal, improvements):
         if version_id(body, parent) != identity:

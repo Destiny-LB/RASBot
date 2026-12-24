@@ -5,7 +5,7 @@ from pathlib import Path
 from rasbot.precision.benchmark.catalog import SCHEMA
 from rasbot.precision.benchmark import observations as bench
 from rasbot.precision.benchmark import capability, scoring, judgment
-from rasbot.precision.promotion import decide
+from rasbot.precision.decision import decide
 from rasbot.precision.evaluation import protocol
 from rasbot.precision.execution import reports
 

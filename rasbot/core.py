@@ -83,10 +83,14 @@ class Store:
             CREATE TABLE IF NOT EXISTS version_adoptions(
                 seq INTEGER PRIMARY KEY, agent_id TEXT NOT NULL,
                 previous TEXT NOT NULL REFERENCES versions(id), version TEXT NOT NULL REFERENCES versions(id),
-                run_id TEXT NOT NULL, created TEXT NOT NULL, scorecard TEXT, evaluator_id TEXT,
+                run_id TEXT NOT NULL REFERENCES version_evaluations(run_id), created TEXT NOT NULL,
                 reverts INTEGER UNIQUE REFERENCES version_adoptions(seq));
             CREATE INDEX IF NOT EXISTS adoption_agent ON version_adoptions(agent_id,seq);
-            CREATE TABLE IF NOT EXISTS champions(domain TEXT PRIMARY KEY, version TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS version_evaluations(
+                run_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, baseline TEXT NOT NULL REFERENCES versions(id),
+                candidate TEXT NOT NULL REFERENCES versions(id), state TEXT NOT NULL, created TEXT NOT NULL,
+                scorecard TEXT NOT NULL, evaluator_id TEXT);
+            CREATE TABLE IF NOT EXISTS adopted_versions(domain TEXT PRIMARY KEY, version TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS evolution_runs(id TEXT PRIMARY KEY, body TEXT NOT NULL, created TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, domain TEXT NOT NULL,
                 slug TEXT NOT NULL, version TEXT NOT NULL REFERENCES versions(id),

@@ -126,6 +126,7 @@ test('evolution shows the entire multiline goal once and wraps long identifiers'
   const goal = '改进用例设计，减少无效执行。'.repeat(6) + '\n' + 'LongOperatorName'.repeat(12);
   const run = {
     id: 'sample-run', state: 'cancelled', evolution_goal: goal, policy: {}, model: {},
+    archive_error: '评测成绩单归档失败：目录只读',
     slugs: [], trials: [], timeline: [],
   };
   const page = await dashboard(t, (url) => {
@@ -135,6 +136,7 @@ test('evolution shows the entire multiline goal once and wraps long identifiers'
   await page.click('nav button[data-route="#evaluation-panel"]');
   const text = page.locator('#evo-runs .evo-record-header .version-goal span');
   assert.equal(await text.innerText(), goal);
+  assert.equal(await page.locator('#evo-runs .evo-warning').innerText(), run.archive_error);
   assert.equal(await text.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
   assert.doesNotMatch(await page.locator('#evo-runs .evo-run-details').textContent(), /改进目标/);
 });
@@ -157,12 +159,12 @@ test('version tree and audit use only current adoption for the badge', async (t)
   assert.deepEqual(await page.locator('#versions .status').allTextContents(), ['未采用', '未采用', '当前采用']);
   await page.click('#versions [data-version="old"]');
   assert.equal(await page.locator('#version-detail > h3 .status').textContent(), '未采用');
-  assert.match(await page.locator('#version-detail .adoption-entry').textContent(), /晋升/);
+  assert.match(await page.locator('#version-detail .adoption-entry').textContent(), /采用/);
 });
 
-test('evolution displays and submits the adopted baseline across rollback and promotion', async (t) => {
-  const original = 'a'.repeat(20), promoted = 'b'.repeat(20);
-  let adopted = promoted;
+test('evolution displays and submits a historical baseline across refresh and adoption', async (t) => {
+  const original = 'a'.repeat(20), succeeded = 'b'.repeat(20);
+  let adopted = succeeded;
   let audits = 0;
   const starts = [];
   const page = await dashboard(t, (url, request) => {
@@ -174,7 +176,7 @@ test('evolution displays and submits the adopted baseline across rollback and pr
       return { json: { versions: [] } };
     }
     if (url === '/api/evolution') return { json: {
-      baseline_versions: { precision: adopted }, active_agents: [], runs: [], page: 1, pages: 1, total: 0,
+      baseline_versions: { precision: adopted }, baseline_choices: { precision: adopted ? [original, succeeded] : [] }, active_agents: [], runs: [], page: 1, pages: 1, total: 0,
     } };
     if (url === '/api/evolution/recommendation') return { json: {
       source_choices: [{ id: 'task1', slug: 'A', state: 'succeeded', version: original }],
@@ -182,8 +184,8 @@ test('evolution displays and submits the adopted baseline across rollback and pr
     } };
     if (url === '/api/evolution/start') {
       starts.push(request.postDataJSON());
-      adopted = promoted;
-      return { status: 400, json: { error: '演进基线仅支持当前采用版本，请刷新后重试' } };
+      adopted = succeeded;
+      return { status: 400, json: { error: '任务选择已失效，请刷新后重试' } };
     }
   });
   const enter = () => page.click('nav button[data-route="#evaluation-panel"]');
@@ -191,9 +193,12 @@ test('evolution displays and submits the adopted baseline across rollback and pr
     (value) => document.querySelector('#evo-baseline').value === value, id,
   );
   await enter();
-  await waitForBaseline(promoted);
-  assert.equal(await page.locator('#evo-baseline option').textContent(), promoted + '（当前采用）');
+  await waitForBaseline(succeeded);
+  assert.equal(await page.locator('#evo-baseline option').first().textContent(), succeeded + '（当前采用）');
   assert.equal(audits, 0);
+  await page.selectOption('#evo-baseline', original);
+  await page.evaluate(async () => (await import('/web/pages/evolution.js')).poll());
+  assert.equal(await page.inputValue('#evo-baseline'), original);
   await page.fill('#evo-goal', 'Improve coverage');
   await page.check('#evo-slugs input[value="C"]');
   await page.uncheck('#evo-slugs input[value="B"]');
@@ -203,7 +208,8 @@ test('evolution displays and submits the adopted baseline across rollback and pr
   await enter();
   await waitForBaseline(original);
   await page.click('#evo-start');
-  await waitForBaseline(promoted);
+  await page.getByText('任务选择已失效，请刷新后重试', { exact: true }).waitFor();
+  assert.equal(await page.inputValue('#evo-baseline'), original);
   assert.deepEqual(starts, [{
     agent_id: 'precision', baseline_version: original, evolution_goal: 'Improve coverage',
     source_ids: ['task1'], slugs: ['C'],
@@ -264,4 +270,67 @@ test('benchmark details show exponential efficiency gain and only warn on red-li
   assert.match(result.deadband, /效率波动容差（±3 分） 效率分在 97 至 103 分之间 0\.00/);
   assert.match(result.deadband, /标准化效率增益 ΔE\* 未超出容差，增益为 0 0\.00/);
   assert.match(result.pending, /效率波动容差 待判 待判 标准化效率增益 ΔE\* 待判 待判/);
+});
+
+test('adopt and rollback share the version action and confirm the actual switch', async (t) => {
+  const base = { agent_id: 'precision', agent_name: 'Precision', created: '2026-12-18T00:00:00Z',
+    adoptions: [], evaluations: [] };
+  let current = 'A';
+  const posts = [];
+  const page = await dashboard(t, (url, request) => {
+    if (url === '/api/versions') return { json: { versions: [
+      { ...base, id: 'root' },
+      { ...base, id: 'A', parent: 'root', adopted: current === 'A' },
+      { ...base, id: 'B', parent: 'root', adopted: current === 'B',
+        ...(current === 'A' ? { adopt: { current, run_id: 'r' } } : { rollback: { target: 'A', adoption_id: 2 } }) },
+    ] } };
+    if (url === '/api/versions/adopt' || url === '/api/versions/rollback') {
+      posts.push(request.postDataJSON());
+      current = current === 'A' ? 'B' : 'A';
+      return { json: { version: current } };
+    }
+  });
+  await page.click('nav button[data-route="#version-panel"]');
+  await page.click('#versions [data-version="B"]');
+  await page.getByText('采用此版本', { exact: true }).click();
+  assert.equal(await page.innerText('#version-rollback-current'), 'A');
+  assert.match(await page.innerText('#version-rollback-warning'), /root/);
+  await page.getByText('确认采用', { exact: true }).click();
+  await page.getByText('版本回滚', { exact: true }).click();
+  assert.equal(await page.innerText('#version-rollback-target'), 'A');
+  await page.getByText('确认回滚', { exact: true }).click();
+  await page.waitForSelector('#versions [data-version="A"].is-current');
+  assert.deepEqual(posts, [
+    { agent_id: 'precision', version: 'B', current: 'A', run_id: 'r' },
+    { agent_id: 'precision', version: 'B', adoption_id: 2 },
+  ]);
+});
+
+test('deleted runs use the existing actions column to read their archived scorecard', async (t) => {
+  const calls = [];
+  const page = await dashboard(t, (url, request) => {
+    if (url === '/api/versions') return { json: { versions: [{
+      agent_id: 'precision', agent_name: 'Precision', id: 'v1', adopted: false, adoptions: [],
+      created: '2026-12-18T00:00:00Z', evaluations: [
+        { id: 'live', role: 'baseline', state: 'succeeded' },
+        { id: 'deleted', role: 'candidate', state: 'not_qualified', archived: true },
+      ],
+    }] } };
+    if (url === '/api/versions/scorecard') {
+      calls.push(new URL(request.url()).searchParams.get('run_id'));
+      return { json: { schema: 'precision-benchmark', state: 'not_qualified', q: { baseline: 80, candidate: 78 },
+        pairs: [], g: -1.6, e: 100, red_lines: [] } };
+    }
+  });
+  await page.click('nav button[data-route="#version-panel"]');
+  const runs = page.locator('.version-runs').first();
+  await runs.waitFor();
+  assert.equal(await runs.locator('a').getAttribute('href'), '#evaluation-panel?run=live');
+  assert.deepEqual(calls, []);
+  await runs.getByText('查看成绩单').click();
+  await runs.getByText('评测明细', { exact: true }).click();
+  assert.match(await runs.textContent(), /综合增益 G -1.60/);
+  assert.deepEqual(calls, ['deleted']);
+  await runs.getByText('收起成绩单').click();
+  assert.equal(await runs.locator('.evo-score-details').count(), 0);
 });

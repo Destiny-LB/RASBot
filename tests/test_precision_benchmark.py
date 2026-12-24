@@ -5,7 +5,7 @@ from pathlib import Path
 from copy import deepcopy
 from rasbot.precision.benchmark import catalog, capability, scoring, efficiency
 from rasbot.precision.benchmark.design import log_points, scatter_points, semantic_points
-from rasbot.precision.promotion import decide
+from rasbot.precision.decision import decide
 
 
 class BenchmarkPolicyTests(unittest.TestCase):
@@ -140,7 +140,7 @@ class ScorecardTests(unittest.TestCase):
         with patch.object(scoring, 'measure', side_effect=lambda op, t: t['appraisal']), \
              patch.object(scoring, 'score', side_effect=lambda observation, task, *, candidate: observation):
             complete = decide(scoring.evaluate(trials, plan))
-            self.assertEqual((complete['g'], complete['state']), (0, 'rejected'))
+            self.assertEqual((complete['g'], complete['state']), (0, 'not_qualified'))
             self.assertEqual(complete['efficiency_metric'], 'effective_seconds')
             for pair in complete['pairs']:
                 self.assertEqual(pair['baseline']['effective_seconds'], 9000)
@@ -163,7 +163,7 @@ class ScorecardTests(unittest.TestCase):
         self.assertEqual(defect['e'], 150)
         self.assertAlmostEqual(result['e'], 100)
         self.assertEqual(result['g'], 0)
-        self.assertEqual(result['state'], 'rejected')
+        self.assertEqual(result['state'], 'not_qualified')
         normal['candidate']['effective_seconds'] = None
         pending = self.decision()
         self.assertIsNone(normal['e'])
@@ -171,7 +171,7 @@ class ScorecardTests(unittest.TestCase):
         self.assertIsNone(pending['e'])
         self.assertIsNone(pending['g'])
         normal['candidate']['effective_seconds'] = 4
-        self.assertEqual(self.decision()['state'], 'rejected')
+        self.assertEqual(self.decision()['state'], 'not_qualified')
 
     def test_unavailable_efficiency_and_red_line_precedence(self):
         normal, defect, independent = self.pairs
@@ -186,10 +186,10 @@ class ScorecardTests(unittest.TestCase):
         self.assertEqual(self.decision()['state'], 'inconclusive')
         normal['candidate']['red_lines'] = [dict(rule='log1p_false_alarm', cases=[777])]
         decision = self.decision()
-        self.assertEqual(decision['state'], 'rejected')
+        self.assertEqual(decision['state'], 'not_qualified')
         self.assertEqual(decision['red_lines'], [dict(rule='log1p_false_alarm',cases=[777],slug='log',task_id='log')])
 
-    def test_exact_offsets_do_not_promote_on_floating_point_noise(self):
+    def test_exact_offsets_do_not_qualify_on_floating_point_noise(self):
         # E = 77 and 57 contribute -10 and -15. The quality gain offsets each exactly.
         for before, score in [(77, 81.25), (57, 96.875)]:
             with self.subTest(before=before):
@@ -202,18 +202,18 @@ class ScorecardTests(unittest.TestCase):
                 card = scoring.summarize(self.plan, pairs, [])
                 self.assertEqual(card['g'], 0)
                 self.assertEqual(decide(card)['reason'], '综合增益持平')
-                self.assertEqual(decide(dict(card, g=4.5e-15))['state'], 'rejected')
-                for lo, hi, state in [(4e-15, 8, 'inconclusive'), (-8, 4e-15, 'rejected')]:
+                self.assertEqual(decide(dict(card, g=4.5e-15))['state'], 'not_qualified')
+                for lo, hi, state in [(4e-15, 8, 'inconclusive'), (-8, 4e-15, 'not_qualified')]:
                     decision = decide(dict(card, g=None, g_bounds=dict(lower=lo, upper=hi)))
                     self.assertEqual(decision['state'], state)
 
     def test_timing_only_decisions_use_weighted_bounds(self):
-        from rasbot.precision.promotion_evidence import paired_evidence_issue
+        from rasbot.precision.decision import paired_evidence_issue
 
         normal, defect, independent = self.pairs
         normal['candidate']['effective_seconds'] = None
-        for diff, expected in [(15, 'inconclusive'), (-20, 'rejected'), (25, 'inconclusive'),
-                               (-5, 'inconclusive'), (25.01, 'promoted'), (-5.01, 'rejected'),
+        for diff, expected in [(15, 'inconclusive'), (-20, 'not_qualified'), (25, 'inconclusive'),
+                               (-5, 'inconclusive'), (25.01, 'succeeded'), (-5.01, 'not_qualified'),
                                (-5 + 3e-13, 'inconclusive')]:
             with self.subTest(diff=diff):
                 independent['baseline']['score'] = 10 if diff > 0 else 50
@@ -227,19 +227,19 @@ class ScorecardTests(unittest.TestCase):
                 self.assertIsNone(decision['efficiency_gain'])
                 self.assertAlmostEqual(decision['g_bounds']['lower'], .8 * diff - 20)
                 self.assertAlmostEqual(decision['g_bounds']['upper'], .8 * diff + 20)
-                audit = paired_evidence_issue(dict(state='promoted', decision=decision))
-                self.assertEqual(audit is None, expected == 'promoted')
+                audit = paired_evidence_issue(dict(state='succeeded', decision=decision))
+                self.assertEqual(audit is None, expected == 'succeeded')
 
         defect['baseline']['effective_seconds'] = None
         independent['baseline']['score'] = 10
         independent['candidate']['score'] = 100
-        self.assertEqual(self.decision()['state'], 'promoted')
+        self.assertEqual(self.decision()['state'], 'succeeded')
         normal['candidate']['red_lines'] = [dict(rule='log1p_false_alarm')]
         decision = self.decision()
-        self.assertEqual(decision['state'], 'rejected')
-        self.assertIsNotNone(paired_evidence_issue(dict(state='promoted', decision=decision)))
+        self.assertEqual(decision['state'], 'not_qualified')
+        self.assertIsNotNone(paired_evidence_issue(dict(state='succeeded', decision=decision)))
 
-    def test_unfinished_jobs_block_promotion_even_with_valid_clocks(self):
+    def test_unfinished_jobs_block_decision_even_with_valid_clocks(self):
         bounds = dict(preparation_started_at="2026-12-04T00:00:00+00:00",
                       delivery_checked_at="2026-12-04T00:01:00+00:00")
         self.pairs[2]["baseline"]["score"] = 10
@@ -285,12 +285,12 @@ class ScorecardTests(unittest.TestCase):
         self.assertAlmostEqual(result['e'], expected)
         self.assertAlmostEqual(result['efficiency_gain'], 100 * (1 - 2 ** (-(expected - 103) / 20)))
         self.assertLess(result['q']['candidate'], result['q']['baseline'])
-        self.assertEqual(result['state'], 'rejected')
+        self.assertEqual(result['state'], 'not_qualified')
         defect['baseline'].update(discoveries={}, discovery=0)
         independent['candidate']['score'] = 100
-        self.assertEqual(self.decision()['state'], 'promoted')
+        self.assertEqual(self.decision()['state'], 'succeeded')
         defect['candidate']['red_lines'] = [dict(rule='scatteradd_f1_missed', cases=[1])]
-        self.assertEqual(self.decision()['state'], 'rejected')
+        self.assertEqual(self.decision()['state'], 'not_qualified')
         self.assertAlmostEqual(self.decision()['e'], expected)
 
     def test_three_or_four_operators_have_equal_weight_regardless_of_duration(self):
@@ -313,7 +313,7 @@ class ScorecardTests(unittest.TestCase):
         self.assertAlmostEqual(result['e'], (150 * 120 * 80 * 50) ** .25)
         self.assertAlmostEqual(result['efficiency_gain'], -15.57282469)
         self.assertAlmostEqual(result['g'], -3.11456494)
-        self.assertEqual(result['state'], 'rejected')
+        self.assertEqual(result['state'], 'not_qualified')
 
     def test_swapping_versions_cannot_reward_both_for_reciprocal_speedups(self):
         for pair, seconds in zip(self.pairs, [50, 200, 100]):
@@ -324,7 +324,7 @@ class ScorecardTests(unittest.TestCase):
             self.assertAlmostEqual(result['e'], 100)
             self.assertEqual(result['efficiency_gain'], 0)
             self.assertEqual(result['g'], 0)
-            self.assertEqual(result['state'], 'rejected')
+            self.assertEqual(result['state'], 'not_qualified')
             for pair in self.pairs:
                 pair['baseline'], pair['candidate'] = pair['candidate'], pair['baseline']
 
@@ -364,7 +364,7 @@ class ScorecardTests(unittest.TestCase):
                 self.assertAlmostEqual(result['efficiency_gain'], 5 * gain)
                 self.assertEqual((result['quality_weight'], result['efficiency_weight']), (0.8, 0.2))
                 self.assertAlmostEqual(result['g'], gain)
-                self.assertEqual(result['state'], 'promoted' if gain > 0 else 'rejected')
+                self.assertEqual(result['state'], 'succeeded' if gain > 0 else 'not_qualified')
 
     def test_exponential_gain_for_example_trial(self):
         for pair, ratio in zip(self.pairs, [181.76096824, 192.94478636, 162.08170882]):
@@ -375,7 +375,7 @@ class ScorecardTests(unittest.TestCase):
         self.assertAlmostEqual(result['efficiency_gain'], 92.68657155)
         self.assertAlmostEqual(result['g'], .8 * -3.88 + .2 * result['efficiency_gain'])
         self.assertAlmostEqual(result['g'], 15.43331431)
-        self.assertEqual(result['state'], 'promoted')
+        self.assertEqual(result['state'], 'succeeded')
 
     def test_gain_is_symmetric_and_marginal_returns_decrease(self):
         deltas = [13, 23, 33, 43, 53]
@@ -394,12 +394,12 @@ class ScorecardTests(unittest.TestCase):
         self.assertAlmostEqual(result['efficiency_gain'], 100)
         self.assertAlmostEqual(result['q']['candidate'] - result['q']['baseline'], -5)
         self.assertAlmostEqual(result['g'], 0.2 * result['efficiency_gain'] - 4)
-        self.assertEqual(result['state'], 'promoted')
+        self.assertEqual(result['state'], 'succeeded')
         self.assertEqual(result['red_lines'], [])
         self.pairs[2]['candidate']['score'] -= 0.01
         blocked = self.decision()
         self.assertGreater(blocked['g'], 0)
-        self.assertEqual(blocked['state'], 'rejected')
+        self.assertEqual(blocked['state'], 'not_qualified')
         self.assertEqual(blocked['red_lines'][0]['rule'], 'baseline_q_drop')
 
     def test_all_selected_independent_scores_are_required(self):

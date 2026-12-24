@@ -238,7 +238,7 @@ def _serve(runtime, server):
                                             run_id=query.get('run_id', [None])[0])
                 except ValueError as e:
                     return self.reply({'error': str(e)}, 400)
-                from .precision.promotion_evidence import paired_evidence_issue
+                from .precision.decision import paired_evidence_issue
                 runs = result['runs']
                 for run in runs:
                     adapter = runtime.registry.get(run['agent_id'])
@@ -248,7 +248,8 @@ def _serve(runtime, server):
                     run.update(agent_id=adapter.id, agent_name=adapter.name, task_titles={k: adapter.title(k) for k in run['slugs']})
                 baselines = {a.id: runtime.adopted(a.id) for a in runtime.registry.adapters.values()
                              if a.available and a.evolution}
-                self.reply(dict(result, runs=[public_run(run) for run in runs], baseline_versions=baselines))
+                self.reply(dict(result, runs=[public_run(run) for run in runs], baseline_versions=baselines,
+                                baseline_choices=runtime.store.versions.baseline_choices({k: runtime.registry.get(k) for k in baselines})))
             elif path == '/api/evolution/recommendation':
                 try:
                     agent_id = parse_qs(urlparse(self.path).query).get('agent_id', ['precision'])[0]
@@ -267,11 +268,11 @@ def _serve(runtime, server):
                 except ValueError as e:
                     self.reply({'error': str(e)}, 400)
             elif path == '/api/versions/scorecard':
-                from .version_management.adoption import scorecard
+                from .version_management.evaluation import scorecard
                 try:
-                    seq = int(parse_qs(urlparse(self.path).query).get('promotion_id', [''])[0])
+                    run_id = parse_qs(urlparse(self.path).query).get('run_id', [''])[0]
                     with runtime.store.connect() as db:
-                        self.reply(scorecard(runtime.store.versions, db, seq))
+                        self.reply(scorecard(runtime.store.versions, db, run_id))
                 except (OSError, ValueError, OverflowError) as error:
                     self.reply({'error': str(error)}, 400)
             elif path == '/api/versions':
@@ -356,9 +357,12 @@ def _serve(runtime, server):
                     result = evolution.delete_record(data['id'])
                 elif path == '/api/evolution/cancel':
                     result = evolution.cancel(data['id'])
+                elif path == '/api/versions/adopt':
+                    from .version_management.adoption import adopt
+                    result = adopt(runtime, data['agent_id'], data['version'], data['current'], data['run_id'])
                 elif path == '/api/versions/rollback':
                     from .version_management.adoption import rollback
-                    result = rollback(runtime.store, data['agent_id'], data['version'], data['promotion_id'])
+                    result = rollback(runtime.store, data['agent_id'], data['version'], data['adoption_id'])
                 elif path == '/api/settings/model':
                     from .engines.models import save_model
                     if data.get('engine_id', settings.selected) != settings.selected:

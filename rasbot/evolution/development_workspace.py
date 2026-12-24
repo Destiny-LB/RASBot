@@ -4,7 +4,8 @@ import hashlib
 import subprocess
 from pathlib import Path
 from rasbot.core import now
-from .evaluation import history_scorecard
+from rasbot.version_management.evaluation import read_archive
+from rasbot.precision.benchmark.catalog import SCHEMA as PRECISION_BENCHMARK
 
 
 def write_history_index(store, run, path):
@@ -24,7 +25,7 @@ def write_history_index(store, run, path):
             dev = prior.get('development') or {}
             changes = dev.get('source_changes') or {}
             event = connection.execute(
-                'SELECT created,version FROM version_adoptions WHERE run_id=? AND reverts IS NOT NULL',
+                'SELECT created,version FROM version_adoptions WHERE run_id=? AND reverts IS NOT NULL ORDER BY seq DESC LIMIT 1',
                 (prior['id'],)).fetchone()
             rollback = {'time': event['created'], 'version': event['version']} if event else None
             entry = {
@@ -34,9 +35,13 @@ def write_history_index(store, run, path):
                 'rollback': rollback, 'changed_paths': changes.get('paths'),
                 'development_directory': dev.get('root'),
             }
-            scorecard = history_scorecard(store, prior)
-            if scorecard:
-                entry['scorecard_path'] = scorecard
+            if (prior.get('decision') or {}).get('schema') == PRECISION_BENCHMARK:
+                try:
+                    card_path, _ = read_archive(store.versions, connection, prior['id'])
+                except (ValueError, OSError) as error:
+                    entry['scorecard_error'] = str(error)
+                else:
+                    entry['scorecard_path'] = str(card_path)
             entries.append(entry)
     path.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding='utf8')
 

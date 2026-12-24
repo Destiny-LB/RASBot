@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="710" viewBox="0 0 1600 710"
      role="img" aria-labelledby="title description" lang="zh-CN">
   <title id="title">RASBot 平台全景</title>
-  <desc id="description">中枢委派执行引擎，调度候选开发、任务工作流和评测验收。领域适配器提供任务契约与演进规则。演进版本库提供版本绑定，接收晋升的候选。任务和评测证据归档后可供候选开发分析。</desc>
+  <desc id="description">中枢委派执行引擎，调度候选开发、任务工作流和评测验收。领域适配器提供任务契约与演进规则。演进版本库提供版本绑定，保存冻结的候选。任务和评测证据归档后可供候选开发分析。</desc>
   <defs>
     <style>
       text { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
@@ -179,7 +179,7 @@
     </g>
     <text x="1151" y="428" class="evolution-title">评测验收</text>
     <text x="1129" y="467" class="detail">基线与候选对照评测</text>
-    <text x="1129" y="496" class="detail">评估收益，判定是否晋升</text>
+    <text x="1129" y="496" class="detail">评估收益，判定是否达标</text>
   </g>
 
   <g id="evidence">
@@ -203,7 +203,7 @@
       <path d="M800 520 V580"/><text x="829" y="557">归档</text>
     </g>
     <g class="change">
-      <path d="M1252 278 H1352"/><text x="1302" y="268">候选晋升</text>
+      <path d="M1252 278 H1352"/><text x="1302" y="268">候选归档</text>
       <path d="M406 306 V378"/><text x="377" y="349">派发</text>
       <path d="M536 378 V306"/><text x="565" y="349">候选</text>
       <path d="M1064 306 V378"/><text x="1035" y="349">送评</text>

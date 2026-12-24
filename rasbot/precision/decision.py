@@ -1,4 +1,4 @@
-"""Adopt a candidate with positive net gain and no confirmed promotion red line."""
+"""Evaluate net gain and red lines independently of version adoption."""
 import math
 import os
 
@@ -35,7 +35,7 @@ def gain_limits(scorecard):
 
 
 def decide(scorecard, *, max_drop=DEFAULT_MAX_Q_DROP):
-    decision = dict(scorecard, promotion_policy=POLICY, basis=BASIS,
+    decision = dict(scorecard, decision_policy=POLICY, basis=BASIS,
                     max_q_drop=max_drop, red_lines=list(scorecard['red_lines']))
     q = scorecard.get('q') or {}
     baseline, candidate = q.get('baseline'), q.get('candidate')
@@ -50,12 +50,12 @@ def decide(scorecard, *, max_drop=DEFAULT_MAX_Q_DROP):
     elif lower is not None:
         decision['g_bounds'] = dict(lower=lower, upper=upper)
     if decision['red_lines']:
-        state, reason = 'rejected', '候选命中晋升红线'
+        state, reason = 'not_qualified', '候选命中评测红线'
     elif lower is not None and lower > 0:
-        state = 'promoted'
+        state = 'succeeded'
         reason = '综合增益为正' if scorecard['g'] is not None else '任务有效耗时不完整，综合增益下界仍为正'
     elif upper is not None and upper <= 0:
-        state = 'rejected'
+        state = 'not_qualified'
         if scorecard['g'] is None:
             reason = '任务有效耗时不完整，综合增益上界仍不大于零'
         else:
@@ -71,3 +71,12 @@ def decide(scorecard, *, max_drop=DEFAULT_MAX_Q_DROP):
             decision['evidence_failure'] = primary
             reason = primary['reason']
     return dict(decision, state=state, reason=reason)
+
+
+def paired_evidence_issue(run):
+    decision = run.get('decision') or {}
+    if decision.get('decision_policy') == POLICY and run.get('state') == 'succeeded':
+        lower, _ = gain_limits(decision)
+        if lower is None or lower <= 0 or decision.get('red_lines'):
+            return '演进成功记录缺少有效综合增益或命中评测红线'
+    return None

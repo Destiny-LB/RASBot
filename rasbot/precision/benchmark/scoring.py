@@ -1,7 +1,7 @@
 """Score both versions against the same frozen Precision benchmark."""
 from statistics import geometric_mean
 
-from ..promotion import canonical_gain
+from ..decision import canonical_gain
 from .observations import HarnessExecutionFailure, measure, operator_name
 from .capability import score
 from .efficiency import (EFFICIENCY_DEADBAND, EFFICIENCY_HALF_GAIN, GAIN_SCALE,

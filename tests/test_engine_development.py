@@ -30,7 +30,7 @@ class EngineFlowTests(unittest.TestCase):
         self.assertEqual(run['state'], 'planned')
         self.assertEqual(run['evidence'][0]['task_id'], self.task)
         self.assertEqual(run['evidence'][0]['version'], self.runtime.store.get(self.task)['version'])
-        self.assertEqual(run['policy']['promotion_policy'], 'precision-qeg')
+        self.assertEqual(run['policy']['decision_policy'], 'precision-qeg')
         self.assertEqual(run['trials'], [])
         self.evo.save(run)
         run=self.evo.tick(run['id'])
@@ -172,18 +172,20 @@ class EngineFlowTests(unittest.TestCase):
         base = self.runtime.baseline_for('precision')
         child = self.evo.store.version({'agent_id':'precision','name':'old'}, base)
         rollback = {'time': '2026-01-02', 'version': base}
-        scored = dict(schema='precision-benchmark', pairs=[{'slug': 'historical-operator'}],
+        scored = dict(schema='precision-benchmark', state='succeeded', reason='ok', pairs=[{'slug': 'historical-operator'}],
                       q={'baseline': 70, 'candidate': 80}, e=103, g=8.6)
         previous = [
-            dict(id='adopted', agent_id='precision', state='promoted', timeline=[],
-                 evolution_goal='Track coverage', baseline='baseline', candidate='candidate', decision=scored,
+            dict(id='adopted', agent_id='precision', state='succeeded', timeline=[],
+                 evolution_goal='Track coverage', baseline=base, candidate=child, decision=scored,
                  development={'root': 'prior-development', 'source_changes': {'paths': ['check.py']}}),
             dict(id='failed', agent_id='precision', state='failed', reason='engine unavailable',
                  decision={'schema': 'other-format'}),
             dict(id='pending', agent_id='precision', state='developing'),
-            dict(id='other', agent_id='other', state='promoted'),
+            dict(id='other', agent_id='other', state='succeeded'),
         ]
         with self.evo.store.connect() as db:
+            from rasbot.version_management.evaluation import archive_evaluation
+            archive_evaluation(self.evo.store.versions, db, previous[0])
             db.execute("INSERT INTO version_adoptions(agent_id,previous,version,run_id,created) VALUES('precision',?,?,'adopted','2026-01-01')",(base,child))
             db.execute("INSERT INTO version_adoptions(agent_id,previous,version,run_id,created,reverts) VALUES('precision',?,?,'adopted','2026-01-02',last_insert_rowid())",(child,base))
             db.executemany('INSERT INTO evolution_runs VALUES(?,?,?)',
@@ -193,7 +195,7 @@ class EngineFlowTests(unittest.TestCase):
         entries = {p['run_id']: p for p in json.loads(path.read_text(encoding='utf8'))}
         self.assertEqual(set(entries), {'adopted', 'failed'})
         self.assertEqual(entries['adopted']['rollback'], rollback)
-        self.assertEqual(entries['adopted']['outcome'], 'promoted')
+        self.assertEqual(entries['adopted']['outcome'], 'succeeded')
         self.assertEqual(entries['adopted']['goal'], 'Track coverage')
         self.assertEqual(entries['adopted']['changed_paths'], ['check.py'])
         self.assertIsNone(entries['failed']['goal'])
@@ -207,7 +209,7 @@ class EngineFlowTests(unittest.TestCase):
         from rasbot.evolution.development_workspace import write_history_index
         from unittest.mock import patch
         next_index = path.with_name('next-index.json')
-        with patch('rasbot.evolution.evaluation.TemporaryDirectory', side_effect=AssertionError('rewrote scorecard')):
+        with patch('rasbot.version_management.evaluation.TemporaryDirectory', side_effect=AssertionError('rewrote scorecard')):
             write_history_index(self.evo.store, run, next_index)
         self.assertEqual(json.loads(next_index.read_text(encoding='utf8')), list(entries.values()))
         path.write_text('[]', encoding='utf8')

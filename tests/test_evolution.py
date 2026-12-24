@@ -57,21 +57,27 @@ class EvolutionTests(unittest.TestCase):
         current = self.runtime.adopted('precision')
         self.assertEqual(self.create()['baseline'], current)
 
-    def test_explicit_baseline_only_accepts_current_adoption(self):
+    def test_explicit_baseline_accepts_historical_versions(self):
         store = self.runtime.store
         original = self.runtime.baseline_for('precision')
         current = store.version(store.versions.load(original), original)
         with store.connect() as db:
-            db.execute('INSERT INTO champions(domain, version) VALUES(?, ?)', ('precision', current))
-        for version in (original, current[:8], 'unknown', ''):
-            with self.subTest(version=version), self.assertRaisesRegex(ValueError, '当前采用版本'):
+            db.execute('INSERT INTO adopted_versions(domain, version) VALUES(?, ?)', ('precision', current))
+        foreign = store.version(dict(store.versions.load(original), agent_id='other'))
+        for version in (foreign, current[:8], 'unknown', ''):
+            with self.subTest(version=version), self.assertRaises(ValueError):
                 self.evo.create([self.task], ['holdout'], self.model, evolution_goal='coverage',
                                 baseline_version=version)
         self.assertEqual(self.evo.list(), [])
         run = self.evo.create([self.task], ['holdout'], self.model, evolution_goal='coverage',
-                              baseline_version=current)
-        self.assertEqual(run['baseline'], current)
-        self.assertFalse(run['evidence'][0]['matches_development_baseline'])
+                              baseline_version=original)
+        self.assertEqual(run['baseline'], original)
+        self.assertTrue(run['evidence'][0]['matches_development_baseline'])
+        run = self.deliver_candidate(run)
+        with store.connect() as db:
+            self.assertEqual(db.execute('SELECT parent FROM versions WHERE id=?', (run['candidate'],)).fetchone()[0], original)
+        self.assertEqual(store.get(run['trials'][0]['task_id'])['version'], original)
+        self.assertEqual(self.runtime.adopted(), current)
 
     def test_tick_and_cancel_reject_another_engine_at_same_address(self):
         run = self.evo.create([self.task], ['holdout'], self.model, evolution_goal='Improve diagnostic coverage')
@@ -411,7 +417,7 @@ class AgentConcurrencyTests(unittest.TestCase):
         active=self.create()
         with self.runtime.store.connect() as c:
             for i in range(6):
-                c.execute('INSERT INTO evolution_runs VALUES(?,?,?)',('terminal'+str(i),json.dumps({'id':str(i),'agent_id':'other','state':'rejected'}),'9999'+str(i)))
+                c.execute('INSERT INTO evolution_runs VALUES(?,?,?)',('terminal'+str(i),json.dumps({'id':str(i),'agent_id':'other','state':'not_qualified'}),'9999'+str(i)))
         page=self.evo.page()
         self.assertNotIn(active['id'],[r['id'] for r in page['runs']])
         self.assertEqual(page['active_agents'],['precision'])

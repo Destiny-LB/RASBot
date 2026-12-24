@@ -1,0 +1,63 @@
+name: Mirror to GitCode
+
+on:
+  push:
+  delete:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-gitcode
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mirror repository to GitCode
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITCODE_USERNAME: ${{ secrets.GITCODE_USERNAME || 'qq_18720559' }}
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          GITCODE_REPO_URL: ${{ vars.GITCODE_REPO_URL || 'https://gitcode.com/qq_18720559/RASBot.git' }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${GITCODE_TOKEN}" ]]; then
+            echo "::error::Missing secret GITCODE_TOKEN. Please add your GitCode Personal Access Token in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          TARGET_URL="${GITCODE_REPO_URL}"
+          if [[ "${TARGET_URL}" != https://* ]]; then
+            TARGET_URL="https://${TARGET_URL#http://}"
+          fi
+
+          MIRROR_DIR="$(mktemp -d)"
+          ASKPASS_SCRIPT="$(mktemp)"
+          trap 'rm -rf "${MIRROR_DIR}" "${ASKPASS_SCRIPT}"' EXIT
+
+          chmod 700 "${ASKPASS_SCRIPT}"
+          cat <<'EOF' > "${ASKPASS_SCRIPT}"
+          #!/usr/bin/env bash
+          case "$1" in
+            *[Uu]sername*) printf '%s\n' "${GITCODE_USERNAME}" ;;
+            *[Pp]assword*) printf '%s\n' "${GITCODE_TOKEN}" ;;
+          esac
+          EOF
+
+          git init --bare "${MIRROR_DIR}"
+          cd "${MIRROR_DIR}"
+
+          git fetch --prune \
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "+refs/heads/*:refs/heads/*" \
+            "+refs/tags/*:refs/tags/*"
+
+          GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="${ASKPASS_SCRIPT}" \
+            git push --prune --force "${TARGET_URL}" \
+            "+refs/heads/*:refs/heads/*" \
+            "+refs/tags/*:refs/tags/*"

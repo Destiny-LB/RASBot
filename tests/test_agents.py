@@ -34,7 +34,7 @@ class FixtureAgent(StubAgent):
         valid=all(t['comparable'] for t in trials)
         baseline=sum(t['passed'] for t in trials if t['role']=='baseline')
         candidate=sum(t['passed'] for t in trials if t['role']=='candidate')
-        return {'state':('promoted' if candidate==len(slugs) and candidate>baseline else 'rejected') if valid else 'inconclusive','reason':'Explicit fixture-domain evaluator'}
+        return {'state':('succeeded' if candidate==len(slugs) and candidate>baseline else 'not_qualified') if valid else 'inconclusive','reason':'Explicit fixture-domain evaluator'}
     def evaluate(self, task):
         return {'passed': task['result'].get('fixture_pass', False), 'comparable': task['state'] == 'task_succeeded'}
 
@@ -113,7 +113,10 @@ class AgentTests(unittest.TestCase):
             self.store.transition(trial['task_id'], 'queued', 'task_succeeded',
                                   {'fixture_pass': trial['role'] == 'candidate'})
         for _ in range(5): run = evolution.tick(run['id'])
-        self.assertEqual(run['state'], 'promoted')
+        self.assertEqual(run['state'], 'succeeded')
+        self.assertEqual(self.runtime.adopted('fixture'), run['baseline'])
+        from rasbot.version_management.adoption import adopt
+        adopt(self.runtime, 'fixture', candidate, run['baseline'], run['id'])
         self.assertEqual(self.runtime.adopted('fixture'), candidate)
         self.assertEqual(self.runtime.adopted('precision'), self.runtime.baseline_for('precision'))
         from rasbot.version_management.adoption import rollback
